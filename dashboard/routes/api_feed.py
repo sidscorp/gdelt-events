@@ -1,5 +1,6 @@
 """Feed + stats + facets API routes."""
 
+import logging
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -498,6 +499,39 @@ def api_note():
 # Facets cache for GAL — refreshed lazily with a 10-min TTL.
 _facets_cache = {"at": 0.0, "data": None}
 _FACETS_TTL_S = 600
+_FACETS_MEMORY_LIMIT = "4GB"
+req_log = logging.getLogger("dashboard.requests")
+
+
+def _query_gal_facets(con):
+    """Build the complete facet payload, or raise without a partial result."""
+    # Top 30 languages by count. Limit to those with meaningful volume.
+    lang_rows = con.execute("""
+        SELECT COALESCE(NULLIF(language, ''), NULL) AS lang, count(*) AS n
+        FROM gal
+        WHERE lang IS NOT NULL
+        GROUP BY lang
+        HAVING n >= 1000
+        ORDER BY n DESC
+        LIMIT 30
+    """).fetchall()
+    outlet_rows = con.execute("""
+        SELECT outlet_name, count(*) AS n
+        FROM gal
+        WHERE outlet_name IS NOT NULL AND length(outlet_name) > 0
+        GROUP BY outlet_name
+        ORDER BY n DESC
+        LIMIT 100
+    """).fetchall()
+    total = con.execute("SELECT count(*) FROM gal").fetchone()[0]
+    return {
+        "languages": [
+            {"code": r[0], "name": _LANG_NAMES.get(r[0], r[0]), "count": r[1]}
+            for r in lang_rows
+        ],
+        "top_outlets": [{"name": r[0], "count": r[1]} for r in outlet_rows],
+        "total": total,
+    }
 
 
 @bp.route("/api/gal_facets")
@@ -512,36 +546,18 @@ def api_gal_facets():
     if con is None:
         return jsonify({"error": "Database busy"}), 503
     try:
-        # Top 30 languages by count. Limit to those with meaningful volume.
-        lang_rows = con.execute("""
-            SELECT COALESCE(NULLIF(language, ''), NULL) AS lang, count(*) AS n
-            FROM gal
-            WHERE lang IS NOT NULL
-            GROUP BY lang
-            HAVING n >= 1000
-            ORDER BY n DESC
-            LIMIT 30
-        """).fetchall()
-        outlet_rows = con.execute("""
-            SELECT outlet_name, count(*) AS n
-            FROM gal
-            WHERE outlet_name IS NOT NULL AND length(outlet_name) > 0
-            GROUP BY outlet_name
-            ORDER BY n DESC
-            LIMIT 100
-        """).fetchall()
-        total = con.execute("SELECT count(*) FROM gal").fetchone()[0]
+        # Only these two cold, full-corpus scans get more headroom. Keep the
+        # tighter default on every feed connection.
+        con.execute(f"SET memory_limit='{_FACETS_MEMORY_LIMIT}'")
+        data = _query_gal_facets(con)
+    except Exception:
+        # The scheduled task discards Flask's stderr; retain the real DuckDB
+        # failure beside the request's 500 timing for the next diagnosis.
+        req_log.exception("GET /api/gal_facets query failed")
+        raise
     finally:
         con.close()
 
-    data = {
-        "languages": [
-            {"code": r[0], "name": _LANG_NAMES.get(r[0], r[0]), "count": r[1]}
-            for r in lang_rows
-        ],
-        "top_outlets": [{"name": r[0], "count": r[1]} for r in outlet_rows],
-        "total": total,
-    }
     _facets_cache["at"] = now
     _facets_cache["data"] = data
     return jsonify(data)

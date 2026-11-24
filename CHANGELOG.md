@@ -17,6 +17,27 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-11-24 — Bound and diagnose the full-corpus facet scans
+
+**What** — `/api/gal_facets` raises only its own DuckDB connection from the global 1500 MB cap to
+4 GB, leaving every feed request unchanged. The two scans move into a testable helper and failures
+write their traceback to the dashboard request log instead of disappearing with the task's stderr.
+
+**Why** — The endpoint intermittently returned 500 after 8–17s, then answered from its ten-minute
+cache. A fresh process at 1500 MB completed the real language and outlet scans in 0.267s and
+0.378s, so an always-too-small query is not the explanation; cold/load-dependent peaks need
+headroom, and future failures need their actual exception preserved.
+
+**How it was verified** — Baseline fresh-process timings above; focused fixture tests cover the
+result shape and a mid-scan memory failure returning no partial facets. Production uncached and
+Mac smoke results are recorded in issue #73; the seven-day zero-500 observation is not claimed at
+deploy time.
+
+**Files** — `dashboard/routes/api_feed.py`, `tests/test_gal_facets.py`, `CHANGELOG.md`.
+
+**Notes** — This deliberately does not raise `db.CONN_MEMORY_LIMIT` globally and does not change
+facet semantics or retention. Rollback restores the previous route; no data changes.
+
 ## 2026-11-24 — Repair the gal_recent ART indexes and prune
 
 **What** — Drop `idx_gal_recent_crawled` and `idx_gal_recent_url`, delete rows beyond the live

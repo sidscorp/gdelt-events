@@ -17,6 +17,28 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-11-24 — Repair the gal_recent ART indexes and prune
+
+**What** — Drop `idx_gal_recent_crawled` and `idx_gal_recent_url`, delete rows beyond the live
+8-day retention cutoff, recreate both indexes, and checkpoint with dashboard and pipeline writers
+quiesced. The exact index SQL is captured before deletion.
+
+**Why** — Force-killed writers corrupted the ART indexes; every prune failed non-fatally. Preflight
+measured **3,334,057 rows**, **511,902 older than 8 days**, spanning 2026-11-13 12:46 to
+2026-11-24 01:47 UTC. The issue's 7-day wording was wrong: production deliberately retains 8 days
+so the dashboard's 7-day table is a strict superset.
+
+**How it was verified** — Before/after row counts, minimum/maximum timestamps and index definitions
+are recorded in issue #43. Post-restart smoke and subsequent ingest prune results are reported there
+rather than assumed. Owner approved the maintenance window before any writer was stopped.
+
+**Files** — `data/gdelt.duckdb` (`gal_recent` only), `CHANGELOG.md`. Index definitions and repair
+output are preserved under `data/repair_gal_recent_20261124/`.
+
+**Notes** — Deleted mirror rows remain in `gal`; rollback for either index is its captured CREATE
+INDEX statement. No retention policy or application code change. The 48-hour no-failure observation
+remains outstanding at deploy time.
+
 ## 2026-11-24 — Prewarm looks ahead to the next scheduled run
 
 **What** — Authenticated prewarm requests regenerate a cached briefing when it will expire before

@@ -59,10 +59,22 @@ def test_post_format_is_bounded_and_link_facet_uses_utf8_bytes(social_modules):
     text = publisher.build_post_text(candidate, explanation)
     assert len(text) <= publisher.POST_LIMIT
     assert text.endswith(candidate["event_url"])
+    assert text.startswith("4 sources · 2h\n\n")
+    assert "CYBERSECURITY" not in text
+    description = publisher._card_description(candidate)
+    assert description.startswith("4 sources · 2h. ")
+    assert "Cybersecurity" not in description
     facet = publisher._link_facet(text, candidate["event_url"])
     prefix = text[: text.index(candidate["event_url"])]
     assert facet["index"]["byteStart"] == len(prefix.encode("utf-8"))
     assert facet["index"]["byteEnd"] == len(text.encode("utf-8"))
+
+
+def test_publication_caps_are_six_total_and_two_per_topic(social_modules):
+    _, publisher, _ = social_modules
+    assert publisher.MAX_POSTS_24H == 6
+    assert publisher.MAX_TOPIC_POSTS_24H == 2
+    assert all(cap <= 2 for cap in publisher.TOPIC_POST_CAPS.values())
 
 
 def test_deterministic_grounding_rejects_predictions_and_new_numbers(social_modules):

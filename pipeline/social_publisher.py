@@ -95,10 +95,9 @@ MIN_SOURCES = 3
 # celebrity items sourced from 3 outlets.
 REGION_TOPIC_IDS = frozenset({"us", "europe", "asia"})
 REGION_MIN_SOURCES = 5
-# A region pill covers a whole continent, so its daily share cannot be the same
-# as one narrow subject's. 2026-11-14: with a flat 3/topic cap, a queue holding
-# only `us` items went silent for hours behind a cap that was doing its job.
-TOPIC_POST_CAPS = {"us": 5, "europe": 5, "asia": 5}
+# Region pills use the same cap as narrow topics. Their labels are no longer
+# shown on posts: broad geography is a weak classification signal, not a topic.
+TOPIC_POST_CAPS = {}
 # A single judge-approved member assigns the topic to its near-duplicate event
 # cluster. Requiring two independently tagged variants sounded safer, but a
 # production replay showed it suppressed every fresh candidate: pill scoring
@@ -108,8 +107,8 @@ MIN_TOPIC_MEMBERS = 1
 MAX_EVENT_AGE_H = 6
 MAX_EVENT_LIFE_H = 24
 MAX_QUEUE_PER_DAY = 20
-MAX_POSTS_24H = 10
-MAX_TOPIC_POSTS_24H = 3
+MAX_POSTS_24H = 6
+MAX_TOPIC_POSTS_24H = 2
 MIN_POST_GAP_MIN = 5
 POST_LIMIT = 300
 EXPLANATION_LIMIT = 150
@@ -276,9 +275,8 @@ def build_post_text(candidate: dict, explanation: str | None = None) -> str:
         explanation or factual_explanation(candidate.get("title", "")),
         EXPLANATION_LIMIT,
     )
-    topic = candidate["topic_name"].upper()
     header = (
-        f"{topic} · {candidate['source_count']} sources · "
+        f"{candidate['source_count']} sources · "
         f"{_span_label(float(candidate['coverage_span_hours']))}"
     )
     url = candidate["event_url"]
@@ -884,6 +882,15 @@ def _tid_for(cluster_id: str, created_at: str) -> str:
     return "".join(_TID_ALPHABET[(value >> shift) & 0x1F] for shift in range(60, -1, -5))
 
 
+def _card_description(candidate: dict) -> str:
+    return _trim_words(
+        f"{candidate['source_count']} sources · "
+        f"{_span_label(float(candidate['coverage_span_hours']))}. "
+        f"{candidate.get('explanation') or ''}",
+        300,
+    )
+
+
 def publish_candidate(candidate: dict) -> tuple[str, str | None]:
     creds = _credentials()
     if not creds["handle"] or not creds["password"]:
@@ -901,12 +908,7 @@ def publish_candidate(candidate: dict) -> tuple[str, str | None]:
         "external": {
             "uri": candidate["event_url"],
             "title": _trim_words(candidate["title"], 300),
-            "description": _trim_words(
-                f"{candidate['topic_name']} · {candidate['source_count']} sources · "
-                f"{_span_label(float(candidate['coverage_span_hours']))}. "
-                f"{candidate.get('explanation') or ''}",
-                300,
-            ),
+            "description": _card_description(candidate),
         },
     }
     blob = _upload_blob(access, REPO / "dashboard" / "static" / "og-card.png")
@@ -977,7 +979,7 @@ def publish_one(dry_run: bool = False) -> int:
     skipped: list[str] = []
     for candidate in queue:
         # A human approval outranks the per-topic throttle — Sidd reviewed it
-        # deliberately and expects it to post. The 10/day total cap still binds.
+        # deliberately and expects it to post. The 6/day total cap still binds.
         cap = TOPIC_POST_CAPS.get(candidate["topic_id"], MAX_TOPIC_POSTS_24H)
         if candidate.get("reviewed_by") is None and \
                 topic_counts.get(candidate["topic_id"], 0) >= cap:

@@ -80,6 +80,25 @@ deploy time.
 **Notes** — This deliberately does not raise `db.CONN_MEMORY_LIMIT` globally and does not change
 facet semantics or retention. Rollback restores the previous route; no data changes.
 
+## 2026-11-24 — Reduce Bluesky volume and drop misleading topic labels
+
+**What** — The publication cap falls from 10 to 6 posts per trailing 24h, and every topic's cap is
+2 (regions no longer get 5). Post text and link-card descriptions omit the topic name while keeping
+source count, coverage span, explanation and evidence URL.
+
+**Why** — The owner wants less volume. Broad regional pills are not reliable post classifications:
+a Ukraine story appeared under United States and a Tyson Fury story under Europe. Removing the
+label is more honest than presenting that weak signal as a topic.
+
+**How it was verified** — Deterministic tests assert the 6/2 caps and that topic names are absent
+from both rendered surfaces while the evidence payload remains. No real Bluesky post or LLM call
+is made during verification.
+
+**Files** — `pipeline/social_publisher.py`, `tests/test_social.py`, `CHANGELOG.md`.
+
+**Notes** — Manual review still bypasses only the per-topic cap, never the total cap. No schema,
+review-queue or candidate-selection change. Rollback reverts the publisher file.
+
 ## 2026-11-24 — Point the freshness countdown at the actual next prewarm
 
 **What** — `next_eligible_at` is now the next scheduled run after the request, not the first run

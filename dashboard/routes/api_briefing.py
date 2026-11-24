@@ -207,6 +207,12 @@ def api_briefing():
                         headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"})
 
     needs_regen = is_stale or refresh
+    if prewarm and cached and not refresh:
+        # A scheduled run must look ahead: a cache that is fresh now but will
+        # expire before this window's next run cannot be skipped without
+        # guaranteeing an overdue period for readers.
+        from pipeline.prewarm_briefings import prewarm_due
+        needs_regen = prewarm_due(cached["generated_at"], hours)
     should_regen = needs_regen and _try_start_regen(cache_key)
 
     # ── non-streaming path ──

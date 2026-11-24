@@ -17,6 +17,32 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-11-24 — Prewarm looks ahead to the next scheduled run
+
+**What** — Authenticated prewarm requests regenerate a cached briefing when it will expire before
+the next eligible run, rather than checking only its age now. Refresh intervals are aligned to the
+schedule: 3h/24h use 3h/9h TTLs on the three-hour grid; 6h/72h use 12h; 168h/720h use 24h.
+`cache_plan()` and the server now use the same TTL table.
+
+**Why** — At the 23:00 UTC run on 2026-11-23, global 3h was 2h58m02s old, so the server recorded
+`skipped_fresh`; its next run was 02:00 UTC and it therefore reached readers 5h58m02s old. Look-ahead
+alone cannot fix an 8h TTL on a 3h grid or a 4h TTL on a 12h schedule: those definitions guarantee
+an overdue interval even when every generation succeeds.
+
+**How it was verified** — Live reproduction above; **56 passed** across the new look-ahead tests,
+briefing freshness/access and prewarm concurrency suites. Cases cover the 2h50m boundary, a genuine
+30m-old 24h skip, the next-run invariant and all six refresh schedules. Production verification and
+the required 24-hour max-age/spend measurement are recorded in issue #75, not assumed here.
+
+**Files** — `pipeline/prewarm_briefings.py`, `dashboard/briefing.py`,
+`dashboard/routes/api_briefing.py`, `tests/test_prewarm_lookahead.py`,
+`tests/test_briefing_freshness.py`, `CHANGELOG.md`.
+
+**Notes** — The 24h TTL moves 8h to 9h and 6h moves 4h to 12h to match when those caches can
+actually be refreshed; their real prewarm slots do not change. Public `stale` still describes the
+cache's age now, while look-ahead applies only to authenticated `prewarm=1` requests. No DuckDB
+writes or schema changes. Rollback restores the backed-up planner/route files; no data rollback.
+
 ## 2026-11-23 — Raise the loader's DuckDB memory limit after checkpoint OOMs
 
 **What** — `loader.DUCKDB_MEMORY_LIMIT` goes 8 GB to 12 GB, and the connection sets

@@ -50,38 +50,13 @@ def _briefing_gateway_url() -> str:
 # per briefing and the single largest line item across the whole LLM fleet.
 # Same reasoning already applied to the pill judge (see pipeline/pill_eval.py).
 BRIEFING_MODEL = "accounts/fireworks/models/gpt-oss-120b"
-BRIEFING_FRESH_S = 3 * 3600  # default cache age that triggers background regeneration
-
-
-# How long a briefing stays "fresh" depends on the window it summarizes: a 3h
-# briefing goes stale fast, a 30-day one barely moves between prewarm runs.
-# A flat 1h meant that with prewarms every ~4h, three of every four hours a
-# visit silently regenerated anyway — paying for prewarm AND on-demand.
-# Keep the shortest window at or above the prewarm interval.
-FRESH_BY_HOURS = {
-    # NOTE: this does NOT match the prewarm cadence — observed prewarms land every
-    # 4h (00/04/12/16/20 UTC, 2026-09-04), so a 3h TTL guarantees the cache is
-    # stale for ~1h in every 4 and visits pay for on-demand regen on top of the
-    # prewarm. Align one to the other; see the cost note above before changing.
-    3: 3 * 3600,
-    6: 4 * 3600,
-    24: 8 * 3600,
-    72: 12 * 3600,
-    168: 24 * 3600,
-    720: 24 * 3600,
-}
-
-
-def fresh_s(hours) -> int:
-    """Seconds a cached briefing for this window counts as fresh."""
-    try:
-        h = int(hours)
-    except (TypeError, ValueError):
-        return BRIEFING_FRESH_S
-    if h in FRESH_BY_HOURS:
-        return FRESH_BY_HOURS[h]
-    # Unlisted window: scale with it, clamped to the range above.
-    return max(3 * 3600, min(24 * 3600, h * 900))
+# The prewarm planner owns freshness too: its schedule and these TTLs are two
+# halves of one contract and must not drift independently.
+from pipeline.prewarm_briefings import (  # noqa: E402
+    BRIEFING_FRESH_S,
+    FRESH_BY_HOURS,
+    fresh_s,
+)
 _OPENROUTER_KEY_PATH = OPENROUTER_KEY_PATH
 _BRIEFING_KEY_PATH = OPENROUTER_KEY_PATH.parent / ".gdelt_briefings_gateway_key"
 

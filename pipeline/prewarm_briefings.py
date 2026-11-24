@@ -41,6 +41,31 @@ DAILY_HOURS = (168, 720)  # refreshed once a day
 # so every hourly rule in this module is local too — a DST change moves the UTC
 # hour of a run and must not silently stop a window from ever being warmed.
 CADENCE_HOURS = 3
+BRIEFING_FRESH_S = 3 * 3600
+# A TTL must be a whole multiple of the interval between runs that refresh it.
+# look-ahead planner has a predictable overdue band: 8h on a 3h grid refreshes
+# every 9h, and a 4h TTL on a 12h grid is overdue for 8h by construction.
+FRESH_BY_HOURS = {
+    3: 3 * 3600,
+    6: 12 * 3600,
+    24: 9 * 3600,
+    72: 12 * 3600,
+    168: 24 * 3600,
+    720: 24 * 3600,
+}
+
+
+def fresh_s(hours) -> int:
+    """Seconds a cached briefing for this window counts as fresh."""
+    try:
+        h = int(hours)
+    except (TypeError, ValueError):
+        return BRIEFING_FRESH_S
+    if h in FRESH_BY_HOURS:
+        return FRESH_BY_HOURS[h]
+    return max(3 * 3600, min(24 * 3600, h * 900))
+
+
 CURATED_VIEWS = (
     "",                        # global / all topics
     "ai-general",               # AI Sector
@@ -378,6 +403,29 @@ def next_run_at(hours, after=None):
     return None
 
 
+def prewarm_due(generated_at, hours, now=None):
+    """Whether this run must refresh, including expiry before the next run.
+
+    ``generated_at`` and ``now`` are naive UTC, matching briefing_cache. A
+    skipped combo is guaranteed to remain fresh until the next run that can
+    warm this window; an unreadable timestamp fails open to regeneration.
+    """
+    from datetime import datetime
+    now = now or datetime.utcnow()
+    try:
+        generated = datetime.strptime(generated_at, "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return True
+    age_s = (now - generated).total_seconds()
+    ttl_s = fresh_s(hours)
+    if age_s >= ttl_s:
+        return True
+    next_run = next_run_at(hours, now)
+    if next_run is None:
+        return False
+    return age_s + (next_run - now).total_seconds() >= ttl_s
+
+
 def curated_combos(now=None):
     """Stable cache keys for this run's window schedule; never infer custom
     pills from traffic."""
@@ -405,7 +453,7 @@ def cache_plan(combos=None, now=None):
         if generated_at:
             try:
                 age = (now.replace(tzinfo=None) - datetime.strptime(generated_at, "%Y-%m-%d %H:%M:%S")).total_seconds()
-                fresh = age < (3 if hours == 3 else 8) * 3600
+                fresh = age < fresh_s(hours)
             except ValueError:
                 pass
         plan.append({"key": key, "view": view, "hours": hours, "fresh": fresh,

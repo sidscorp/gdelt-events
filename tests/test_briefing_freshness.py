@@ -148,7 +148,7 @@ def test_fresh_combo_reports_a_next_run_time(users_db, client):
     assert next_at, "a fresh combo must report when the schedule will next run"
     # It is a future run, and it is not simply generated_at + ttl.
     assert datetime.strptime(next_at, "%Y-%m-%d %H:%M:%S") > datetime.utcnow()
-    assert next_at != _utc(timedelta(minutes=-10, hours=8))
+    assert next_at != _utc(timedelta(minutes=-10, hours=9))
 
     html = render([{
         "generatedAt": body["generated_at"], "ttlS": body["cache_ttl_s"],
@@ -413,6 +413,29 @@ def test_worker_records_success_and_resets_failures(users_db, client, monkeypatc
     assert response.json["consecutive_failures"] == 0
     assert response.json["last_attempt_outcome"] == "ok"
     assert get_briefing_attempt("", 3)["consecutive_failures"] == 0
+
+
+def test_worker_lookahead_regenerates_before_the_next_run(users_db, client, monkeypatch):
+    """The live 2h50m case reaches generation instead of skipped_fresh (#75)."""
+    import pipeline.prewarm_briefings as prewarm
+    monkeypatch.setenv("GDELT_BRIEFING_WORKER_TOKEN", "test-worker-token")
+    _seed_cache(users_db, "_all:3", _utc(timedelta(hours=-2, minutes=-50)))
+    monkeypatch.setattr(prewarm, "next_run_at", lambda hours, after=None: datetime.utcnow() + timedelta(hours=3))
+    monkeypatch.setattr(route, "get_threads", lambda key: [])
+    monkeypatch.setattr(route, "_fetch_briefing_events",
+                        lambda *a: ([{"n": 1}, {"n": 2}], "Global", "News"))
+    monkeypatch.setattr(route, "_editor_pass", lambda sources, *a: (sources, [], {}))
+    monkeypatch.setattr(route, "_build_briefing_prompt", lambda *a, **k: "synthetic prompt")
+    monkeypatch.setattr(route, "_generate_briefing", lambda *a, **k: "Synthetic update [1].")
+    monkeypatch.setattr(route, "_normalize_briefing", lambda text, *a: text)
+    monkeypatch.setattr(route, "record_briefing_history", lambda *a, **k: None)
+    monkeypatch.setattr(route, "should_update_threads", lambda *a: False)
+
+    response = client.post("/api/briefing?hours=3&prewarm=1",
+                           headers={"X-GDELT-Briefing-Token": "test-worker-token"})
+    assert response.status_code == 200
+    assert response.json["cached"] is False
+    assert response.json["last_attempt_outcome"] == "ok"
 
 
 # --- error codes and the schedule ------------------------------------------------

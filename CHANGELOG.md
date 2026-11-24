@@ -17,6 +17,29 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-11-24 — Compute methodology measurements instead of quoting prose
+
+**What** — `/methodology` now uses the newest evaluation report per pill, renders each pill's
+precision, sample size and measurement date, publishes the briefing audit's 30-day supported rate,
+and derives its storage span from the same GKG timestamps as `/api/stats`. Recall is explicitly
+unmeasured where no recall evaluation exists.
+
+**Why** — Reading only the newest report file produced “98% across 1 pill” beside contradictory
+hardcoded weakest-pill percentages; the page also claimed a fixed 60-day window while the corpus
+span was 67 days. Stale precision is worse than an unavailable measurement.
+
+**How it was verified** — Fixture reports prove that a newer one-pill report cannot hide older
+pills; rendered-template assertions compare figures, n and dates with their source values and fail
+when perturbed. Production values and smoke are recorded in issue #58. No new evaluation or LLM
+spend was incurred.
+
+**Files** — `dashboard/routes/pages.py`, `dashboard/templates/methodology.html`,
+`tests/test_methodology_numbers.py`, `CHANGELOG.md`.
+
+**Notes** — Briefing support uses factual, judged sentences in the current audit version over 30
+days; analysis-only sentences stay out of the denominator, matching `eval/briefing_audit`. Missing
+measurements render as unavailable, never template defaults. No schema or data writes.
+
 ## 2026-11-24 — Bound and diagnose the full-corpus facet scans
 
 **What** — `/api/gal_facets` raises only its own DuckDB connection from the global 1500 MB cap to

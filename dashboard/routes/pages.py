@@ -464,6 +464,8 @@ def _doc_facts():
     except Exception:
         pass
     facts.update(_pill_precision_facts())
+    facts.update(_briefing_support_facts())
+    facts.update(_storage_facts())
     return facts
 
 
@@ -472,44 +474,92 @@ def _doc_facts():
 # the "75-94%" figure survived six weeks during which the judge was not running
 # at all. Read them from the newest pill_eval report so the page states what was
 # last actually measured, and degrades to the template defaults if none exists.
-def _pill_precision_facts():
+def _pill_precision_facts(report_dir=None):
     out = {}
     try:
-        import glob
-        import json as _json
         from _paths import DATA_DIR
-        reports = sorted(glob.glob(str(DATA_DIR / "pill_eval" / "*.json")))
-        if not reports:
+        from pipeline.pill_eval import PILL_INTENTS
+        reports = sorted((report_dir or DATA_DIR / "pill_eval").glob("*.json"))
+        latest = {}
+        for path in reports:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            ran = (data.get("ran_at") or "")[:10]
+            for row in data.get("results", []):
+                cat = row.get("category")
+                if row.get("precision") is None or cat not in PILL_INTENTS or cat == "fda":
+                    continue
+                # The newest file is often a one-pill regional audit. Replace
+                # each category independently instead of hiding every other pill.
+                latest[cat] = {
+                    "category": cat,
+                    "name": cat.replace("__v2", "").replace("_", " ").title(),
+                    "precision": row["precision"],
+                    "pct": f"{round(row['precision'] * 100)}%",
+                    "n": row.get("sampled") or data.get("n"),
+                    "date": ran,
+                }
+        if not latest:
             return out
-        data = _json.loads(open(reports[-1], encoding="utf-8").read())
-        scored = {r["category"]: r["precision"] for r in data.get("results", [])
-                  if r.get("precision") is not None
-                  # 'fda' samples the raw FDA name-match cache, which no longer
-                  # backs any live pill — including it would report a 10% floor
-                  # for something no reader can open.
-                  and r["category"] != "fda"}
-        if not scored:
-            return out
-        vals = sorted(scored.values())
+        rows = sorted(latest.values(), key=lambda r: r["category"])
+        vals = sorted(r["precision"] for r in rows)
         mid = len(vals) // 2
         median = vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2
         pct = lambda v: f"{round(v * 100)}%"
-        out["eval_min"], out["eval_max"] = pct(vals[0]), pct(vals[-1])
-        out["eval_median"] = pct(median)
-        out["eval_pills"] = len(vals)
-        out["eval_n"] = data.get("n")
-        ran = (data.get("ran_at") or "")[:10]
-        if ran:
-            # Build the day number by hand: '%-d' is glibc-only and this runs on
-            # Windows, where it raises.
-            d = datetime.strptime(ran, "%Y-%m-%d")
-            out["eval_date"] = f"{d.day} {d.strftime('%B %Y')}"
-        for key, cat in (("eval_supply", "supply_chain"), ("eval_semi", "semiconductors"),
-                         ("eval_aireg", "ai_regulation"), ("eval_cyber", "cyber_attacks")):
-            if cat in scored:
-                out[key] = pct(scored[cat])
-    except Exception:
+        out.update({
+            "eval_rows": rows,
+            "eval_min": pct(vals[0]), "eval_max": pct(vals[-1]),
+            "eval_median": pct(median), "eval_pills": len(vals),
+            "eval_date": max(r["date"] for r in rows),
+        })
+    except (OSError, ValueError, TypeError, KeyError):
         pass
+    return out
+
+
+def _briefing_support_facts():
+    out = {}
+    try:
+        from eval.briefing_audit import run, store
+        ev = store.eval_db_ro()
+        try:
+            report = run.report(30, ev)
+        finally:
+            ev.close()
+        supported = report["supported"]
+        if supported["rate"] is not None:
+            out.update({
+                "briefing_support_pct": f"{supported['rate'] * 100:.1f}%",
+                "briefing_support_n": report["factual_sentences"],
+                "briefing_support_briefings": report["briefings"],
+                "briefing_support_days": report["window_days"],
+                "briefing_support_judge": report["judge_version"],
+            })
+    except Exception:
+        # A documentation page must not fall over when the optional eval store
+        # is absent; the template says unavailable rather than inventing a rate.
+        pass
+    return out
+
+
+def _storage_facts():
+    out = {}
+    con = get_db()
+    if con is None:
+        return out
+    try:
+        earliest, latest = con.execute('SELECT min("V1DATE"), max("V1DATE") FROM gkg').fetchone()
+        if earliest and latest:
+            first = datetime.strptime(str(earliest), "%Y%m%d%H%M%S")
+            last = datetime.strptime(str(latest), "%Y%m%d%H%M%S")
+            out.update({
+                "storage_days": (last.date() - first.date()).days + 1,
+                "storage_earliest": first.strftime("%Y-%m-%d"),
+                "storage_latest": last.strftime("%Y-%m-%d"),
+            })
+    except (ValueError, TypeError):
+        pass
+    finally:
+        con.close()
     return out
 
 

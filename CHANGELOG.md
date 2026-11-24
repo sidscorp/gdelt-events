@@ -17,6 +17,25 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-11-24 — Bring the README's architecture claims up to date
+
+**What** — README removes retired model/provider names and the hardcoded corpus count, points to
+`/methodology` for current architecture and measured retention, and corrects scheduled briefings
+and sampled grounding-audit claims. A guard test rejects retired names and exact article counts.
+
+**Why** — The public front door advertised a retired stack, roughly half the actual corpus,
+on-demand generation that no longer exists, and universal claim verification that the system does
+not perform. Those are product claims a reader can falsify.
+
+**How it was verified** — The new test fails against the old README's retired names and `~22M`
+figure and passes after the edit; focused methodology tests still pass. Documentation only, so no
+runtime restart or smoke claim is needed.
+
+**Files** — `README.md`, `tests/test_readme_claims.py`, `CHANGELOG.md`.
+
+**Notes** — Model/provider details deliberately have one public source of truth: the live
+methodology page. No code, configuration, data or runtime behavior changed.
+
 ## 2026-11-24 — Compute methodology measurements instead of quoting prose
 
 **What** — `/methodology` now uses the newest evaluation report per pill, renders each pill's

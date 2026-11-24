@@ -167,6 +167,22 @@ def test_fresh_combo_reports_a_next_run_time(users_db, client):
     assert "moment" not in html
 
 
+def test_next_run_uses_now_not_the_ttl_boundary(monkeypatch):
+    """Look-ahead may refresh before generated_at + ttl (#75 follow-up)."""
+    import pipeline.prewarm_briefings as prewarm
+    generated = datetime.strptime(_utc(timedelta(hours=-2, minutes=-50)), "%Y-%m-%d %H:%M:%S")
+    seen = []
+    def fake_next(hours, after=None):
+        seen.append(after)
+        return after + timedelta(hours=3)
+    monkeypatch.setattr(prewarm, "next_run_at", fake_next)
+    fields = route._freshness_fields("", 3, generated.strftime("%Y-%m-%d %H:%M:%S"))
+    assert fields["next_eligible_at"]
+    assert len(seen) == 1
+    assert abs((seen[0] - datetime.utcnow()).total_seconds()) < 2
+    assert seen[0] < generated + timedelta(hours=3)
+
+
 def test_expired_combo_with_a_failed_attempt_names_the_failure(users_db, client):
     """Overdue + a failure since it came due = say so, with the code."""
     generated_at = _utc(timedelta(hours=-5))

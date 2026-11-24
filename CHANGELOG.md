@@ -80,6 +80,21 @@ deploy time.
 **Notes** — This deliberately does not raise `db.CONN_MEMORY_LIMIT` globally and does not change
 facet semantics or retention. Rollback restores the previous route; no data changes.
 
+## 2026-11-24 — Point the freshness countdown at the actual next prewarm
+
+**What** — `next_eligible_at` is now the next scheduled run after the request, not the first run
+after `generated_at + TTL`.
+
+**Why** — Look-ahead intentionally refreshes before TTL expiry. The old countdown told readers
+08:00 after the 02:00:51 global generation even though the new planner will regenerate at 05:00.
+
+**How it was verified** — A regression test proves the schedule callback receives the current time,
+not the later TTL boundary; focused briefing suites and the production timestamp are checked.
+
+**Files** — `dashboard/routes/api_briefing.py`, `tests/test_briefing_freshness.py`, `CHANGELOG.md`.
+
+**Notes** — Label-only follow-up to #75; generation behavior is unchanged.
+
 ## 2026-11-24 — Repair the gal_recent ART indexes and prune
 
 **What** — Drop `idx_gal_recent_crawled` and `idx_gal_recent_url`, delete rows beyond the live

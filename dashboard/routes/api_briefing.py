@@ -42,9 +42,9 @@ def _freshness_fields(view_id, hours, generated_at):
     if generated_at:
         try:
             from pipeline.prewarm_briefings import next_run_at
-            eligible_at = datetime.strptime(generated_at, "%Y-%m-%d %H:%M:%S") \
-                + timedelta(seconds=fresh_s(hours))
-            nxt = next_run_at(hours, max(datetime.utcnow(), eligible_at))
+            # Look-ahead can regenerate before generated_at + ttl, so the next
+            # honest countdown is simply the next run after this request.
+            nxt = next_run_at(hours, datetime.utcnow())
             if nxt is not None:
                 next_at = nxt.strftime("%Y-%m-%d %H:%M:%S")
         except Exception:

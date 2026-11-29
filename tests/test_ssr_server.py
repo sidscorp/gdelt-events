@@ -134,7 +134,7 @@ def test_previous_cycle_payload_covers_the_post_ingest_gap(client, monkeypatch):
 
     articles._feed_cache.clear()
     with app_module.app.test_request_context(
-        "/api/articles?hours=3&match_types=legal&en_only=1&page=1&per_page=50"
+        "/api/articles?hours=24&match_types=legal&en_only=1&page=1&per_page=50"
     ):
         previous_key = articles._feed_cache_key()
     articles._feed_cache[previous_key] = (
@@ -158,7 +158,7 @@ def test_stale_payload_is_not_served_forever(client, monkeypatch):
 
     articles._feed_cache.clear()
     with app_module.app.test_request_context(
-        "/api/articles?hours=3&match_types=legal&en_only=1&page=1&per_page=50"
+        "/api/articles?hours=24&match_types=legal&en_only=1&page=1&per_page=50"
     ):
         previous_key = articles._feed_cache_key()
     too_old = _time.time() + articles._FEED_TTL_S - (pages._SSR_STALE_MAX_S + 300)

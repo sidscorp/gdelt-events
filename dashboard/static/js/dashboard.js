@@ -1,6 +1,6 @@
 const state = {
   page: 1,
-  hours: 3,
+  hours: 24,
   q: '',
   person: '', org: '', location: '', theme: '',
   domain: '', outlet: '', language: '',

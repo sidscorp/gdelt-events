@@ -55,21 +55,9 @@
   </div>
 </div>
 
-<div class="section-label">Coverage seen in the last <span style="text-transform:none; letter-spacing:0; color:var(--text-tertiary); font-size:0.7rem;">— filters the article feed below; the Now briefing is unaffected</span></div>
-<div class="time-pills" id="timePills">
-  {%- set active_h = ssr_hours or 3 %}
-  <button class="time-pill{% if active_h == 3 %} active{% endif %}" data-hours="3">3h</button>
-  <button class="time-pill{% if active_h == 6 %} active{% endif %}" data-hours="6">6h</button>
-  <button class="time-pill{% if active_h == 24 %} active{% endif %}" data-hours="24">24h</button>
-  <button class="time-pill{% if active_h == 72 %} active{% endif %}" data-hours="72">3d</button>
-  <button class="time-pill{% if active_h == 168 %} active{% endif %}" data-hours="168">7d</button>
-  <button class="time-pill{% if active_h == 720 %} active{% endif %}" data-hours="720">30d</button>
-  <button id="enOnlyToggle" class="lang-toggle active" title="Show only English-language articles (off = all languages)">ðŸŒ English only</button>
-</div>
-
 <div id="briefingPanel" class="briefing-card" {% if not ssr_briefing %}style="display:none;"{% endif %}>
   <div class="briefing-head">
-    <span class="briefing-label">✦ Now — what changed</span>
+    <span class="briefing-label">✦ Now — last 24 hours</span>
     <span style="flex:1"></span>
     <button class="briefing-info-btn" onclick="showBriefingInfo()" title="See exactly what this briefing used: model, sources, temporal classification, and the verbatim prompt">&#9432; how this was made</button>
   </div>
@@ -112,6 +100,18 @@
   </div>
   <div id="fdaEventsList"><div style="padding:0.5rem 0.8rem; color:var(--text-tertiary); font-size:0.78rem;">Loading...</div></div>
   <div class="fda-panel-foot">Straight from FDA feeds — not read by the AI briefing. Clearance IDs link to the FDA's own page; a firm name filters the news to it; click a row for the full text.</div>
+</div>
+
+<div class="section-label">Articles — coverage seen in the last <span style="text-transform:none; letter-spacing:0; color:var(--text-tertiary); font-size:0.7rem;">— filters the list below</span></div>
+<div class="time-pills" id="timePills">
+  {%- set active_h = ssr_hours or 24 %}
+  <button class="time-pill{% if active_h == 3 %} active{% endif %}" data-hours="3">3h</button>
+  <button class="time-pill{% if active_h == 6 %} active{% endif %}" data-hours="6">6h</button>
+  <button class="time-pill{% if active_h == 24 %} active{% endif %}" data-hours="24">24h</button>
+  <button class="time-pill{% if active_h == 72 %} active{% endif %}" data-hours="72">3d</button>
+  <button class="time-pill{% if active_h == 168 %} active{% endif %}" data-hours="168">7d</button>
+  <button class="time-pill{% if active_h == 720 %} active{% endif %}" data-hours="720">30d</button>
+  <button id="enOnlyToggle" class="lang-toggle active" title="Show only English-language articles (off = all languages)">🌐 English only</button>
 </div>
 
 <details id="sourceArticles" class="source-articles">
@@ -237,6 +237,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=26"></script>
+<script src="/static/js/dashboard.js?v=27"></script>
 <script src="/static/js/markdown.js?v=35"></script>
 {% endblock %}

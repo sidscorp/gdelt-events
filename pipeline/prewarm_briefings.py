@@ -192,7 +192,7 @@ BUSY_RETRY_WAIT_S = 60
 # open its read-only connection (`failed:db_busy`, which the ingest produces for
 # ~30s every 15 min). Left alone they leave a combo stale for another 3h; one
 # retry after the queue drains turns them back into normal combos.
-RETRYABLE_FAILURES = ("db_busy",)
+RETRYABLE_FAILURES = ("db_busy", "event_query_failed")
 
 
 def current_version():
@@ -580,6 +580,9 @@ def main():
     parser.add_argument("--plan", action="store_true",
                         help="Report cache coverage; make no HTTP calls")
     parser.add_argument("--now-only", action="store_true", help="Skip the Daily Recap phase")
+    parser.add_argument("--all-slots", action="store_true",
+                        help="Bootstrap: warm every view now, ignoring the tiered slot. "
+                             "Use after an outage; the schedule resumes on the next run.")
     parser.add_argument("--daily-only", action="store_true", help="Skip the Now phase")
     args = parser.parse_args()
 
@@ -607,13 +610,16 @@ def main():
     tasks = []
     if not args.daily_only:
         now_utc = datetime.utcnow()
-        skipped_tier = [row["view"] for row in now_combos() if not slot_runs(row["view"], now_utc)]
+        due_views = [row for row in now_combos()
+                     if args.all_slots or slot_runs(row["view"], now_utc)]
+        skipped_tier = [row["view"] for row in now_combos()
+                        if not (args.all_slots or slot_runs(row["view"], now_utc))]
         if skipped_tier:
             print(f"[{time.strftime('%H:%M:%S')}] off-slot for {len(skipped_tier)} secondary "
                   f"view(s): {', '.join(v or 'global' for v in skipped_tier)}", flush=True)
         tasks += [(f"now:{row['view'] or 'global'}",
                    (lambda v=row["view"]: warm_now(v, base_url, force=args.force)))
-                  for row in now_combos() if slot_runs(row["view"], now_utc)]
+                  for row in due_views]
     if not args.now_only:
         tasks += [(f"daily:{view or 'global'}:{date}",
                    (lambda v=view, d=date: warm_daily(v, d, base_url)))

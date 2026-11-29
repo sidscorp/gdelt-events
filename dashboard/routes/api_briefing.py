@@ -323,6 +323,10 @@ def _continuity_context(view_id, hours):
 
 
 NOW_WINDOW_H = briefing_evidence.WINDOW_HOURS
+# One widening step for feeds with no coverage inside the window. The rendered
+# heading states the window that was actually used, so a quiet feed is never
+# described as if the last 24 hours produced anything.
+NOW_WIDENED_H = 72
 
 
 def _evidence_chat(prompt, max_tokens, temperature):
@@ -354,8 +358,18 @@ def _generate_now(view_id, trigger):
     windowed = [e for e in events
                 if (_ts_dt(e.get("latest_seen")) or datetime.min) >= cutoff]
     if not windowed:
-        raise BriefingGenerationError("insufficient_articles",
-                                      "no candidates with coverage in the window")
+        # A narrow curated feed (NIH, VA) can have no coverage at all inside the
+        # window. Failing leaves the reader with a 503 and no briefing forever,
+        # so widen once and say which window the text actually covers.
+        hours = NOW_WIDENED_H
+        widened_cutoff = candidate_observed_at - timedelta(hours=hours)
+        windowed = [e for e in events
+                    if (_ts_dt(e.get("latest_seen")) or datetime.min) >= widened_cutoff]
+        if not windowed:
+            windowed = list(events)
+        if not windowed:
+            raise BriefingGenerationError("insufficient_articles",
+                                          "no candidate stories at all")
     for i, e in enumerate(windowed):
         e["n"] = i + 1
 
@@ -404,6 +418,7 @@ def _generate_now(view_id, trigger):
         "model": BRIEFING_MODEL,
         "pipeline": "evidence-first/v1",
         "window_hours": hours,
+        "widened": hours != NOW_WINDOW_H,
         "n_candidates": pmeta.get("n_candidates"),
         "n_sources": len(selected),
         "candidate_observed_at": _utc_stamp(candidate_observed_at),

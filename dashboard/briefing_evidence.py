@@ -613,9 +613,14 @@ def validate(payload, selected, evidence, window_start):
             blob = " ".join(str(item.get(f) or "") for f in
                             ("what_happened", "why_it_matters")).lower()
             if not any(w in blob for w in ("according", "said", "says", "claimed", "reported",
-                                           "alleged", "disputed", "unconfirmed", "single")):
-                problems.append(f"[{n}] uncertainty '{ev['uncertainty']}' not reflected in the "
-                                "wording")
+                                           "reports", "notes", "alleged", "disputed",
+                                           "unconfirmed", "single", "one outlet", "local media")):
+                # Advisory: the attribution word list is a heuristic and a
+                # single miss used to fail the whole briefing (one real
+                # supply-chain run lost every story because the writer said
+                # "notes that" instead of "reported").
+                flags.append(f"[{n}] uncertainty '{ev['uncertainty']}' not reflected in the "
+                             "wording")
         text = " ".join(str(item.get(f) or "") for f in
                         ("headline", "what_happened", "why_it_matters"))
         flags += [f"[{n}] {flag}" for flag in

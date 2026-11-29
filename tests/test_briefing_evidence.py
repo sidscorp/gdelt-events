@@ -250,13 +250,16 @@ def test_validate_rejects_change_without_a_new_fact():
     assert any("without a new fact" in p for p in problems)
 
 
-def test_validate_requires_uncertainty_in_the_wording():
+def test_validate_flags_but_does_not_block_missing_attribution():
+    """The attribution word list is a heuristic; a single miss must not cost the
+    reader the whole briefing (it did on a real supply-chain run)."""
     selected = [candidate(1)]
     item = payload()
     item["what_matters_now"][0]["what_happened"] = "It definitely happened yesterday."
-    problems, _ = be.validate(item, selected, {1: ev(1, uncertainty="party_claim")},
-                              WINDOW_START)
-    assert any("not reflected" in p for p in problems)
+    problems, flags = be.validate(item, selected, {1: ev(1, uncertainty="party_claim")},
+                                  WINDOW_START)
+    assert problems == []
+    assert any("not reflected" in f for f in flags)
 
 
 def test_validate_flags_an_invented_number_instead_of_blocking():

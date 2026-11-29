@@ -258,3 +258,22 @@ def test_sources_payload_carries_server_labels(users_db, client, monkeypatch):
     assert row["chosen"] is True
     assert row["section"] == "BROKE_IN_WINDOW"
     assert row["discovery"] == "BROKE_IN_WINDOW"
+
+
+def test_quiet_feed_widens_once_instead_of_failing(users_db, client, monkeypatch):
+    """A narrow feed (NIH, VA) with nothing inside 24h must still produce a
+    briefing, and must say which window it used."""
+    events = [event(1, hours_ago=30), event(2, hours_ago=50)]
+    monkeypatch.setattr(route, "_fetch_now_events", lambda view: (events, "Global News", ""))
+    seen = {}
+
+    def fake_generate(ev, view_name, view_desc, hours, previous, previous_at, **kw):
+        seen["hours"] = hours
+        seen["n"] = len(ev)
+        return pipeline_result(ev)
+
+    monkeypatch.setattr(route.briefing_evidence, "generate", fake_generate)
+    resp = client.post("/api/now?prewarm=1", headers=worker_headers(monkeypatch))
+    assert resp.status_code == 200
+    assert seen["hours"] == route.NOW_WIDENED_H
+    assert seen["n"] == 2

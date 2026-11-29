@@ -28,7 +28,7 @@ _VALID_HOURS = {3, 6, 24, 72, 168, 720}
 
 def _resolve_view_hours():
     """(view dict | None, hours int) from the request URL, defaulted like the
-    client: curated view's default_hours, else 3h."""
+    client: curated view's default_hours, else the briefing's 24h window."""
     view_id = (request.args.get("view") or "").strip()
     view = find_view(view_id) if view_id else None
     try:
@@ -36,7 +36,9 @@ def _resolve_view_hours():
     except (TypeError, ValueError):
         hours = 0
     if hours not in _VALID_HOURS:
-        hours = (view.get("default_hours") if view else None) or 3
+        # The briefing covers 24h; the feed defaults to the same window so the
+        # page does not describe stories the article list is hiding.
+        hours = (view.get("default_hours") if view else None) or 24
     return view, hours
 
 

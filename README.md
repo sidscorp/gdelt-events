@@ -6,7 +6,7 @@ Real-time global news intelligence dashboard. Continuously ingests the GDELT Pro
 
 Live at [gdeltmonitor.com](https://gdeltmonitor.com)
 
-![GDELT Monitor home page: curated topic pills over an AI briefing of the last three hours](docs/assets/home.png)
+![GDELT Monitor home page: curated topic pills over the Now briefing](docs/assets/home.png)
 
 Curated views filter the feed to one topic. Each article card shows why it matched, and near-duplicate stories roll up into a single event:
 
@@ -22,7 +22,7 @@ Every event gets a shareable permalink that gathers the outlets covering it, wit
 - **Custom keyword pills**: define keyword sets; the system builds an Aho-Corasick automaton and scans the corpus.
 - **Semantic pills + search**: describe what to monitor in natural language; FAISS-indexed embedding similarity (nomic-embed-text, IVF-PQ index).
 - **Event clustering**: near-duplicate articles about the same story are rolled up into a single event card with a shareable `/event/<id>` permalink (FAISS candidate gen + exact-cosine re-rank, leader clustering).
-- **AI briefings**: scheduled briefings for curated views and time windows, served from cache (JSON/SSE) with citations back to sources. Current model and routing are documented on [Methodology](https://gdeltmonitor.com/methodology).
+- **AI briefings**: two scheduled products per curated view — a **Now** briefing of what changed since its previous update (~3h cadence), and one canonical **Daily Recap** per completed UTC day, browsable at `/daily`. Both are served from cache with citations back to sources; the feed's time controls do not affect them. Current model and routing are documented on [Methodology](https://gdeltmonitor.com/methodology).
 - **Installable PWA**: offline app-shell via a service worker; global dark mode.
 - **15-minute update cycle**; the measured storage span is published on [Methodology](https://gdeltmonitor.com/methodology).
 
@@ -80,7 +80,9 @@ sample before its tags go live (Europe 0.94, Asia 0.88, United States 0.98 at th
 measurement), and a pill that scores badly is retuned rather than shipped.
 
 **Briefing grounding is measured, not assumed.** `eval/briefing_audit` judges sampled sentences
-against their supplied sources and maintains a hand-labelled gold set for judge evaluation. The
+against their supplied sources and maintains a hand-labelled gold set for judge evaluation; Now's
+section membership is additionally gated by deterministic crawl-time checks before the writer sees
+it. The
 current supported rate, denominator and audit window are published on `/methodology`; this is an
 evaluation loop, not a claim that every sentence is verified before publication.
 

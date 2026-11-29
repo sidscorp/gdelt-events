@@ -43,8 +43,9 @@ from briefing import (  # noqa: E402
 )
 from pipeline.prewarm_briefings import (  # noqa: E402
     CADENCE_HOURS,
+    NOW_FRESH_S,
+    daily_target_date,
     next_run_at,
-    scheduled_hours,
 )
 from routes import api_briefing as route  # noqa: E402
 
@@ -58,9 +59,9 @@ def _utc(offset=None):
 
 
 def _local_clock(utc_stamp):
-    """The 24h clock the bar shows for a UTC stamp, in this machine's zone."""
+    """The local 24h clock + zone abbreviation the bar shows for a UTC stamp."""
     dt = datetime.strptime(utc_stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-    return dt.astimezone().strftime("%H:%M")
+    return dt.astimezone().strftime("%H:%M %Z")
 
 
 def render(states):
@@ -88,10 +89,16 @@ def users_db(tmp_path, monkeypatch):
 
     con = connect()
     con.execute("CREATE TABLE briefing_cache (cache_key TEXT PRIMARY KEY, briefing TEXT, "
-                "article_count INTEGER, generated_at TEXT, sources_json TEXT, meta_json TEXT)")
-    # The live table is created on the first recorded attempt; seed the schema
-    # here so a test can start from "an attempt already happened".
+                "article_count INTEGER, generated_at TEXT, sources_json TEXT, meta_json TEXT, "
+                "product TEXT NOT NULL DEFAULT 'window', recap_date TEXT)")
+    # The live tables are created on first write; seed them here so a test can
+    # start from "an attempt already happened".
     con.execute(ATTEMPT_TABLE_DDL)
+    con.execute("CREATE TABLE briefing_now_state (view_id TEXT PRIMARY KEY, "
+                "last_attempt_at TEXT, last_attempt_outcome TEXT, last_attempt_trigger TEXT, "
+                "last_attempt_detail TEXT, last_success_at TEXT, "
+                "consecutive_failures INTEGER NOT NULL DEFAULT 0, "
+                "attempt_count INTEGER NOT NULL DEFAULT 0, failure_count INTEGER NOT NULL DEFAULT 0)")
     con.commit()
     con.close()
     monkeypatch.setattr(models, "get_user_db", connect)
@@ -110,7 +117,9 @@ def client(users_db):
 
 def _seed_cache(path, key, generated_at, text="A cached update [1]."):
     con = sqlite3.connect(path)
-    con.execute("INSERT OR REPLACE INTO briefing_cache VALUES (?, ?, ?, ?, ?, ?)",
+    con.execute("INSERT OR REPLACE INTO briefing_cache "
+                "(cache_key, briefing, article_count, generated_at, sources_json, meta_json) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (key, text, 5, generated_at,
                  json.dumps([{"n": 1, "title": "A source", "link": "https://example.org"}]), "{}"))
     con.commit()
@@ -132,55 +141,80 @@ def _seed_attempt(path, view_id, hours, at, outcome, consecutive):
 
 # --- the payload the bar reads --------------------------------------------------
 
-def test_fresh_combo_reports_a_next_run_time(users_db, client):
-    """A fresh combo must carry a next-at time taken from the schedule."""
+def test_fresh_now_reports_its_generation_baseline_and_next_run(users_db, client):
+    """A fresh Now must carry its real generation time, the baseline it changed
+    from, and the next cadence slot — observations, not promises."""
     generated_at = _utc(timedelta(minutes=-10))
-    _seed_cache(users_db, "_all:24", generated_at)
-    record_briefing_attempt("", 24, "ok", trigger="prewarm")
+    _seed_cache(users_db, "now:_all", generated_at, "## Global News — Now\n\n### Newly discovered\n- x [1]")
+    con = sqlite3.connect(users_db)
+    con.execute("INSERT INTO briefing_cache (cache_key, briefing, article_count, generated_at, "
+                "sources_json, meta_json, product) VALUES "
+                "('now:_all', '## Global News — Now\n\n### Newly discovered\n- x [1]', 1, ?, ?, ?, 'now') "
+                "ON CONFLICT(cache_key) DO UPDATE SET meta_json=excluded.meta_json",
+                (generated_at, json.dumps([{"n": 1, "title": "A source", "link": "https://example.org"}]),
+                 json.dumps({"baseline_generated_at": _utc(timedelta(hours=-3, minutes=-10)),
+                             "delta_mode": "since", "delta_comprehensive": True,
+                             "quiet": False, "counts": {"new": 1, "material": 0, "continuing": 0}})))
+    con.commit()
+    con.close()
 
-    body = client.get("/api/briefing?hours=24").json
+    body = client.get("/api/now?view=&hours=24").json
 
     assert body["generated_at"] == generated_at
-    assert body["last_attempt_outcome"] == "ok"
-    assert body["consecutive_failures"] == 0
-    assert body["last_attempt_at"]
-    next_at = body["next_eligible_at"]
-    assert next_at, "a fresh combo must report when the schedule will next run"
-    # It is a future run, and it is not simply generated_at + ttl.
-    assert datetime.strptime(next_at, "%Y-%m-%d %H:%M:%S") > datetime.utcnow()
-    assert next_at != _utc(timedelta(minutes=-10, hours=9))
+    assert body["baseline_generated_at"] == _utc(timedelta(hours=-3, minutes=-10))
+    assert body["delta_mode"] == "since"
+    assert body["delta_comprehensive"] is True
+    assert body["next_eligible_at"], "Now must report the next cadence slot"
+    assert datetime.strptime(body["next_eligible_at"], "%Y-%m-%d %H:%M:%S") > datetime.utcnow()
 
     html = render([{
-        "generatedAt": body["generated_at"], "ttlS": body["cache_ttl_s"],
+        "product": "now", "generatedAt": body["generated_at"], "ttlS": body["cache_ttl_s"],
         "articleCount": body["article_count"],
+        "baselineGeneratedAt": body["baseline_generated_at"],
+        "deltaMode": body["delta_mode"], "deltaComprehensive": body["delta_comprehensive"],
         "attempt": {
-            "nextEligibleAt": next_at,
+            "nextEligibleAt": body["next_eligible_at"],
             "lastAttemptAt": body["last_attempt_at"],
             "lastAttemptOutcome": body["last_attempt_outcome"],
             "consecutiveFailures": body["consecutive_failures"],
         },
     }])[0]
 
-    assert "Updated 10m ago" in html
-    assert f"next ~{_local_clock(next_at)}" in html
+    assert f"Generated {_local_clock(body['generated_at'])}" in html
+    assert "Changes since " in html
+    assert "next ~" in html
     assert "any moment" not in html
-    assert "moment" not in html
 
 
-def test_next_run_uses_now_not_the_ttl_boundary(monkeypatch):
-    """Look-ahead may refresh before generated_at + ttl (#75 follow-up)."""
-    import pipeline.prewarm_briefings as prewarm
-    generated = datetime.strptime(_utc(timedelta(hours=-2, minutes=-50)), "%Y-%m-%d %H:%M:%S")
-    seen = []
-    def fake_next(hours, after=None):
-        seen.append(after)
-        return after + timedelta(hours=3)
-    monkeypatch.setattr(prewarm, "next_run_at", fake_next)
-    fields = route._freshness_fields("", 3, generated.strftime("%Y-%m-%d %H:%M:%S"))
-    assert fields["next_eligible_at"]
-    assert len(seen) == 1
-    assert abs((seen[0] - datetime.utcnow()).total_seconds()) < 2
-    assert seen[0] < generated + timedelta(hours=3)
+def test_an_asof_now_never_claims_a_change(users_db, client):
+    generated_at = _utc(timedelta(minutes=-20))
+    con = sqlite3.connect(users_db)
+    con.execute("INSERT INTO briefing_cache (cache_key, briefing, article_count, generated_at, "
+                "sources_json, meta_json, product) VALUES "
+                "('now:_all', 'text', 1, ?, '[]', ?, 'now')",
+                (generated_at, json.dumps({"delta_mode": "asof", "delta_comprehensive": False,
+                                           "quiet": True, "counts": {}})))
+    con.commit()
+    con.close()
+    body = client.get("/api/now?view=").json
+    html = render([{
+        "product": "now", "generatedAt": body["generated_at"], "ttlS": body["cache_ttl_s"],
+        "articleCount": 1, "baselineGeneratedAt": None, "deltaMode": "asof",
+        "deltaComprehensive": False, "quiet": True,
+        "attempt": {"nextEligibleAt": body["next_eligible_at"]},
+    }])[0]
+    assert "As of this update" in html
+    assert "Changes since" not in html
+    assert "no material changes" not in html, "the quiet message belongs in the body only"
+
+
+def test_next_run_is_the_cadence_not_a_window_rule():
+    after = datetime.utcnow()
+    for hours in (3, 6, 24, 72, 168, 720):
+        nxt = next_run_at(hours, after)
+        assert nxt is not None and nxt > after
+        assert (nxt - after) <= timedelta(hours=CADENCE_HOURS)
+    assert next_run_at(3, after) == next_run_at(24, after)
 
 
 def test_expired_combo_with_a_failed_attempt_names_the_failure(users_db, client):
@@ -325,52 +359,6 @@ def test_no_attempt_row_reads_as_no_observation(users_db):
     assert get_briefing_attempt("", 720) is None
 
 
-@pytest.mark.parametrize("query, expected", [
-    ("prewarm=1&hours=24", "skipped_fresh"),
-    # A cache-free combo with nothing to summarise.
-    ("prewarm=1&hours=3", "failed:insufficient_articles"),
-])
-def test_worker_records_skip_and_insufficient_articles(users_db, client, monkeypatch, query, expected):
-    """Prewarm's two quiet outcomes are recorded, not lost."""
-    monkeypatch.setenv("GDELT_BRIEFING_WORKER_TOKEN", "test-worker-token")
-    if "24" in query:
-        _seed_cache(users_db, "_all:24", _utc(timedelta(minutes=-5)))
-    monkeypatch.setattr(route, "get_threads", lambda key: [])
-    monkeypatch.setattr(route, "_fetch_briefing_events", lambda *a: ([], "Global", "News"))
-
-    response = client.post(f"/api/briefing?{query}",
-                           headers={"X-GDELT-Briefing-Token": "test-worker-token"})
-    assert response.status_code == 200
-    hours = 24 if "24" in query else 3
-    state = get_briefing_attempt("", hours)
-    assert state is not None
-    assert state["last_attempt_outcome"] == expected
-
-
-def test_a_window_we_cannot_read_is_not_reported_as_a_quiet_window(users_db, client, monkeypatch):
-    """A locked/failing database must not be labelled "insufficient articles".
-
-    Observed live on 2026-11-23: a forced global 3h refresh returned
-    failed:insufficient_articles in 3.9 s while the same query in a fresh process
-    returned 40 events. _fetch_briefing_events used to swallow the failure.
-    """
-    monkeypatch.setenv("GDELT_BRIEFING_WORKER_TOKEN", "test-worker-token")
-    _seed_cache(users_db, "_all:3", _utc(timedelta(hours=-5)))
-    _seed_attempt(users_db, "_all", 3, _utc(timedelta(hours=-4)), "ok", 0)
-
-    def locked(*a, **k):
-        raise BriefingGenerationError("db_busy", "no database connection available")
-
-    monkeypatch.setattr(route, "get_threads", lambda key: [])
-    monkeypatch.setattr(route, "_fetch_briefing_events", locked)
-
-    response = client.post("/api/briefing?hours=3&prewarm=1",
-                           headers={"X-GDELT-Briefing-Token": "test-worker-token"})
-    assert response.status_code == 200 and response.json["stale"] is True
-    assert response.json["last_attempt_outcome"] == "failed:db_busy"
-    assert response.json["consecutive_failures"] == 1
-
-
 def test_fetch_briefing_events_names_a_missing_connection(monkeypatch):
     from briefing import _fetch_briefing_events
     import briefing as briefing_mod
@@ -379,82 +367,6 @@ def test_fetch_briefing_events_names_a_missing_connection(monkeypatch):
         _fetch_briefing_events("", 3)
     assert exc.value.code == "db_busy"
 
-
-def test_worker_records_a_generation_failure_code(users_db, client, monkeypatch):
-    monkeypatch.setenv("GDELT_BRIEFING_WORKER_TOKEN", "test-worker-token")
-    _seed_cache(users_db, "_all:3", _utc(timedelta(hours=-5)))
-
-    def boom(*a, **k):
-        raise BriefingGenerationError("provider_unavailable", "503 from gateway")
-
-    monkeypatch.setattr(route, "get_threads", lambda key: [])
-    monkeypatch.setattr(route, "_fetch_briefing_events",
-                        lambda *a: ([{"n": 1}, {"n": 2}], "Global", "News"))
-    monkeypatch.setattr(route, "_editor_pass", lambda sources, *a: (sources, [], {}))
-    monkeypatch.setattr(route, "_build_briefing_prompt", lambda *a, **k: "synthetic prompt")
-    monkeypatch.setattr(route, "_generate_briefing", boom)
-    monkeypatch.setattr(route, "_normalize_briefing", lambda text, *a: text)
-
-    response = client.post("/api/briefing?hours=3&prewarm=1",
-                           headers={"X-GDELT-Briefing-Token": "test-worker-token"})
-    # The reader still gets the stale briefing, and the payload says why.
-    assert response.status_code == 200
-    assert response.json["stale"] is True
-    assert response.json["last_attempt_outcome"] == "failed:provider_unavailable"
-    assert response.json["consecutive_failures"] == 1
-    state = get_briefing_attempt("", 3)
-    assert state["last_attempt_outcome"] == "failed:provider_unavailable"
-    assert "503 from gateway" in (state["last_attempt_detail"] or "")
-
-
-def test_worker_records_success_and_resets_failures(users_db, client, monkeypatch):
-    monkeypatch.setenv("GDELT_BRIEFING_WORKER_TOKEN", "test-worker-token")
-    _seed_cache(users_db, "_all:3", _utc(timedelta(hours=-5)))
-    record_briefing_attempt("", 3, "failed:timeout")
-    record_briefing_attempt("", 3, "failed:timeout")
-
-    monkeypatch.setattr(route, "get_threads", lambda key: [])
-    monkeypatch.setattr(route, "_fetch_briefing_events",
-                        lambda *a: ([{"n": 1}, {"n": 2}], "Global", "News"))
-    monkeypatch.setattr(route, "_editor_pass", lambda sources, *a: (sources, [], {}))
-    monkeypatch.setattr(route, "_build_briefing_prompt", lambda *a, **k: "synthetic prompt")
-    monkeypatch.setattr(route, "_generate_briefing", lambda *a, **k: "Synthetic update [1].")
-    monkeypatch.setattr(route, "_normalize_briefing", lambda text, *a: text)
-    monkeypatch.setattr(route, "record_briefing_history", lambda *a, **k: None)
-    monkeypatch.setattr(route, "should_update_threads", lambda *a: False)
-
-    response = client.post("/api/briefing?hours=3&prewarm=1",
-                           headers={"X-GDELT-Briefing-Token": "test-worker-token"})
-    assert response.status_code == 200 and response.json["cached"] is False
-    assert response.json["consecutive_failures"] == 0
-    assert response.json["last_attempt_outcome"] == "ok"
-    assert get_briefing_attempt("", 3)["consecutive_failures"] == 0
-
-
-def test_worker_lookahead_regenerates_before_the_next_run(users_db, client, monkeypatch):
-    """The live 2h50m case reaches generation instead of skipped_fresh (#75)."""
-    import pipeline.prewarm_briefings as prewarm
-    monkeypatch.setenv("GDELT_BRIEFING_WORKER_TOKEN", "test-worker-token")
-    _seed_cache(users_db, "_all:3", _utc(timedelta(hours=-2, minutes=-50)))
-    monkeypatch.setattr(prewarm, "next_run_at", lambda hours, after=None: datetime.utcnow() + timedelta(hours=3))
-    monkeypatch.setattr(route, "get_threads", lambda key: [])
-    monkeypatch.setattr(route, "_fetch_briefing_events",
-                        lambda *a: ([{"n": 1}, {"n": 2}], "Global", "News"))
-    monkeypatch.setattr(route, "_editor_pass", lambda sources, *a: (sources, [], {}))
-    monkeypatch.setattr(route, "_build_briefing_prompt", lambda *a, **k: "synthetic prompt")
-    monkeypatch.setattr(route, "_generate_briefing", lambda *a, **k: "Synthetic update [1].")
-    monkeypatch.setattr(route, "_normalize_briefing", lambda text, *a: text)
-    monkeypatch.setattr(route, "record_briefing_history", lambda *a, **k: None)
-    monkeypatch.setattr(route, "should_update_threads", lambda *a: False)
-
-    response = client.post("/api/briefing?hours=3&prewarm=1",
-                           headers={"X-GDELT-Briefing-Token": "test-worker-token"})
-    assert response.status_code == 200
-    assert response.json["cached"] is False
-    assert response.json["last_attempt_outcome"] == "ok"
-
-
-# --- error codes and the schedule ------------------------------------------------
 
 def test_generation_errors_map_to_the_codes_the_label_shows():
     from urllib.error import HTTPError, URLError
@@ -470,22 +382,42 @@ def test_generation_errors_map_to_the_codes_the_label_shows():
     assert classify_generation_error(ValueError("something else")) == "generation_error"
 
 
-def test_the_cadence_is_three_hours():
+def test_the_cadence_is_three_hours_and_daily_targets_a_completed_day():
     assert CADENCE_HOURS == 3
-    # 3h and 24h warm on every run; the long windows ride the day's edges.
-    assert scheduled_hours(datetime(2026, 11, 23, 3)) == [3, 24]
-    assert scheduled_hours(datetime(2026, 11, 23, 12)) == [3, 24, 6, 72]
-    assert scheduled_hours(datetime(2026, 11, 23, 0)) == [3, 24, 6, 72, 168, 720]
+    assert NOW_FRESH_S == 3 * 3600
+    # 00:30 UTC on the 25th: the 24th is complete but still inside the 90m lag,
+    # so the target stays on the 23rd (already generated, skipped).
+    assert daily_target_date(datetime(2026, 11, 25, 0, 30)) == "2026-11-23"
+    assert daily_target_date(datetime(2026, 11, 25, 1, 45)) == "2026-11-24"
+    assert daily_target_date(datetime(2026, 11, 25, 12, 0)) == "2026-11-24"
 
 
-def test_next_run_at_is_governed_by_the_schedule():
-    after = datetime.utcnow()
-    # The short windows are warmed on every run, so the next run is at most one
-    # cadence away; longer windows wait for their slot.
-    for hours, limit_h in ((3, 4), (24, 4), (6, 13), (72, 13), (168, 25)):
-        got = next_run_at(hours, after)
-        assert got is not None, hours
-        assert got > after, hours
-        assert (got - after) <= timedelta(hours=limit_h), (hours, got - after)
-    assert next_run_at(3, after) == next_run_at(24, after)
-    assert next_run_at(6, after) == next_run_at(72, after)
+def test_now_bar_labels_the_observed_cutoff_not_the_completion_time(users_db, client):
+    """The reader must see the same baseline the classifier used."""
+    generated = _utc(timedelta(minutes=-10))
+    observed = _utc(timedelta(hours=-3, minutes=-10))
+    completed = _utc(timedelta(hours=-3))
+    con = sqlite3.connect(users_db)
+    con.execute("INSERT INTO briefing_cache (cache_key, briefing, article_count, generated_at, "
+                "sources_json, meta_json, product) VALUES "
+                "('now:_all', 'text', 1, ?, '[]', ?, 'now')",
+                (generated, json.dumps({"baseline_observed_at": observed,
+                                        "baseline_generated_at": completed,
+                                        "candidate_observed_at": generated,
+                                        "delta_mode": "since", "delta_comprehensive": True})))
+    con.commit()
+    con.close()
+
+    body = client.get("/api/now?view=").json
+    html = render([{
+        "product": "now", "generatedAt": body["generated_at"], "ttlS": body["cache_ttl_s"],
+        "articleCount": 1,
+        "baselineObservedAt": body["baseline_observed_at"],
+        "baselineGeneratedAt": body["baseline_generated_at"],
+        "deltaMode": body["delta_mode"], "deltaComprehensive": True,
+        "attempt": {"nextEligibleAt": body["next_eligible_at"]},
+    }])[0]
+    observed_clock = _local_clock(observed)
+    completed_clock = _local_clock(completed)
+    assert f"Changes since {observed_clock}" in html
+    assert f"Changes since {completed_clock}" not in html

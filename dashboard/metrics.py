@@ -177,35 +177,53 @@ def briefings(data_dir: Path = DATA_DIR) -> dict:
                          "WHERE generated_at >= ? GROUP BY 1, 2", (since,)):
         per_day[r["d"]][r["trigger"] or "?"] += r["n"]
     cache = {r["cache_key"]: r["generated_at"] for r in con.execute("SELECT cache_key, generated_at FROM briefing_cache")}
+    try:
+        daily_rows = con.execute(
+            "SELECT recap_date, view_id, state FROM daily_recap_state").fetchall()
+    except sqlite3.OperationalError:
+        daily_rows = []
     con.close()
     try:
-        from pipeline.prewarm_briefings import curated_combos
-        combos = curated_combos()
+        from pipeline.prewarm_briefings import now_combos, NOW_FRESH_S, daily_target_date
     except Exception:
-        combos = [("", 3), ("", 24)]
-    try:
-        from briefing import fresh_s
-    except Exception:
-        def fresh_s(hours):
-            return {3: 3 * 3600, 24: 8 * 3600}.get(int(hours), 6 * 3600)
+        def now_combos():
+            return [{"key": "now:_all", "view": ""}]
+
+        NOW_FRESH_S = 3 * 3600
+
+        def daily_target_date():
+            return None
+    now_keys = [row["key"] for row in now_combos()]
     fresh = stale = missing = 0
     stalest = []
-    for view, hours in combos:
-        key = f"{view or '_all'}:{hours}"
+    for key in now_keys:
         age = _age_s(_parse_ts(cache.get(key)))
         if age is None:
             missing += 1
-        elif age <= fresh_s(hours):
+        elif age <= NOW_FRESH_S:
             fresh += 1
         else:
             stale += 1
             stalest.append((key, round(age / 3600, 1)))
+    target = daily_target_date()
+    ready = [r for r in daily_rows if r["state"] == "ready"]
+    seven_ago = (_now() - timedelta(days=7)).strftime("%Y-%m-%d")
+    daily = {
+        "target_date": target,
+        "views": len(now_keys),
+        "target_ready": sum(1 for r in ready if r["recap_date"] == target),
+        # Only the stated window: this used to count every ready recap ever.
+        "ready_7d": len({(r["view_id"], r["recap_date"]) for r in ready
+                         if r["recap_date"] >= seven_ago}),
+        "latest_date": max((r["recap_date"] for r in ready), default=None),
+    }
     days = sorted(per_day)
     return {
         "per_day": [{"day": d, "total": sum(per_day[d].values()), **per_day[d]} for d in days],
         "avg_per_day_7d": round(sum(sum(per_day[d].values()) for d in days[-7:]) / max(1, len(days[-7:])), 1),
-        "curated": {"keys": len(combos), "fresh": fresh, "stale": stale, "missing": missing,
-                    "stalest": sorted(stalest, key=lambda x: -x[1])[:5]},
+        "now": {"keys": len(now_keys), "fresh": fresh, "stale": stale, "missing": missing,
+                "stalest": sorted(stalest, key=lambda x: -x[1])[:5]},
+        "daily": daily,
     }
 
 
@@ -330,7 +348,8 @@ def health(data_dir: Path = DATA_DIR) -> list[dict]:
         log = data_dir / "logs" / "prewarm.log"
         tail = log.read_text(encoding="utf-8", errors="replace").splitlines()[-60:]
         done = [i for i, l in enumerate(tail) if " done: " in l]
-        started = [i for i, l in enumerate(tail) if "pre-warming" in l]
+        started = [i for i, l in enumerate(tail)
+                   if ("pre-warming" in l or "refreshing" in l)]
         problem = None if done and (not started or done[-1] > started[-1]) else "last run did not finish"
         # The log carries only HH:MM:SS, so the file's mtime dates the last write.
         age = time.time() - log.stat().st_mtime

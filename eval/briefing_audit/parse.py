@@ -25,6 +25,12 @@ _SECTION = {
     "executive summary": "summary", "summary": "summary", "overview": "summary",
     "key highlights": "highlight", "highlights": "highlight",
     "what to watch": "watch", "quieter but notable": "quieter",
+    # Now product (2026-11-25): the section IS the temporal claim, so its
+    # sentences are factual claims and belong in the same denominator as
+    # highlights. Excluding them would hide exactly the failure the product
+    # exists to prevent (a recirculated story written as new).
+    "newly discovered": "highlight", "material developments": "highlight",
+    "continuing": "highlight",
 }
 # Sentence boundary: ., ! or ? then space then a capital/quote/digit. Common
 # abbreviations are protected first so "U.S. Department" stays one sentence.

@@ -4,7 +4,9 @@
 # Issue #71: the task ran five fixed daily triggers (23/07/11/15/19 local) with an
 # 8-hour overnight gap while the 3h briefing's TTL was 3 hours, so every night the
 # reader's freshness line promised an update the schedule could not make. It now
-# repeats every 3 hours (8/day). Only the TRIGGERS change; the action
+# repeats every 3 hours (8/day) and drives BOTH products: Now for every curated
+# view, and the Daily Recap for the last completed UTC day (a second run for a
+# ready day is a read, not a generation). Only the TRIGGERS change; the action
 # (wscript.exe gdelt_prewarm_hidden.vbs), the S4U principal and the settings are
 # preserved.
 #

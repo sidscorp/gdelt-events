@@ -1,0 +1,204 @@
+"""Daily Recap day boundaries for GLOBAL and TOPIC candidate selection.
+
+The first implementation selected global clusters by their current
+``latest_seen`` inside the day, which dropped a cluster covered at 23:50 and
+again at 00:10 and then also skipped its in-day article as a "clustered"
+singleton. It also annotated topic cards with lifetime cluster metadata, so an
+after-midnight description and timestamp could reach the recap prompt.
+
+These tests use a synthetic in-memory DuckDB and no network/model calls.
+
+Run:  .venv\\Scripts\\python.exe -m pytest tests\\test_daily_bounds.py -v
+"""
+import json
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import duckdb
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "dashboard"))
+sys.path.insert(0, str(ROOT))
+
+import articles  # noqa: E402
+import briefing  # noqa: E402
+from views import find_view  # noqa: E402
+
+DAY = (datetime.utcnow().date() - timedelta(days=1))
+DAY_STR = DAY.strftime("%Y-%m-%d")
+
+
+def dt(hh, mm=0, offset_days=0):
+    d = DAY + timedelta(days=offset_days)
+    return datetime(d.year, d.month, d.day, hh, mm)
+
+
+def ts(value):
+    return int(value.strftime("%Y%m%d%H%M%S"))
+
+
+def bounds():
+    start = datetime(DAY.year, DAY.month, DAY.day, 0, 0)
+    end = datetime(DAY.year, DAY.month, DAY.day, 23, 59, 59)
+    return ts(start), ts(end), start, end
+
+
+@pytest.fixture
+def con(monkeypatch):
+    db = duckdb.connect(":memory:")
+    db.execute("""CREATE TABLE gal_recent (url VARCHAR, crawled_at BIGINT, domain VARCHAR,
+      outlet_name VARCHAR, title VARCHAR, image VARCHAR, description VARCHAR, language VARCHAR)""")
+    db.execute("""CREATE TABLE clusters (cluster_id VARCHAR, rep_url VARCHAR, title VARCHAR,
+      image VARCHAR, size INTEGER, first_seen BIGINT, latest_seen BIGINT,
+      members_json VARCHAR, status VARCHAR)""")
+    db.execute("CREATE TABLE cluster_members (article_url VARCHAR, cluster_id VARCHAR, "
+               "similarity REAL, added_at BIGINT)")
+    db.execute("CREATE TABLE article_tags (article_id VARCHAR, category VARCHAR, "
+               "source_type VARCHAR, crawled_at BIGINT)")
+
+    def art(url, when, title, desc, outlet="Wire"):
+        db.execute("INSERT INTO gal_recent VALUES (?,?,?,?,?,NULL,?, 'en')",
+                   [url, ts(when), url.split("/")[0], outlet, title, desc])
+
+    def member(cid, url, when, title, desc, outlet="Wire"):
+        art(url, when, title, desc, outlet)
+        db.execute("INSERT INTO cluster_members VALUES (?,?,?,?)",
+                   [url, cid, 0.95, ts(when)])
+        return {"url": url, "crawled_at": ts(when), "title": title,
+                "desc": desc, "outlet": outlet}
+
+    def cluster(cid, rep, members, first, latest, size=5):
+        db.execute("INSERT INTO clusters VALUES (?,?,?,NULL,?,?,?,?, 'active')",
+                   [cid, rep, members[0]["title"], size, ts(first), ts(latest),
+                    json.dumps(members)])
+
+    # 1. coverage only inside the day
+    m = [member("c_inside", "inside.test/a", dt(12), "Inside-day development",
+                "A development that happened inside the UTC day."),
+         member("c_inside", "inside.test/b", dt(15), "Inside-day follow-up",
+                "A follow-up also inside the day.")]
+    cluster("c_inside", "inside.test/b", m, dt(12), dt(15))
+
+    # 2. coverage inside the day AND after midnight
+    m = [member("c_midnight", "late.test/a", dt(23, 50), "Late-night development",
+                "A development reported at 23:50 UTC, before midnight."),
+         member("c_midnight", "after.test/b", dt(0, 10, offset_days=1),
+                "After-midnight follow-up", "This text is after the day and must not leak.")]
+    cluster("c_midnight", "after.test/b", m, dt(23, 50), dt(0, 10, offset_days=1))
+
+    # 3. coverage before and after the day, none inside it
+    m = [member("c_gap", "before.test/a", dt(10, offset_days=-1), "Before-day story",
+                "Coverage from the previous day."),
+         member("c_gap", "next.test/b", dt(10, offset_days=1), "Next-day story",
+                "Coverage from the following day.")]
+    cluster("c_gap", "next.test/b", m, dt(10, offset_days=-1), dt(10, offset_days=1))
+
+    # 4. a singleton inside the day
+    art("single.test/a", dt(14), "Unclustered in-day item",
+        "A singleton with no cluster at all.", "Independent")
+
+    # 5. a cluster whose 400-member snapshot has no in-day member (fallback path)
+    db.execute("INSERT INTO clusters VALUES (?,?,?,NULL,?,?,?,?, 'active')",
+               ["c_snapshotless", "snap.test/a", "Snapshotless cluster", 9,
+                ts(dt(9)), ts(dt(16)), "[]"])
+    member("c_snapshotless", "snap.test/a", dt(16), "Snapshotless in-day report",
+           "In-day coverage found through cluster_members, not members_json.")
+
+    monkeypatch.setattr(briefing, "get_db", lambda: db.cursor())
+    articles._gal_recent_exists = None
+    yield db
+    db.close()
+
+
+def test_global_day_includes_inside_and_cross_midnight_but_not_gaps(con):
+    start, end, _s, _e = bounds()
+    cards = articles._window_events(con, None, start, end=end)
+    titles = {c["title"]: c for c in cards}
+
+    assert "Inside-day development" in titles or "Inside-day follow-up" in titles
+    assert "Late-night development" in titles
+    assert "After-midnight follow-up" not in titles
+    assert "Before-day story" not in titles and "Next-day story" not in titles
+    assert "Unclustered in-day item" in titles
+    assert "Snapshotless in-day report" in titles
+
+    late = titles["Late-night development"]
+    assert late["latest_seen"] == ts(dt(23, 50))
+    assert "after the day" not in (late["description"] or "").lower()
+    assert late["n_sources"] == 1  # only the in-day member counts
+
+
+def test_cross_midnight_cluster_is_not_also_a_singleton(con):
+    start, end, _s, _e = bounds()
+    cards = articles._window_events(con, None, start, end=end)
+    appearances = [c for c in cards
+                   if c["title"] in ("Late-night development", "After-midnight follow-up")]
+    assert len(appearances) == 1
+    assert appearances[0].get("cluster_id") == "c_midnight"
+
+
+def test_daily_prompt_carries_no_after_midnight_text_or_time(con):
+    events, _name, _desc = briefing._fetch_daily_events("", DAY_STR)
+    assert events, "the cross-midnight cluster must be a Daily candidate"
+    late = next(e for e in events if e["title"] == "Late-night development")
+    assert late["latest_seen"] == ts(dt(23, 50))
+
+    prompt = briefing._build_daily_prompt(events, "Global News", "", DAY_STR)
+    assert "Late-night development" in prompt
+    assert "After-midnight follow-up" not in prompt
+    assert "must not leak" not in prompt
+
+
+def test_topic_view_metadata_is_day_bounded(con):
+    start, end, _s, _e = bounds()
+    # In-day tag rows plus an after-midnight tag that the query must exclude.
+    for url, when in (("late.test/a", dt(23, 50)),
+                      ("inside.test/a", dt(12)),
+                      ("inside.test/b", dt(15)),
+                      ("after.test/b", dt(0, 10, offset_days=1)),
+                      ("before.test/a", dt(10, offset_days=-1)),
+                      ("next.test/b", dt(10, offset_days=1)),
+                      ("single.test/a", dt(14))):
+        con.execute("INSERT INTO article_tags VALUES (?, 'europe', 'gal', ?)",
+                    [url, ts(when)])
+
+    cards = articles._window_events(con, find_view("europe"), start, end=end)
+    by_title = {c["title"]: c for c in cards}
+
+    assert "Late-night development" in by_title
+    assert "After-midnight follow-up" not in by_title
+    # Coverage only before/after the day is not part of the topic recap either.
+    assert "Before-day story" not in by_title and "Next-day story" not in by_title
+    late = by_title["Late-night development"]
+    assert late["latest_seen"] == ts(dt(23, 50))
+    assert "must not leak" not in (late["description"] or "").lower()
+    assert late["n_sources"] == 1
+
+    inside = by_title.get("Inside-day follow-up") or by_title.get("Inside-day development")
+    assert inside and inside["latest_seen"] == ts(dt(15))
+    assert inside["n_sources"] == 2  # both in-day members count
+    assert "Unclustered in-day item" in by_title
+
+
+def test_feed_path_without_end_keeps_existing_lifetime_metadata(con):
+    """end=None must not inherit any day-bounding from the Daily path."""
+    start, _end, _s, _e = bounds()
+    cards = articles._window_events(con, None, start)   # feed call, no end
+    titles = {c["title"]: c for c in cards}
+
+    # The feed's window is a lower bound: a cluster whose latest coverage is
+    # after the day is still present, with its lifetime metadata.
+    assert "Late-night development" in titles
+    assert titles["Late-night development"]["latest_seen"] == ts(dt(0, 10, offset_days=1))
+    # A cluster with a coverage gap still appears in the feed.
+    assert "Next-day story" in titles or "Before-day story" in titles
+
+    for url, when in (("late.test/a", dt(23, 50)),
+                      ("after.test/b", dt(0, 10, offset_days=1))):
+        con.execute("INSERT INTO article_tags VALUES (?, 'europe', 'gal', ?)",
+                    [url, ts(when)])
+    feed_topic = articles._window_events(con, find_view("europe"), start)
+    late = next(c for c in feed_topic if c.get("cluster_id") == "c_midnight")
+    assert late["latest_seen"] == ts(dt(0, 10, offset_days=1))

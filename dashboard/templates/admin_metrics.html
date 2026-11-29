@@ -135,13 +135,14 @@
     {% if m.briefings.ok %}{% set b = m.briefings.data %}
     <div class="tiles">
       <div><span>Generated per day · 7d avg</span><strong>{{ b.avg_per_day_7d }}</strong></div>
-      <div><span>Curated keys within window</span><strong>{{ b.curated.fresh }}/{{ b.curated.keys }}</strong><small>{{ b.curated.stale }} older · {{ b.curated.missing }} never built</small></div>
+      <div><span>Now within 3h window</span><strong>{{ b.now.fresh }}/{{ b.now.keys }}</strong><small>{{ b.now.stale }} older · {{ b.now.missing }} never built</small></div>
+      <div><span>Daily Recap · target {{ b.daily.target_date or '?' }}</span><strong>{{ b.daily.target_ready }}/{{ b.daily.views }}</strong><small>{{ b.daily.ready_7d }} view-days ready · latest {{ b.daily.latest_date or 'none' }}</small></div>
     </div>
     <table class="qt small">
       <thead><tr><th>Day</th><th>Total</th><th>Prewarm</th><th>Visit</th></tr></thead>
       <tbody>{% for d in b.per_day|reverse %}<tr><td>{{ d.day }}</td><td>{{ d.total }}</td><td>{{ d.prewarm or 0 }}</td><td>{{ d.visit or 0 }}</td></tr>{% endfor %}</tbody>
     </table>
-    <p class="note">"Older" = past its freshness window (3h window: 3h; 24h window: 8h). Prewarm runs every 4h, so 3h keys drift past between runs, and a quiet topic with fewer than 2 recent stories keeps serving its last briefing (prewarm logs these as SKIP; the page shows their age).{% if b.curated.stalest %} Oldest: {% for k, h in b.curated.stalest %}{{ k }} ({{ h }}h){% if not loop.last %} · {% endif %}{% endfor %}.{% endif %}</p>
+    <p class="note">"Older" = a Now cache past its 3h window; the worker runs every 3h, so a run that lands slightly early legitimately skips. A view with fewer than one candidate story keeps serving its last Now (prewarm logs SKIP; the page shows its age). Daily Recap is canonical per view per completed UTC day, so a second run the same day is a read, never a second model call.{% if b.now.stalest %} Oldest Now: {% for k, h in b.now.stalest %}{{ k }} ({{ h }}h){% if not loop.last %} · {% endif %}{% endfor %}.{% endif %}</p>
     {% else %}{{ failed(m.briefings) }}{% endif %}
   </section>
 </main>

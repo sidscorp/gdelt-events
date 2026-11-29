@@ -839,6 +839,11 @@
   .briefing-label {
     font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.1em; font-weight: 700; color: var(--accent-brand);
   }
+  .briefing-daily-link {
+    font-size: 0.68rem; color: var(--accent-brand); text-decoration: none;
+    margin-right: 0.7rem; font-weight: 600;
+  }
+  .briefing-daily-link:hover { text-decoration: underline; }
   .briefing-dismiss {
     font-size: 0.68rem; color: var(--text-tertiary); background: none; border: none; cursor: pointer; font-family: inherit;
   }
@@ -859,6 +864,9 @@
   .briefing-body p { margin: 0 0 0.7rem; }
   .briefing-body > :last-child { margin-bottom: 0; }
   .briefing-body strong { font-weight: 650; color: var(--text); }
+  .briefing-body p > strong:only-child { font-size: 1rem; line-height: 1.45; }
+  .coverage-latest { margin-top: .25rem; font-size: .68rem; }
+  .coverage-latest > summary { cursor: pointer; color: var(--accent-brand); }
   .briefing-body em { color: var(--text-secondary); }
   .briefing-body ul { list-style: none; padding-left: 0; margin: 0.55rem 0 0.7rem; }
   .briefing-body li { position: relative; padding-left: 1.15rem; margin: 0.5rem 0; }
@@ -868,6 +876,38 @@
   .briefing-meta {
     font-size: 0.7rem; color: var(--text-tertiary); margin-top: 0.8rem; padding-top: 0.55rem;
     border-top: 1px solid var(--surface-border);
+  }
+
+  /* Daily Recap stays secondary to Now: one inline, full-width drawer with no
+     overlay, focus trap, backdrop or nested scroll area. */
+  .daily-recap-drawer {
+    margin: -0.35rem 0 0.7rem; width: 100%;
+    border: 1px solid var(--surface-border); border-radius: var(--radius);
+    background: var(--surface); box-shadow: var(--shadow);
+  }
+  .daily-recap-toggle {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.8rem;
+    width: 100%; padding: 0.7rem 1rem; border: 0; border-radius: var(--radius);
+    background: transparent; color: var(--text); text-align: left; cursor: pointer;
+    font-family: var(--font-ui);
+  }
+  .daily-recap-toggle:hover { background: var(--accent-soft); }
+  .daily-recap-toggle:focus-visible { outline: 2px solid var(--accent-brand); outline-offset: -2px; }
+  .daily-recap-toggle-text { min-width: 0; }
+  .daily-recap-title { display: block; font-size: 0.84rem; font-weight: 650; }
+  .daily-recap-subtitle { display: block; margin-top: 0.12rem; color: var(--text-tertiary); font-size: 0.7rem; }
+  .daily-recap-chevron { color: var(--text-tertiary); transition: transform 0.15s ease; }
+  .daily-recap-toggle[aria-expanded="true"] .daily-recap-chevron { transform: rotate(180deg); }
+  .daily-recap-panel { padding: 0 1rem 0.9rem; border-top: 1px solid var(--surface-border); }
+  .daily-recap-nav { display: flex; flex-wrap: wrap; gap: 0.5rem 1.1rem; padding: 0.65rem 0 0.35rem; font-size: 0.76rem; }
+  .daily-recap-facts { display: flex; flex-wrap: wrap; gap: 0.2rem 1rem; color: var(--text-tertiary); font-size: 0.7rem; }
+  .daily-recap-body { margin-top: 0.7rem; font-size: 0.9rem; line-height: 1.65; }
+  .daily-recap-status { color: var(--text-secondary); }
+  .daily-recap-noscript { margin: -0.3rem 0 0.8rem; font-size: 0.8rem; }
+  @media (max-width: 560px) {
+    .daily-recap-toggle { padding: 0.65rem 0.75rem; }
+    .daily-recap-panel { padding: 0 0.75rem 0.8rem; }
+    .daily-recap-body { font-size: 0.88rem; }
   }
 
   .briefing-freshness {

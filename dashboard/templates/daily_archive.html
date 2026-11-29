@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Daily Recaps{% if view_id %} — {{ view_label }}{% endif %} — GDELT Monitor{% endblock %}
+{% block meta %}
+<meta name="description" content="Archive of canonical daily news recaps{% if view_id %} for {{ view_label }}{% endif %}, one per completed UTC day.">
+<link rel="canonical" href="{{ canonical }}">
+{% endblock %}
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/about.css?v=3">
+<link rel="stylesheet" href="/static/css/daily.css?v=1">
+{% endblock %}
+{% block content %}
+
+<p class="recap-kicker"><a href="/">GDELT Monitor</a></p>
+<h1>Daily Recaps</h1>
+<p class="subtitle">
+  {{ view_label }} &middot; one canonical recap per completed UTC day, written after the day closes.
+  Opening this page never generates anything.
+</p>
+
+<p class="recap-filter">
+  View:
+  <a href="/daily"{% if selected is none %} class="active"{% endif %}>All</a>
+  {% for v in views %}
+  <a href="/daily?view={{ v.id }}"{% if selected == v.id %} class="active"{% endif %}>{{ v.name }}</a>
+  {% endfor %}
+</p>
+
+{% if days %}
+<ul class="recap-list">
+  {% for day in days %}
+  <li>
+    <a href="{{ day.href }}">{{ day.date }}</a>
+    <span class="recap-list-meta">
+      {% for v in day.views %}<a class="recap-view-link" href="{{ v.href }}">{{ v.view or 'global' }}{% if v.article_count %} ({{ v.article_count }}){% endif %}</a>{% if not loop.last %} &middot; {% endif %}{% endfor %}
+    </span>
+  </li>
+  {% endfor %}
+</ul>
+<p class="recap-note">{{ total }} canonical recap{{ '' if total == 1 else 's' }} across {{ date_count }} date{{ '' if date_count == 1 else 's' }}. Older dates are preserved; nothing is pruned.</p>
+{% if has_more and next_before %}
+<p class="recap-more"><a href="/daily?{% if selected is not none %}view={{ view_id }}&amp;{% endif %}before={{ next_before }}">Older recaps &rarr;</a></p>
+{% endif %}
+{% else %}
+<div class="recap-card">
+  <p>No canonical recaps exist yet for {{ view_label }}. The first one is written shortly after the next UTC day closes.</p>
+</div>
+{% endif %}
+
+{% endblock %}

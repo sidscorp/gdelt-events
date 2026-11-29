@@ -1,11 +1,11 @@
 ﻿// GDELT Monitor service worker — instant app-shell open via stale-while-revalidate.
 // The shell (HTML + static assets) is served from cache immediately and refreshed
 // in the background. API/data requests always go to the network (never stale).
-const CACHE = 'gdelt-shell-v37';
+const CACHE = 'gdelt-shell-v43';
 const SHELL = [
   '/',
   '/static/favicon.svg', '/static/icon-192.png', '/static/icon-512.png',
-  '/static/css/base.css', '/static/css/dashboard.css',
+  '/static/css/base.css', '/static/css/dashboard.css', '/static/css/daily.css',
   '/static/js/rum.js', '/static/js/dashboard.js', '/static/js/markdown.js',
 ];
 

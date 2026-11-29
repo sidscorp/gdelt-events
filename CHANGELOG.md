@@ -17,6 +17,306 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-11-25 — Preserve rich-card paragraphs and avoid instruction echoes
+
+**What** — Citation cleanup now preserves paragraph boundaries in both Python and the browser renderer, the Now
+writer receives each candidate and its newest supporting coverage only once, and repeated temporal section
+headings fail validation instead of silently merging. The writer prompt has a single explicit input end.
+Service worker cache advances to `gdelt-shell-v43`; the index requests `markdown.js?v=35`.
+
+**Why** — Whitespace around trailing citations was being swallowed, merging all analytical cards into one block
+and hiding substantive-analysis errors. At the same time, the model was repeating duplicated candidate and
+instruction material. The latest actual response contained three grounded, substantive cards plus an echoed
+Continuing block: the cards now parse correctly, the echo is a hard error rather than a merged section, and the
+input duplication that invited it is gone.
+
+**How it was verified** — Tests pin paragraph preservation, duplicate temporal headings, supplied-title checks
+and substantive cards. The actual latest cards pass every structure/title/analysis rule when the accidental
+instruction echo is removed; the complete response is rejected. The full suite passed 278 with only the same
+six environmental failures; snapshot, drawer, syntax and diff checks passed. No additional writer run is claimed
+in this entry.
+
+**Files** — `dashboard/briefing.py`, `dashboard/static/{js/markdown.js,sw.js}`,
+`dashboard/templates/index.html`, `tests/test_briefing_now.py`, this file.
+
+**Notes** — This does not silently delete an echo or rewrite model prose to make it pass. Invalid output still
+preserves the previous cache and prewarm remains disabled until a clean generation exists.
+
+
+## 2026-11-25 — New-format Now must contain substantive cards, not source bullets
+
+**What** — The prompt now requires substantive analysis for each of the first three priority stories. New-format
+briefings fail validation if a required story lacks a supplied rich-card title or at least 40 words of cited
+analysis beyond that title. Legacy stored rows remain governed by the existing citation/classification checks.
+
+**Why** — The corrected writer stayed on-topic but returned a one-line candidate listing that technically passed
+citation and title checks. That was still not the useful landing-page briefing Sidd approved, so prewarm cannot be
+reenabled on structural validity alone. The minimum is deliberately about useful content, not semantic
+entailment or an endorsement of padding.
+
+**How it was verified** — The actual thin response is now rejected as `missing a supplied rich-card title and
+substantive analysis`. Scripted worker/API fixtures validate rich output and the complete suite passed 276 with
+only the same six environmental failures. Snapshot, drawer, syntax and diff checks passed. No additional writer
+run is claimed in this entry.
+
+**Files** — `dashboard/briefing.py`, `dashboard/templates/methodology.html`,
+`tests/{test_briefing_access,test_briefing_now}.py`, this file.
+
+**Notes** — The thin card remains a cached Now row until a subsequent fully validated rich generation replaces
+it; it was on-topic and did not contain the earlier invented stories. Prewarm remains disabled while that final
+proof is pending.
+
+
+## 2026-11-25 — Rich Now titles must name a supplied story
+
+**What** — Rich-card titles now must be verbatim from the cluster's representative title or one of its three
+newest supplied member headlines. The prompt also forbids unsupported actors, dates, numbers and operational
+claims, and the output validator rejects mismatched titles in both separate-paragraph and hard-broken layouts.
+Preflight reconstructs the same member-title evidence.
+
+**Why** — The first capped live writer probe invented unrelated stories beneath valid cluster citations and
+then echoed uncited source input. Both writer attempts failed closed, preserving the previous Global card.
+Headline matching is the deterministic check that stops this specific laundering of a different story through
+an apparently valid [n]; the narrower prompt prevents the failure from being invited in the first place.
+
+**How it was verified** — Synthetic tests accept exact member headlines and reject unrelated titles, including
+hard-broken title/body markup. The actual rejected probe response was replayed locally and now fails the title
+guard as well as citation checks. The full suite passed 275 with only the same six environmental failures;
+snapshot, drawer, syntax and diff checks passed. The editor and two writer attempts cost $0.00105383 in observed
+Langfuse charges; no writer rerun is claimed in this entry.
+
+**Files** — `dashboard/briefing.py`, `dashboard/templates/methodology.html`,
+`eval/briefing_audit/replay.py`, `tests/{test_briefing_now,test_briefing_preflight}.py`, this file.
+
+**Notes** — This is a topic identity check, not semantic entailment verification. Prewarm stayed disabled and
+the rejected text never reached cache/history. Production reads remained available throughout.
+
+
+## 2026-11-25 — Now pairs verified changes with rich situational cards
+
+**What** — Now now separates a deterministic **What changed** summary from **Situation now**, a 72-hour coverage
+frame that explains significant ongoing stories even on quiet updates. Up to three priority stories receive
+roughly 120–180-word analytical cards using the existing description and up to three newest member
+headlines/descriptions as background. Quiet updates with ongoing stories use the same single bounded writer as
+non-quiet updates; only an empty quiet state remains writer-free.
+
+**Why** — Sidd reviewed the first quiet refinement and found that titles, one-line summaries and ages still did
+not provide useful detail on the landing page. A richer mock-up with independent titles, current state, explicit
+change status, relevance, coverage metadata and inspectable reporting was preferred. The product also needed a
+clear distinction between a multi-day situational frame and the narrower previous-update delta.
+
+**How it was verified** — Deterministic and scripted-writer tests cover rich quiet generation, exactly one writer
+call, empty quiet with no writer, latest-background versus Material-evidence separation, as-of honesty,
+paragraph-level citations, duplicate framing rejection, legacy Continuing rows, new-format preflight and bounded
+correction, and latest-member coverage links. The full suite passed 274 with only the same six environmental
+failures; Daily drawer, snapshot key, JavaScript syntax and `git diff --check` checks passed. A separate
+read-only production-candidate inspection found three known stories with three newest member descriptions each,
+without invoking either editor or writer. No paid model calls were used.
+
+**Files** — `dashboard/{briefing,routes/api_briefing}.py`, `dashboard/static/{css/dashboard.css,js/dashboard.js,sw.js}`,
+`dashboard/templates/{index,methodology}.html`,
+`tests/{test_briefing_decoupling,test_briefing_now,test_briefing_preflight}.py`, this file.
+
+**Notes** — Selection, temporal classification, not-news exclusion and output validation remain deterministic and
+unchanged in scope. Newest background coverage is still not Material evidence by itself. Service worker cache
+advances to `gdelt-shell-v42`; the index requests `dashboard.js?v=26`. Prewarm remains disabled and no live
+generation or deployment is claimed.
+
+
+## 2026-11-25 — Inline Daily Recap drawer and precise quiet/preflight behavior
+
+**What** — Daily Recap moves out of the modal and into a collapsed, accessible inline drawer immediately below
+Now, with read-only latest-recap loading, per-view caching, full-page/archive links, UTC coverage and local-time
+generation display. Quiet Now adds existing candidate descriptions to its deterministic ongoing items and a
+compact Daily-link fallback when none are suitable. Preflight now requires old-event framing only when a Newly
+discovered section exists, while retaining the no-promotion and stored-body checks for every populated row.
+
+**Why** — Sidd wanted Daily Recap integrated into the reading flow rather than another page or a heavy overlay.
+The prior quiet card omitted useful existing source context, duplicated its “no material changes” label in UI
+chrome, and could show an editor-focused coverage label for deterministic items. A real Continuing-only quiet
+row also failed preflight for a writer-prompt rule that is irrelevant when no newly discovered story exists.
+
+**How it was verified** — New deterministic tests cover a real-shaped Continuing-only preflight row, preservation
+of old-new framing and no-promotion failures, quiet title/description/age/citation output, not-news exclusion,
+no writer call or raw UTC body timestamp, the compact empty-quiet fallback, and the rendered Daily link. A Node
+harness executes the shipped drawer code through two GETs, citation/local-time rendering, cache reuse, view-switch
+cleanup, no-recap and error states. Static checks pin accessibility, no modal, and feed-window independence.
+The full suite passed 266 with only the same six documented environmental failures; snapshot keys and
+`git diff --check` passed. No network or paid model calls were used.
+
+**Files** — `dashboard/{briefing,routes/api_briefing,routes/pages}.py`,
+`dashboard/static/{css/dashboard.css,js/dashboard.js,js/markdown.js,sw.js}`,
+`dashboard/templates/{index,methodology}.html`, `eval/briefing_audit/replay.py`,
+`tests/{test_briefing_decoupling,test_briefing_freshness,test_briefing_now,test_briefing_preflight}.py`,
+`tests/js/daily_drawer.mjs`, this file.
+
+**Notes** — This supersedes the modal interaction, not the dated full page or archive. Daily remains collapsed
+by default and only expands for its current view. UTC remains canonical for storage, scheduling, recap identity
+and coverage; browser-local time is display-only. Service worker cache advances to `gdelt-shell-v41` and the
+index requests `dashboard.js?v=25`. Prewarm remains disabled; no deployment or production validation is claimed.
+
+
+## 2026-11-25 — Daily Recap modal and useful quiet Now updates
+
+**What** — Daily Recap now opens in a read-only, keyboard-accessible modal on the dashboard, with a full-page
+permalink and the existing archive preserved. A quiet Now update now shows up to three known ongoing stories
+for context instead of a large empty card; these are selected deterministically and never require a writer call.
+
+**Why** — Sidd expected Daily Recap to be a popup rather than a separate page, and found the quiet Global Now
+card empty and unhelpful. The modal keeps the current view in place while the dated page remains shareable.
+Quiet updates still must not invent developments, but ongoing context is useful when clearly labelled.
+
+**How it was verified** — Quiet tests prove no writer call, no raw UTC body timestamp, not-news exclusion and a
+cited Continuing item; modal contract tests pin read-only archive/daily GETs, markdown/citation rendering,
+full-page fallback and close behavior. The full suite was run without network or paid calls. Service worker
+cache advances to `gdelt-shell-v40`.
+
+**Files** — `dashboard/{briefing,routes/api_briefing}.py`, `dashboard/static/{js/dashboard.js,sw.js}`,
+`dashboard/templates/{index,methodology}.html`, `tests/{test_briefing_now,test_briefing_decoupling}.py`, this file.
+
+**Notes** — Quiet remains `quiet=true` and never triggers thread updates. Ongoing stories are not promoted to
+New or Material and the same output validator applies. The modal performs no generation and closes on Escape,
+backdrop click or view switch.
+
+## 2026-11-25 — Show briefing generation times in the reader’s local timezone
+
+**What** — The Now freshness bar converts server UTC stamps to the browser’s local timezone and includes the
+zone abbreviation for generation, candidate cut-off and next scheduled run. Daily Recap generation time gets
+the same treatment with a no-JavaScript UTC fallback. Recap dates, coverage boundaries, storage and schedules
+remain explicitly UTC. Service worker cache advances to `gdelt-shell-v39`.
+
+**Why** — Sidd asked for the reader’s browser timezone rather than requiring a mental UTC conversion. The
+Daily Recap’s date is a UTC archival key and must not shift, but a generation timestamp is presentation and
+should follow the reader.
+
+**How it was verified** — Freshness tests render the shipped JavaScript and compare local clock + zone output;
+Daily template tests pin the UTC fallback and local-conversion script. The full suite was run without network
+or paid calls. No backend/API contract changed.
+
+**Files** — `dashboard/static/js/markdown.js`, `dashboard/static/sw.js`,
+`dashboard/templates/{index,daily_recap,methodology}.html`,
+`tests/{test_briefing_freshness,test_daily_recap}.py`, this file.
+
+**Notes** — This is display-only. Do not localize the Daily `recap_date`, `daily_bounds`, `candidate_observed_at`
+or prewarm schedule; those remain UTC to keep continuity and archive identity stable.
+
+## 2026-11-25 — Now writer uses only nonempty sections and gets one bounded correction
+
+**What** — The Now writer prompt now renders only sections that actually contain selected stories,
+explicitly bans placeholder sections and thread-derived bullets, and lists the allowed citation IDs per
+section. If deterministic output validation fails, the writer gets one correction request containing the
+original prompt plus the validation errors; a second invalid response still fails without touching the cache.
+
+**Why** — The first capped live Now probe failed validation after the writer emitted an uncited “No material
+developments” placeholder and invented eight unselected Continuing stories. The all-sections “exactly this
+shape” template encouraged that behavior. The validator correctly prevented publication, but a healthy
+first generation needed a clearer contract and one bounded recovery path. The Daily probe succeeded and a
+duplicate Daily request was read-only; prewarm stayed disabled throughout.
+
+**How it was verified** — New deterministic tests prove empty section templates are absent, one invalid
+response followed by a valid correction succeeds with `writer_retries=1`, and two invalid responses stop at
+exactly two writer calls while preserving the previous cache. The full targeted and legacy suites were run
+without network or paid calls; the live correction probe is recorded separately before scheduler re-enablement.
+
+**Files** — `dashboard/briefing.py`, `dashboard/routes/api_briefing.py`,
+`dashboard/templates/methodology.html`, `tests/test_briefing_now.py`, this file.
+
+**Notes** — This supersedes the earlier no-retry note. The hard citation/section and temporal-language gates
+are unchanged; prose is never silently rewritten. No correction is attempted for an editor failure or a
+structurally empty writer response.
+
+## 2026-11-25 — Per-view Daily archive applies its view filter to the rows too
+
+**What** — `daily_archive_page()` filtered the DISTINCT date list by `view_id` but fetched every view's
+recap rows for those dates. A request for `view=europe` therefore returned `_all`, `asia` and `europe`
+rows on a shared date. The recap-row query now carries the same `s.view_id = ?` predicate.
+
+**Why** — A per-view archive showed other views' recaps, and the HTML/API surfaces linked them as if they
+belonged to the requested view. The date pagination and the unfiltered all-view archive were already
+correct and are unchanged.
+
+**How it was verified** — Helper, HTML and API regression tests seed the same date for `_all`, `europe`
+and `asia`: the per-view page/API returns only `europe`, while the unfiltered archive still returns all
+three. Daily/archive tests passed 19; the full suite passed 256 with the same six documented environmental
+failures. No network or paid model calls.
+
+**Files** — `dashboard/briefing.py`, `tests/test_daily_recap.py`, `CHANGELOG.md`.
+
+**Notes** — `daily_archive_page('europe', 90)` is the direct reproduction. The route's `?view=europe`,
+`/api/daily_archive?view=europe` and `/daily/date?view=europe` all use the same predicate.
+
+## 2026-11-25 — Close the Now baseline gap, bound Daily to real days, validate writer sections
+
+**What** — Independent review found four deployment blockers in the staged Now/Daily redesign, all fixed
+here: (1) the next Now baseline is the previous update's candidate cut-off, persisted as
+`candidate_observed_at`, not its completion time; (2) Daily selects clusters whose MEMBER coverage falls
+inside the UTC day, and builds the representative and temporal fields from in-day members only, for global
+and topic views, without changing feed SQL when `end=None`; (3) normalized Now output is validated against
+the editor's section assignment before any cache/history write, including citations in the lead and
+multiline bullets and freshening language on old newly-discovered stories, and preflight now validates the
+stored body and exits non-zero on problems; (4) a `ready` Daily claim re-reads the cache before deciding the
+body is missing, so a stale pre-claim snapshot can no longer flip a healthy recap to failed.
+
+**Why** — Each was a data-loss or correctness bug: coverage arriving during a writer call could vanish;
+a story continuing after midnight disappeared from both the cluster list and the singleton list, and
+after-midnight text could leak into the recap; a writer could move a known story into Newly discovered and
+have it cached; and a concurrent request could mark a real recap failed. Two smaller fixes: the editor now
+sees bounded evidence descriptions when asked to state a new fact, and the all-view archive paginates by
+dates and links every view's recap.
+
+**How it was verified** — Deterministic tests only (fake gateway, temp SQLite, synthetic DuckDB): baseline
+with coverage arriving during the previous write; global and topic day bounds including cross-midnight,
+before/after-only, singleton exclusion and after-midnight prompt leakage; writer promotion, demotion,
+unselected citations, unknown sections, lead/continuation freshening; ready-claim re-read interleaving;
+archive topic links and 20-views-one-date pagination; preflight detects a seeded bad stored body and exits 1.
+The targeted suite passed 129 tests; the full suite passed 256 with the same six documented environmental
+failures as pristine HEAD. No network or paid model calls.
+
+**Files** — `dashboard/{briefing,articles,metrics,routes/api_briefing,routes/pages}.py`,
+`dashboard/static/js/{dashboard,markdown}.js`, `dashboard/templates/{methodology,daily_archive}.html`,
+`dashboard/static/css/daily.css`, `eval/briefing_audit/replay.py`, tests, this file.
+
+**Notes** — The validator never rewrites prose and makes no extra model call: invalid output fails the
+generation and the previous cache is kept. The Daily target remains the last completed day; outage backfill
+and weekly/monthly recaps are still deliberately out of scope. A cluster whose only in-day evidence is
+missing from its 400-member snapshot falls back to a bounded `cluster_members` + GAL lookup.
+
+## 2026-11-25 — Now and Daily Recap replace window briefings (STAGED, NOT DEPLOYED)
+
+**What** — The briefing product is split into two: a per-view **Now** briefing refreshed on the ~3h
+cadence, answering "what changed since the previous successful Now for this view", and one canonical
+**Daily Recap** per view per completed UTC day at `/daily/YYYY-MM-DD`. 6h/72h/168h/720h generation is
+retired (old caches and history stay readable). The feed's time pills now filter only the article feed.
+
+**Why** — `hours` was a GDELT coverage-discovery window, so a 3h briefing could lead with a days-old
+story revived by syndication. The prompt warned about it after selection, which is too late; each
+view×hours had its own cache and continuity chain, fragmenting the product. Selection now decides:
+`first_seen` versus the previous successful Now baseline splits newly discovered from known, and an
+existing story can only reach Material developments with a stated new fact plus evidence IDs from
+coverage newer than that baseline. The server validates every returned ID and cannot be talked into a
+fresher category; an editor failure falls back to deterministically new stories only.
+
+**How it was verified** — 15 deterministic Now tests, 8 Daily tests, 6 feed/briefing decoupling tests
+(no network; `_chat` scripted or failing, temp SQLite, synthetic DuckDB for the candidate/evidence
+SQL). The synthetic end-to-end run suppresses a 3× syndicated recirculation from Material while
+including a genuine signed-agreement development with its new source. Full legacy suite: 256 passed,
+with the same 6 environmental failures as the pristine tree (`test_queries.py` excluded as known-rot).
+`replay.py --preflight-now` is added for free structural checks of stored Now rows; no paid replay was
+run.
+
+**Files** — `dashboard/{briefing,articles,models,metrics}.py`,
+`dashboard/routes/{api_briefing,pages}.py`, `pipeline/prewarm_briefings.py`,
+`dashboard/static/js/{dashboard,markdown}.js`, `dashboard/static/{sw.js,css/dashboard.css,css/daily.css}`,
+`dashboard/templates/{index,methodology,about,admin_metrics,daily_recap,daily_archive}.html`,
+`eval/briefing_audit/{parse,replay}.py`, tests, README, this file.
+
+**Notes** — Storage is additive: `product`/`recap_date` columns default existing rows to `'window'`,
+plus `briefing_now_state`, `daily_recap_state` and a partial unique index on
+`briefing_history(view_id, recap_date) WHERE product='daily'`. Nothing migrates or deletes history.
+The Daily claim is a single conditional UPDATE, so duplicate scheduled runs read the canonical recap.
+Now's internal 72h candidate lookback is never shown as a user-facing window. Writer wording that
+calls an older-than-24h newly-discovered event "today" is flagged in the ⓘ panel rather than rewritten.
+
 ## 2026-11-24 — Bring the README's architecture claims up to date
 
 **What** — README removes retired model/provider names and the hardcoded corpus count, points to

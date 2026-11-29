@@ -50,7 +50,7 @@ def _feed(n: int = 3) -> dict:
 
 @pytest.fixture
 def client(monkeypatch):
-    monkeypatch.setattr(pages, "_briefing_html", lambda *a, **k: (None, None))
+    monkeypatch.setattr(pages, "_now_html", lambda *a, **k: (None, None))
     app_module.app.config.update(TESTING=True)
     return app_module.app.test_client()
 
@@ -98,7 +98,7 @@ def test_non_ssr_shapes_fall_back_to_the_client_shell(client, monkeypatch):
         raise AssertionError("_ssr_feed must not run for a non-SSR shape")
 
     monkeypatch.setattr(pages, "_ssr_feed", explode)
-    monkeypatch.setattr(pages, "_briefing_html", lambda *a, **k: (None, None))
+    monkeypatch.setattr(pages, "_now_html", lambda *a, **k: (None, None))
 
     html = client.get("/?en_only=0").get_data(as_text=True)
     assert '<li class="article">' not in html
@@ -108,11 +108,13 @@ def test_non_ssr_shapes_fall_back_to_the_client_shell(client, monkeypatch):
 def test_server_rendered_briefing_appears_in_first_paint(client, monkeypatch):
     monkeypatch.setattr(pages, "_ssr_feed", lambda *a, **k: _feed(1))
     monkeypatch.setattr(
-        pages, "_briefing_html",
+        pages, "_now_html",
         lambda *a, **k: ("<p>Server rendered briefing body.</p>", "2026-11-14 12:00:00"),
     )
     html = client.get("/").get_data(as_text=True)
     assert "Server rendered briefing body." in html
+    # The first paint must belong to the Now product, not a window key.
+    assert 'data-key="|now"' in html
 
 
 def _title(html: str) -> str:

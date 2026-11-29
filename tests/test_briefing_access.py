@@ -24,9 +24,22 @@ def cache_client(tmp_path, monkeypatch):
         return con
     con = connect()
     con.execute("CREATE TABLE briefing_cache (cache_key TEXT PRIMARY KEY, briefing TEXT, "
-                "article_count INTEGER, generated_at TEXT, sources_json TEXT, meta_json TEXT)")
+                "article_count INTEGER, generated_at TEXT, sources_json TEXT, meta_json TEXT, "
+                "product TEXT NOT NULL DEFAULT 'window', recap_date TEXT)")
+    con.execute("CREATE TABLE briefing_now_state (view_id TEXT PRIMARY KEY, "
+                "last_attempt_at TEXT, last_attempt_outcome TEXT, last_attempt_trigger TEXT, "
+                "last_attempt_detail TEXT, last_success_at TEXT, "
+                "consecutive_failures INTEGER NOT NULL DEFAULT 0, "
+                "attempt_count INTEGER NOT NULL DEFAULT 0, failure_count INTEGER NOT NULL DEFAULT 0)")
+    con.execute("CREATE TABLE briefing_history (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "cache_key TEXT NOT NULL, view_id TEXT NOT NULL, hours INTEGER NOT NULL, "
+                "generated_at TEXT NOT NULL, briefing TEXT NOT NULL, article_count INTEGER, "
+                "sources_json TEXT, meta_json TEXT, trigger TEXT NOT NULL DEFAULT 'visit', "
+                "product TEXT NOT NULL DEFAULT 'window', recap_date TEXT)")
+    con.execute("CREATE TABLE briefing_threads (view_id TEXT PRIMARY KEY, threads_json TEXT, updated_at TEXT)")
     stamp = (datetime.utcnow() - timedelta(days=3)).strftime("%Y-%m-%d %H:%M:%S")
-    con.execute("INSERT INTO briefing_cache VALUES (?, ?, ?, ?, ?, ?)",
+    con.execute("INSERT INTO briefing_cache (cache_key, briefing, article_count, generated_at, "
+                "sources_json, meta_json) VALUES (?, ?, ?, ?, ?, ?)",
                 ("_all:24", "A cached sourced update [1].", 2, stamp,
                  json.dumps([{"n": 1, "title": "A source", "link": "https://example.org"}]), "{}"))
     con.commit()
@@ -34,7 +47,7 @@ def cache_client(tmp_path, monkeypatch):
     monkeypatch.setattr(models, "get_user_db", connect)
     def unexpected(*args, **kwargs):
         pytest.fail("Public request crossed the generation boundary")
-    for name in ("_fetch_briefing_events", "_editor_pass", "_generate_briefing", "get_threads"):
+    for name in ("_fetch_now_events", "_select_now", "_generate_briefing", "get_threads"):
         monkeypatch.setattr(route, name, unexpected)
     route._regen_in_flight.clear()
     app = Flask(__name__)
@@ -96,36 +109,57 @@ def test_worker_token_required(cache_client, monkeypatch, tmp_path):
     assert client.post("/api/briefing?prewarm=1", headers={"X-GDELT-Briefing-Token": "é"}).status_code == 403
 
 
-def test_worker_generates_and_releases_slot(cache_client, monkeypatch):
+def test_worker_generates_now_and_releases_slot(cache_client, monkeypatch):
     client, _, _ = cache_client
     monkeypatch.setenv("GDELT_BRIEFING_WORKER_TOKEN", "test-worker-token")
+    events = [
+        {"n": 1, "title": "A newly reported story", "description": "", "outlet": "Reuters",
+         "n_sources": 1, "link": "https://example.org/1",
+         "first_seen": int((datetime.utcnow() - timedelta(minutes=10)).strftime("%Y%m%d%H%M%S")),
+         "latest_seen": int(datetime.utcnow().strftime("%Y%m%d%H%M%S")),
+         "cluster_id": "c1", "new_coverage": []},
+    ]
     monkeypatch.setattr(route, "get_threads", lambda key: [])
-    monkeypatch.setattr(route, "_fetch_briefing_events", lambda *a: ([{"n": 1}, {"n": 2}], "Global", "News"))
-    monkeypatch.setattr(route, "_editor_pass", lambda sources, *a: (sources, [], {}))
-    monkeypatch.setattr(route, "_build_briefing_prompt", lambda *a, **k: "synthetic prompt")
-    monkeypatch.setattr(route, "_generate_briefing", lambda *a, **k: "Synthetic update [1].")
-    monkeypatch.setattr(route, "_normalize_briefing", lambda text, *a: text)
-    monkeypatch.setattr(route, "record_briefing_history", lambda *a, **k: None)
+    monkeypatch.setattr(route, "_fetch_now_events", lambda view: (events, "Global News", ""))
+    monkeypatch.setattr(route, "_select_now", lambda *a, **k: (
+        {"new": [events[0]], "material": [], "continuing": []},
+        [{"n": 1, "verdict": "new", "reason": "new"}],
+        {"n_candidates": 1, "n_chosen": 1, "verdicts": [], "fell_back": False,
+         "rejected": [], "counts": {"new": 1, "material": 0, "continuing": 0}}))
+    monkeypatch.setattr(route, "_build_now_prompt", lambda *a, **k: "synthetic prompt")
+    monkeypatch.setattr(route, "_generate_briefing",
+                        lambda *a, **k: ("## Global News — Now\n\n### Newly discovered\n"
+                                         "**A newly reported story [1]**\n\n"
+                                         "A newly supplied report identifies concrete developments and named actors "
+                                         "with enough context to explain why the event matters to readers [1].\n\n"
+                                         "**Since previous Now:** the supplied timestamps and evidence distinguish "
+                                         "this newly discovered story from older background coverage [1].\n\n"
+                                         "**Why it remains relevant:** the operational consequences warrant continued "
+                                         "monitoring rather than recirculating the headline alone [1]."))
     monkeypatch.setattr(route, "should_update_threads", lambda *a: False)
     headers = {"X-GDELT-Briefing-Token": "test-worker-token"}
-    response = client.post("/api/briefing?hours=24&prewarm=1", headers=headers)
+    response = client.post("/api/now?prewarm=1", headers=headers)
     assert response.status_code == 200 and not response.json["cached"]
-    assert response.json["briefing"] == "Synthetic update [1]."
+    assert response.json["briefing"].startswith("## Global News — Now")
+    assert response.json["counts"] == {"new": 1, "material": 0, "continuing": 0}
     assert not route._regen_in_flight
-    # Streamed worker generation is disallowed, so a disconnected client cannot leak a slot.
-    assert client.post("/api/briefing?prewarm=1&stream=1", headers=headers).status_code == 400
-    assert client.post("/api/briefing?prewarm=1&view=unknown", headers=headers).status_code == 400
+    # Unknown views are outside the allow-list; a browser cannot generate at all.
+    assert client.post("/api/now?prewarm=1&view=unknown", headers=headers).status_code == 404
+    assert client.post("/api/now?prewarm=1").status_code == 403
 
 
-def test_worker_failure_does_not_leak_slot(cache_client, monkeypatch):
+def test_now_worker_failure_does_not_leak_slot(cache_client, monkeypatch):
     client, _, _ = cache_client
     monkeypatch.setenv("GDELT_BRIEFING_WORKER_TOKEN", "test-worker-token")
+
     def fail(*a):
         raise RuntimeError("synthetic fetch failure")
+
     monkeypatch.setattr(route, "get_threads", lambda key: [])
-    monkeypatch.setattr(route, "_fetch_briefing_events", fail)
+    monkeypatch.setattr(route, "_fetch_now_events", fail)
     with pytest.raises(RuntimeError, match="synthetic fetch"):
-        client.post("/api/briefing?prewarm=1", headers={"X-GDELT-Briefing-Token": "test-worker-token"})
+        client.post("/api/now?prewarm=1",
+                    headers={"X-GDELT-Briefing-Token": "test-worker-token"})
     assert not route._regen_in_flight
 
 
@@ -166,9 +200,9 @@ def test_prewarm_posts_host_local_token_without_logging_it(monkeypatch, capsys):
         assert "synthetic-secret" not in req.full_url
         return Result()
     monkeypatch.setattr(prewarm.urllib.request, "urlopen", request)
-    # warm() returns the combo's Outcome (it used to return True/False/None,
+    # warm_now() returns the product's Outcome (it used to return True/False/None,
     # which could not tell a busy slot from a timeout).
-    outcome = prewarm.warm("", 24, "http://localhost:1234")
+    outcome = prewarm.warm_now("", "http://localhost:1234")
     assert outcome.status == "skip" and outcome.reason == "fresh"
     assert "synthetic-secret" not in capsys.readouterr().out
 
@@ -177,9 +211,17 @@ def test_failed_prewarm_does_not_advance_version(monkeypatch, tmp_path):
     from pipeline import prewarm_briefings as prewarm
     monkeypatch.setattr(sys, "argv", ["prewarm_briefings.py"])
     monkeypatch.setattr(prewarm, "current_version", lambda: "new-version")
-    monkeypatch.setattr(prewarm, "curated_combos", lambda: [("", 24)])
+    monkeypatch.setattr(prewarm, "now_combos", lambda: [{"key": "now:_all", "view": ""}])
+    monkeypatch.setattr(prewarm, "daily_combos", lambda *a: [])
     monkeypatch.setattr(prewarm, "cache_plan", lambda *a: [])
-    monkeypatch.setattr(prewarm, "warm", lambda *a: None)
+
+    def fake_run(tasks, **kwargs):
+        report = prewarm.RunReport()
+        report.outcomes["now:_all"] = prewarm.Outcome(
+            "now:_all", "fail", "provider_unavailable")
+        return report
+
+    monkeypatch.setattr(prewarm, "run_products", fake_run)
     monkeypatch.setattr(prewarm, "STAGGER_S", 0)
     marker = tmp_path / "version"
     marker.write_text("old-version")

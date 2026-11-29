@@ -5,6 +5,7 @@ converters, view resolvers, fetchers, the event rollup, and the feed cache +
 orchestrator that the /api/articles route in app.py drives.
 """
 
+import json
 import time
 from datetime import datetime
 
@@ -23,7 +24,8 @@ from importance import compute_importance
 # Cluster helpers live in briefing.py; importing them here (not the other way)
 # keeps the dependency acyclic — briefing.py imports _window_events lazily.
 from briefing import (
-    _cluster_ids, _cluster_meta, _rep_from_members, BRIEFING_EVENT_BUFFER,
+    _cluster_ids, _cluster_meta, _cluster_meta_in_range, _rep_from_members,
+    BRIEFING_EVENT_BUFFER,
 )
 
 
@@ -885,13 +887,184 @@ def _card_from_cluster(cid, rep_url, title, image, size, first_seen, latest_seen
     }
 
 
-def _cards_from_gal_rows(con, rows):
+def _member_row(url, crawled_at, title, description, outlet, image=None):
+    return {"url": url or "", "crawled_at": int(crawled_at or 0),
+            "title": title or "", "desc": description or "",
+            "outlet": outlet or "", "image": image}
+
+
+def _inday_members_from_json(mjson, start, end):
+    """Cluster members whose CRAWL time falls inside the requested UTC day."""
+    try:
+        members = json.loads(mjson) if mjson else []
+    except Exception:
+        members = []
+    out = []
+    for m in members:
+        try:
+            ts = int(m.get("crawled_at") or 0)
+        except (TypeError, ValueError):
+            continue
+        if start <= ts <= end:
+            out.append(_member_row(m.get("url"), ts, m.get("title"),
+                                   m.get("desc"), m.get("outlet"), m.get("image")))
+    return out
+
+
+def _gal_rows_for_urls(con, urls, cutoff):
+    """url -> {crawled_at,title,description,outlet_name,image} point lookups."""
+    out = {}
+    if not urls:
+        return out
+    table = _gal_table(con, cutoff=cutoff)
+    for i in range(0, len(urls), 400):
+        chunk = urls[i:i + 400]
+        ph = ",".join(["?"] * len(chunk))
+        try:
+            rows = con.execute(
+                f"SELECT url, crawled_at, title, description, outlet_name, image "
+                f"FROM {table} WHERE url IN ({ph})", chunk,
+            ).fetchall()
+        except Exception:
+            rows = []
+        for url, ts, title, desc, outlet, image in rows:
+            out[url] = {"crawled_at": ts, "title": title,
+                        "description": desc, "outlet_name": outlet, "image": image}
+    return out
+
+
+def _inday_members_from_db(con, cid, start, end, limit=40):
+    """Fallback for clusters whose 400-member snapshot lacks in-day coverage.
+
+    Bounded twice: cluster_id + added_at on cluster_members (cluster_id is
+    indexed), then GAL point lookups for at most 40 URLs. No member scan.
+    """
+    try:
+        rows = con.execute(
+            "SELECT article_url, added_at FROM cluster_members "
+            "WHERE cluster_id = ? AND added_at >= ? AND added_at <= ? "
+            "ORDER BY added_at DESC LIMIT ?",
+            [cid, int(start), int(end), int(limit)],
+        ).fetchall()
+    except Exception:
+        return []
+    urls = [r[0] for r in rows if r[0]]
+    gal = _gal_rows_for_urls(con, urls, start)
+    out = []
+    for url, added in rows:
+        info = gal.get(url)
+        if info is None:
+            out.append(_member_row(url, added, "", "", ""))
+        else:
+            out.append(_member_row(url, info.get("crawled_at") or added,
+                                   info.get("title"), info.get("description"),
+                                   info.get("outlet_name"), info.get("image")))
+    return out
+
+
+def _pick_rep_member(members):
+    """Newest usable member, mirroring _rep_from_members' floors."""
+    usable = [m for m in members if usable_title(m.get("title"))]
+    if not usable:
+        return None
+    with_desc = [m for m in usable if len((m.get("desc") or "").strip()) >= 40]
+    pool = with_desc or [m for m in usable if (m.get("desc") or "").strip()] or usable
+    return max(pool, key=lambda m: m.get("crawled_at") or 0)
+
+
+def _inday_cluster_card(con, row, start, end):
+    """A global cluster card built ONLY from coverage inside [start, end].
+
+    Returns None when the cluster merely spans the day with no member crawled
+    inside it. The description and temporal fields never come from after-midnight
+    coverage.
+    """
+    cid, rep_url, title, image, size, _first, _latest, mjson = row
+    members = _inday_members_from_json(mjson, start, end)
+    # A 400-member snapshot of a larger cluster is not a complete day view. In
+    # that case (or when the snapshot has no usable in-day member) ask
+    # cluster_members for the bounded in-day set, so the representative and the
+    # count are not limited by an old snapshot.
+    try:
+        snapshot_total = len(json.loads(mjson) if mjson else [])
+    except Exception:
+        snapshot_total = 0
+    truncated = bool(size) and snapshot_total < int(size)
+    if truncated or _pick_rep_member(members) is None:
+        db_members = _inday_members_from_db(con, cid, start, end)
+        if db_members:
+            members = db_members
+    best = _pick_rep_member(members)
+    if best is None:
+        return None
+
+    times = [m["crawled_at"] for m in members if m.get("crawled_at")]
+    lo, hi = min(times), max(times)
+    dt = format_timestamp(hi)
+    # The title must come from an in-day member too: the cluster's stored title
+    # may have been chosen from after-midnight coverage.
+    display_title = best.get("title") if usable_title(best.get("title")) else ""
+    return {
+        "source_type": "gal",
+        "id": best.get("url") or rep_url or cid,
+        "url": best.get("url") or rep_url or "",
+        "title": display_title,
+        "description": (best.get("desc") or "").strip()[:400],
+        "outlet_name": best.get("outlet") or "",
+        "source": best.get("outlet") or "",
+        "image": best.get("image") or image or None,
+        "timestamp": dt.isoformat() if dt else None,
+        "time_ago": time_ago(dt),
+        "sort_key": int(hi),
+        "n_sources": len(members),
+        "first_seen": int(lo),
+        "latest_seen": int(hi),
+        "cluster_id": cid,
+        "variant_count": len(members),
+        "event_url": f"/event/{cid}",
+        "variants": [],
+        "persons": [], "organizations": [], "themes": [], "locations": [], "tone": None,
+    }
+
+
+def _cards_from_gal_rows(con, rows, bounds=None):
     """Dedup GAL_COLS rows into one card per event-cluster (newest member kept,
     others collapsed as variants), annotated with coverage + temporal fields
-    (n_sources / first_seen / latest_seen) for importance scoring."""
+    (n_sources / first_seen / latest_seen) for importance scoring.
+
+    ``bounds=(start, end)`` makes every cluster field day-bounded: the count and
+    first/latest times come from members crawled INSIDE the day, not the
+    cluster's lifetime values. The representative article is already the newest
+    in-day row because the caller orders rows newest-first and filters to the
+    day. With bounds=None the feed path is unchanged.
+    """
     urls = [r[0] for r in rows if r[0]]
     cmap = _cluster_ids(con, urls)                  # url -> cid
-    meta = _cluster_meta(con, set(cmap.values()))   # cid -> (size, first_seen, latest_seen)
+    cids = set(cmap.values())
+    start = end = None
+    if bounds:
+        start, end = int(bounds[0]), int(bounds[1])
+        meta = _cluster_meta_in_range(con, cids, start, end)
+    else:
+        meta = _cluster_meta(con, cids)             # cid -> (size, first, latest)
+
+    # In-day stats from the rows themselves: used when cluster_members has no
+    # row for a cluster (older/pruned installs) and as a defensive bound.
+    row_stats = {}
+    if bounds:
+        for r in rows:
+            url, ts = r[0], int(r[1] or 0)
+            cid = cmap.get(url)
+            if not cid:
+                continue
+            st = row_stats.get(cid)
+            if st is None:
+                row_stats[cid] = {"urls": {url}, "lo": ts, "hi": ts}
+            else:
+                st["urls"].add(url)
+                st["lo"] = min(st["lo"], ts)
+                st["hi"] = max(st["hi"], ts)
+
     seen: dict = {}
     cards = []
     for r in rows:
@@ -899,12 +1072,22 @@ def _cards_from_gal_rows(con, rows):
         url = art.get("url")
         if not url or not usable_title(art.get("title")):
             continue
+        # The caller's row query already bounds membership: for a topic view
+        # that is t.crawled_at, the ingest time that tagged the article. Do not
+        # re-filter on g.crawled_at here; a small ingest clock difference would
+        # silently drop an in-day tagged article (the bug this path fixes).
         cid = cmap.get(url)
         key = cid or url
         rep = seen.get(key)
         if rep is None:
             if cid and cid in meta:
                 size, fs, ls = meta[cid]
+            elif bounds and cid in row_stats:
+                st = row_stats[cid]
+                size, fs, ls = len(st["urls"]), st["lo"], st["hi"]
+            else:
+                size, fs, ls = 1, None, art.get("sort_key")
+            if cid:
                 art["n_sources"] = size
                 art["first_seen"] = fs
                 art["latest_seen"] = ls
@@ -914,6 +1097,11 @@ def _cards_from_gal_rows(con, rows):
             else:
                 art["n_sources"] = 1
                 art["latest_seen"] = art.get("sort_key")
+            if bounds:
+                # Never let a lifetime timestamp leak into a day-bounded card.
+                art["first_seen"] = max(int(art["first_seen"]), start) if art.get("first_seen") else art.get("first_seen")
+                art["latest_seen"] = min(int(art["latest_seen"]), end) if art.get("latest_seen") else art.get("latest_seen")
+                art["sort_key"] = art["latest_seen"]
             art["variants"] = []
             seen[key] = art
             cards.append(art)
@@ -927,9 +1115,76 @@ def _cards_from_gal_rows(con, rows):
     return cards
 
 
-def _global_window_events(con, cutoff, en_only=True):
+def _global_day_events(con, start, end, en_only=True):
+    """Global Daily candidates: clusters with MEMBER coverage inside the day.
+
+    The cluster's current latest_seen may be after midnight (a story that
+    continued), so it is selected by span intersection and then re-read for
+    in-day members. Clusters that merely span the day with no in-day coverage
+    are dropped. In-day singletons whose cluster was not represented are kept,
+    so a clustered article can never disappear through the singleton filter.
+    """
+    cards = []
+    try:
+        rows = con.execute(
+            "SELECT cluster_id, rep_url, title, image, size, first_seen, latest_seen, members_json "
+            "FROM clusters WHERE latest_seen >= ? AND first_seen <= ? AND status = 'active' "
+            "ORDER BY size DESC LIMIT ?",
+            # Over-fetch because some large clusters merely SPAN the day with no
+            # in-day member and are dropped below. Still bounded and indexed.
+            [int(start), int(end), IMP_GLOBAL_CLUSTERS * 3],
+        ).fetchall()
+        for row in rows:
+            if len(cards) >= IMP_GLOBAL_CLUSTERS:
+                break
+            try:
+                card = _inday_cluster_card(con, row, start, end)
+            except Exception:
+                card = None
+            if card and usable_title(card.get("title")):
+                cards.append(card)
+    except Exception:
+        pass  # clusters table absent -> singletons only
+
+    represented = {c.get("cluster_id") for c in cards if c.get("cluster_id")}
+    try:
+        lang_cond = "AND language = 'en' " if en_only else ""
+        srows = con.execute(
+            f"SELECT {GAL_COLS} FROM {_gal_table(con, cutoff=start)} "
+            f"WHERE crawled_at >= ? AND crawled_at <= ? {lang_cond}AND title IS NOT NULL "
+            f"ORDER BY crawled_at DESC LIMIT ?",
+            [int(start), int(end), IMP_GLOBAL_SINGLES * 2],
+        ).fetchall()
+        cmap = _cluster_ids(con, [r[0] for r in srows])
+        added = 0
+        for r in srows:
+            if added >= IMP_GLOBAL_SINGLES:
+                break
+            art = _gal_row_to_article(r)
+            cid = cmap.get(art.get("url"))
+            if cid and cid in represented:
+                continue  # already represented by its in-day cluster card
+            if not usable_title(art.get("title")):
+                continue
+            art["n_sources"] = 1
+            art["latest_seen"] = art.get("sort_key")
+            art["variants"] = []
+            cards.append(art)
+            added += 1
+    except Exception:
+        pass
+    return cards
+
+
+def _global_window_events(con, cutoff, en_only=True, end=None):
     """Global view candidates: the window's most-covered events (clusters table,
-    so it spans the whole window) + recent breaking singletons."""
+    so it spans the whole window) + recent breaking singletons.
+
+    ``end`` is used only by the Daily Recap, which needs a closed [start, end]
+    day. The feed path (end=None) executes exactly the SQL it did before.
+    """
+    if end is not None:
+        return _global_day_events(con, cutoff, end, en_only=en_only)
     cards = []
     try:
         rows = con.execute(
@@ -970,44 +1225,54 @@ def _global_window_events(con, cutoff, en_only=True):
     return cards
 
 
-def _window_events(con, view, cutoff, en_only=True):
+def _window_events(con, view, cutoff, en_only=True, end=None):
     """Window-wide candidate events for a view + time-window, deduped into one
     card per event and RANKED BY IMPORTANCE (coverage + velocity + recency).
 
     Shared by the feed's Importance sort and the AI briefing so the two stay
     coherent. Cards carry both rich feed fields (image/description/time_ago/
     variants/rollup) and the scoring inputs (n_sources/first_seen/latest_seen).
+
+    ``end`` closes the interval for the Daily Recap. It defaults to None, so
+    every feed path issues exactly the SQL it did before.
     """
     kind = (view or {}).get("kind")
     if view is None:
-        cards = _global_window_events(con, cutoff, en_only=en_only)
+        cards = _global_window_events(con, cutoff, en_only=en_only, end=end)
     elif kind == "tag_match":
         lang_cond = "AND g.language = 'en' " if en_only else ""
+        end_cond = "AND t.crawled_at <= ? " if end else ""
+        params = ([view["tag_category"], cutoff] + ([end] if end else [])
+                  + [BRIEFING_EVENT_BUFFER])
         rows = con.execute(
             f"SELECT {_GAL_G_COLS} FROM article_tags t JOIN {_gal_table(con, cutoff=cutoff)} g ON g.url = t.article_id "
-            f"WHERE t.category = ? AND t.source_type = 'gal' AND t.crawled_at >= ? {lang_cond}"
+            f"WHERE t.category = ? AND t.source_type = 'gal' AND t.crawled_at >= ? {end_cond}{lang_cond}"
             f"ORDER BY t.crawled_at DESC LIMIT ?",
-            [view["tag_category"], cutoff, BRIEFING_EVENT_BUFFER],
+            params,
         ).fetchall()
-        cards = _cards_from_gal_rows(con, rows)
+        cards = _cards_from_gal_rows(con, rows, bounds=(cutoff, end) if end else None)
     elif kind == "fda_match":
         lang_cond = "AND g.language = 'en' " if en_only else ""
+        end_cond = "AND f.crawled_at <= ? " if end else ""
+        params = ([cutoff] + ([end] if end else []) + [BRIEFING_EVENT_BUFFER])
         rows = con.execute(
             f"SELECT {_GAL_G_COLS} FROM fda_match_cache f JOIN {_gal_table(con, cutoff=cutoff)} g ON g.url = f.article_id "
-            f"WHERE f.source_type = 'gal' AND f.crawled_at >= ? {lang_cond}"
+            f"WHERE f.source_type = 'gal' AND f.crawled_at >= ? {end_cond}{lang_cond}"
             f"ORDER BY f.crawled_at DESC LIMIT ?",
-            [cutoff, BRIEFING_EVENT_BUFFER],
+            params,
         ).fetchall()
-        cards = _cards_from_gal_rows(con, rows)
+        cards = _cards_from_gal_rows(con, rows, bounds=(cutoff, end) if end else None)
     else:
         lang_cond = "AND language = 'en' " if en_only else ""
+        end_cond = "AND crawled_at <= ? " if end else ""
+        params = ([cutoff] + ([end] if end else []) + [BRIEFING_EVENT_BUFFER])
         rows = con.execute(
             f"SELECT {GAL_COLS} FROM {_gal_table(con, cutoff=cutoff)} "
-            f"WHERE crawled_at >= ? {lang_cond}AND title IS NOT NULL "
+            f"WHERE crawled_at >= ? {end_cond}{lang_cond}AND title IS NOT NULL "
             f"ORDER BY crawled_at DESC LIMIT ?",
-            [cutoff, BRIEFING_EVENT_BUFFER],
+            params,
         ).fetchall()
-        cards = _cards_from_gal_rows(con, rows)
+        cards = _cards_from_gal_rows(con, rows, bounds=(cutoff, end) if end else None)
     return compute_importance(cards)
 
 

@@ -1,6 +1,13 @@
-"""AI briefing + FDA events API routes."""
+"""AI briefing + FDA events API routes.
+
+Two products are generated (2026-11-25): Now (per view, ~3h cadence) and the
+canonical Daily Recap (per view, per completed UTC day). GET is always
+cache-only. Generation is a POST with the host-local worker token and is gated
+by the CURATED_VIEWS allow-list. Legacy per-window briefings are read-only.
+"""
 
 import json
+import re
 import threading
 import hashlib
 from datetime import datetime, timedelta
@@ -11,50 +18,89 @@ from briefing_access import parse_key, worker_authorized
 import time as _time
 
 from db import get_db
+from pipeline.prewarm_briefings import fresh_s
 from briefing import (
-    BRIEFING_FRESH_S, BRIEFING_EVENT_LIMIT, BRIEFING_MODEL, fresh_s,
-    _build_briefing_prompt, _fetch_briefing_events, _select_events,
-    _generate_briefing, _generate_briefing_stream,
-    _normalize_briefing,
-    BriefingGenerationError, get_briefing_attempt, record_briefing_attempt,
+    BRIEFING_MODEL,
+    _build_daily_prompt, _build_now_prompt,
+    _fetch_daily_events, _fetch_now_events,
+    _normalize_daily, _normalize_now, _quiet_now_briefing, _quiet_background,
+    _select_events, _select_now, classify_now, previous_now, _utc_stamp,
+    _frame_now_briefing,
+    claim_daily_generation, daily_archive_page, daily_bounds, daily_period_label,
+    finish_daily_generation, get_daily_state, get_now_state, now_cache_key,
+    daily_cache_key, read_briefing_cache, record_now_attempt,
+    _generate_briefing,
+    BriefingGenerationError, get_briefing_attempt,
     get_threads, record_briefing_history, update_threads_async,
-    should_update_threads,
+    should_update_threads, validate_now_output,
+    NOW_FRESH_S, NOW_LOOKBACK_H, DAILY_MAX_ITEMS,
+    PRODUCT_NOW, PRODUCT_DAILY, PRODUCT_WINDOW,
 )
 
 bp = Blueprint("api_briefing", __name__)
 
 
-def _freshness_fields(view_id, hours, generated_at):
-    """Attempt state + schedule for the reader's freshness line.
+def _freshness_fields(view_id, hours, generated_at, next_at=None):
+    """Attempt state for the reader's freshness line.
 
-    ``next_eligible_at`` is deliberately the next *scheduled* prewarm run that
-    is allowed to refresh this combo — not ``generated_at + ttl``. The ttl only
-    says when the cache stops counting as fresh; the prewarm slot is when an
-    update can actually happen. On 2026-11-23 the bar derived its countdown from
-    the ttl alone and promised "any moment" across an 8-hour overnight gap the
-    schedule could never cover.
+    ``next_eligible_at`` is the next *scheduled* run allowed to refresh this
+    product — not ``generated_at + ttl``. For legacy window briefings it is
+    None: no scheduled run warms those any more, so promising one would be a
+    lie. Now passes the next cadence slot.
 
     Returns nulls rather than failing: an install with no recorded attempts, or
     an unreadable schedule, must still serve the briefing.
     """
     attempt = get_briefing_attempt(view_id, hours) or {}
-    next_at = None
-    if generated_at:
-        try:
-            from pipeline.prewarm_briefings import next_run_at
-            # Look-ahead can regenerate before generated_at + ttl, so the next
-            # honest countdown is simply the next run after this request.
-            nxt = next_run_at(hours, datetime.utcnow())
-            if nxt is not None:
-                next_at = nxt.strftime("%Y-%m-%d %H:%M:%S")
-        except Exception:
-            next_at = None
     return {
         "last_attempt_at": attempt.get("last_attempt_at"),
         "last_attempt_outcome": attempt.get("last_attempt_outcome"),
         "consecutive_failures": int(attempt.get("consecutive_failures") or 0),
         "next_eligible_at": next_at,
     }
+
+
+def _next_now_run():
+    """The next cadence slot as a UTC stamp, or None. Never raises."""
+    try:
+        from pipeline.prewarm_briefings import next_run_at
+        nxt = next_run_at(3, datetime.utcnow())
+        return nxt.strftime("%Y-%m-%d %H:%M:%S") if nxt else None
+    except Exception:
+        return None
+
+
+def _now_freshness_fields(view_id, next_at=None):
+    attempt = get_now_state(view_id) or {}
+    return {
+        "last_attempt_at": attempt.get("last_attempt_at"),
+        "last_attempt_outcome": attempt.get("last_attempt_outcome"),
+        "consecutive_failures": int(attempt.get("consecutive_failures") or 0),
+        "next_eligible_at": next_at,
+    }
+
+
+def _allowed_product_view(view_id):
+    """Generation and reads are limited to the curated allow-list."""
+    from pipeline.prewarm_briefings import CURATED_VIEWS
+    return view_id in CURATED_VIEWS
+
+
+def _clean_view_id(raw, *, required=False):
+    view_id = (raw or "").strip()
+    if view_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", view_id):
+        raise ValueError("Invalid briefing view")
+    if required and not view_id:
+        raise ValueError("view is required")
+    return view_id
+
+
+def _now_age_s(generated_at):
+    try:
+        return int((datetime.utcnow()
+                    - datetime.strptime(generated_at, "%Y-%m-%d %H:%M:%S")).total_seconds())
+    except (TypeError, ValueError):
+        return None
 
 # One scheduled generation at a time in the single Waitress process. Public
 # requests never enter this guard or invoke the model. Multiple server processes
@@ -91,34 +137,15 @@ def _finish_regen(cache_key: str):
         _regen_in_flight.discard(cache_key)
 
 
-def _editor_pass(candidates, view_name, view_desc, hours, threads):
-    """Editor selection + the citation payload.
-
-    ``sources_payload`` deliberately carries ALL candidates, numbered 1..N, not
-    just the chosen ones: the client maps [N] -> sources[N-1], and the writer
-    cites each story by its candidate number, so the persisted array must be
-    the same index space the writer was shown. It also lets the info panel show
-    what was passed over.
-    """
-    selected, verdicts = _select_events(candidates, view_name, view_desc, hours, threads)
-    payload = [{"n": i + 1, "link": s["link"], "outlet": s.get("outlet"),
-                "title": s.get("title"), "n_sources": s.get("n_sources", 1)}
-               for i, s in enumerate(candidates)]
-    chosen_ns = {s.get("n") for s in selected}
-    for row in payload:
-        row["chosen"] = row["n"] in chosen_ns
-    editor_meta = {
-        "n_candidates": len(candidates),
-        "n_chosen": len(selected),
-        "verdicts": verdicts,
-        "fell_back": not verdicts,
-    }
-    return selected, payload, editor_meta
-
-
 @bp.route("/api/briefing", methods=["GET", "POST"])
 def api_briefing():
-    """Cache-only public JSON/SSE reads; authenticated scheduled POST generation."""
+    """Cache-only reads of retired per-window briefings.
+
+    POST is refused. Window generation was retired on 2026-11-25 in favour of
+    /api/now (coverage delta) and /api/daily (canonical completed-day recap).
+    Every existing window cache and history row stays readable, so old links and
+    the Bluesky reader keep working; nothing writes new ones.
+    """
     from flask import Response
 
     try:
@@ -126,269 +153,676 @@ def api_briefing():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     stream = request.args.get("stream", "0") == "1"
-    # Two non-visitor modes, deliberately different:
-    #   refresh=1  force regeneration, ignoring freshness (manual / debugging)
-    #   prewarm=1  scheduled warm — regenerate ONLY if stale for this window
-    # The scheduled job uses prewarm=1 so fresh_s() governs it. With refresh=1 it
-    # rewrote every combo on every run, which for a 30-day briefing (fresh 24h)
-    # meant five regenerations a day of content that had barely moved.
     refresh = request.args.get("refresh") == "1"
     prewarm = request.args.get("prewarm") == "1"
 
-    is_worker = request.method == "POST"
-    if (refresh or prewarm or is_worker) and (not is_worker or not worker_authorized(request.headers)):
+    if (refresh or prewarm) and not worker_authorized(request.headers):
         return jsonify({"error": "Scheduled generation authorization required"}), 403
-    if is_worker:
-        from pipeline.prewarm_briefings import CURATED_VIEWS
-        # All six UI time windows are valid generation targets (2026-11-09 —
-        # was CURATED_HOURS only, which rejected the 6h/3d/7d/30d windows the
-        # widened prewarm schedule now warms).
-        ALLOWED_HOURS = (3, 6, 24, 72, 168, 720)
-        if stream or not (refresh or prewarm) or view_id not in CURATED_VIEWS or hours not in ALLOWED_HOURS:
-            return jsonify({"error": "Unsupported scheduled generation request"}), 400
+    if request.method == "POST":
+        return jsonify({
+            "error": "Window briefings are no longer generated; use /api/now or /api/daily",
+            "product": PRODUCT_WINDOW,
+        }), 400
 
     cache_key = f"{view_id or '_all'}:{hours}"
-    # Both modes tag history as 'prewarm', which also suppresses the thread
-    # update and keeps prewarm's own writes out of the demand signal.
-    history_trigger = "prewarm" if (refresh or prewarm) else "visit"
+    cached = read_briefing_cache(cache_key)
+    is_stale = True
+    if cached:
+        age_s = _now_age_s(cached[2])
+        is_stale = age_s is None or age_s >= fresh_s(hours)
 
-    from models import get_user_db
+    freshness = _freshness_fields(view_id, hours, cached[2] if cached else None)
+    payload = {
+        "briefing": cached[0] if cached else None,
+        "sources": cached[3] if cached else [],
+        "article_count": cached[1] if cached else 0,
+        "generated_at": cached[2] if cached else None,
+        "cache_ttl_s": fresh_s(hours), "cached": bool(cached),
+        "stale": is_stale, "view": view_id or None, "hours": hours,
+        "product": PRODUCT_WINDOW,
+        **freshness,
+    }
+    if not cached:
+        payload["error"] = "No cached briefing for this retired window; use /api/now"
+    if not stream:
+        return jsonify(payload), (200 if cached else 503)
 
-    # ── phase 0: read cache (used by both streaming and non-streaming paths) ──
-    ucon = get_user_db()
-    cached = ucon.execute(
-        "SELECT briefing, article_count, generated_at, sources_json FROM briefing_cache WHERE cache_key = ?",
-        (cache_key,),
-    ).fetchone()
-    ucon.close()
+    def cached_stream():
+        if cached:
+            yield f"data: {json.dumps({'sources': cached[3]})}\n\n"
+            yield (f"data: {json.dumps({'text': cached[0], 'cached': True, 'done': False, 'stale': is_stale, 'generated_at': cached[2], 'cache_ttl_s': fresh_s(hours), **freshness})}\n\n")
+        terminal = {k: v for k, v in payload.items() if k not in ('briefing', 'sources')}
+        terminal["done"] = True
+        yield f"data: {json.dumps(terminal)}\n\n"
 
-    is_stale = False
-    cached_sources = []
-    if cached and not refresh:
+    return Response(cached_stream(), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"})
+
+
+# ---------------------------------------------------------------------------
+# Now
+# ---------------------------------------------------------------------------
+
+def _now_sources_payload(candidates, sections):
+    """Every candidate, numbered in the same space the writer was shown.
+
+    Extra per-row fields are the temporal classification and the validated
+    evidence. They make the ⓘ panel and the audit able to see WHY a story was
+    placed in a section, without a second LLM call.
+    """
+    chosen = {}
+    for section, items in sections.items():
+        for s in items:
+            chosen[s["n"]] = s
+    payload = []
+    for i, s in enumerate(candidates):
+        t = s.get("temporal") or {}
+        detail = chosen.get(i + 1) or {}
+        row = {
+            "n": i + 1,
+            "link": s["link"],
+            "outlet": s.get("outlet"),
+            "title": s.get("title"),
+            "n_sources": s.get("n_sources", 1),
+            "chosen": (i + 1) in chosen,
+            "section": (chosen.get(i + 1) or {}).get("section"),
+            "first_seen": t.get("first_seen_at"),
+            "latest_seen": t.get("latest_seen_at"),
+            "discovery": t.get("discovery"),
+            "new_coverage_count": t.get("new_coverage_count", 0),
+            "evidence": detail.get("evidence_urls") or [],
+            "new_fact": detail.get("new_fact"),
+            "description": detail.get("description"),
+            "latest_coverage": [
+                {"url": m.get("url"), "title": m.get("title") or "",
+                 "outlet": m.get("outlet") or "",
+                 "description": m.get("description") or ""}
+                for m in (detail.get("latest_coverage") or [])[:3]
+            ] if detail else [],
+        }
+        payload.append(row)
+    return payload
+
+
+def _now_payload(view_id, cached, stale):
+    meta = cached[4]
+    return {
+        "product": PRODUCT_NOW,
+        "briefing": cached[0],
+        "sources": cached[3],
+        "article_count": cached[1],
+        "generated_at": cached[2],
+        "generated_age_s": _now_age_s(cached[2]),
+        "cache_ttl_s": NOW_FRESH_S,
+        "cached": True,
+        "stale": stale,
+        "view": view_id or None,
+        "candidate_observed_at": meta.get("candidate_observed_at"),
+        "baseline_observed_at": meta.get("baseline_observed_at"),
+        "baseline_generated_at": meta.get("baseline_generated_at"),
+        "baseline_kind": meta.get("baseline_kind", "none"),
+        "asof_reason": meta.get("asof_reason"),
+        "delta_mode": meta.get("delta_mode", "asof"),
+        "delta_comprehensive": bool(meta.get("delta_comprehensive")),
+        "quiet": bool(meta.get("quiet")),
+        "counts": meta.get("counts") or {"new": 0, "material": 0, "continuing": 0},
+        **_now_freshness_fields(view_id, _next_now_run()),
+    }
+
+
+def _sse_now(payload):
+    from flask import Response
+
+    def stream():
+        clean = {k: v for k, v in payload.items() if k not in ("briefing", "sources")}
+        clean["done"] = True
+        if payload.get("briefing") is not None:
+            yield f"data: {json.dumps({'sources': payload.get('sources') or []})}\n\n"
+            yield (f"data: {json.dumps({'text': payload['briefing'], 'cached': True, 'done': False, 'stale': payload.get('stale'), 'generated_at': payload.get('generated_at'), 'article_count': payload.get('article_count'), 'cache_ttl_s': payload.get('cache_ttl_s'), 'candidate_observed_at': payload.get('candidate_observed_at'), 'baseline_observed_at': payload.get('baseline_observed_at'), 'baseline_generated_at': payload.get('baseline_generated_at'), 'baseline_kind': payload.get('baseline_kind'), 'asof_reason': payload.get('asof_reason'), 'delta_mode': payload.get('delta_mode'), 'delta_comprehensive': payload.get('delta_comprehensive'), 'quiet': payload.get('quiet'), 'counts': payload.get('counts'), 'next_eligible_at': payload.get('next_eligible_at'), 'last_attempt_at': payload.get('last_attempt_at'), 'last_attempt_outcome': payload.get('last_attempt_outcome'), 'consecutive_failures': payload.get('consecutive_failures')})}\n\n")
+        yield f"data: {json.dumps(clean)}\n\n"
+
+    return Response(stream(), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"})
+
+
+def _previous_baseline(prev):
+    """(observed_cutoff, kind, previous_completion) for the previous Now.
+
+    The cutoff is when the previous update FETCHED its candidates, stored as
+    ``meta.candidate_observed_at``. Its ``generated_at`` is a completion stamp
+    written minutes later; using it would drop coverage that arrived during the
+    previous writer call. Rows written before this field existed are not usable
+    as a delta baseline, so they fall back to a safe as-of update rather than
+    repeating the gap.
+    """
+    if not prev:
+        return None, "none", None
+    generated = prev.get("generated_at")
+    meta = prev.get("meta") or {}
+    # Only this row's own observation time is a valid next baseline. Its
+    # baseline_observed_at describes the PREVIOUS window, not this one.
+    observed = meta.get("candidate_observed_at")
+    if observed:
         try:
-            cached_sources = json.loads(cached["sources_json"]) if cached["sources_json"] else []
-        except Exception:
-            cached_sources = []
-        age_s = (datetime.utcnow() - datetime.strptime(cached["generated_at"], "%Y-%m-%d %H:%M:%S")).total_seconds()
-        # Freshness scales with the window being summarized — see briefing.fresh_s.
-        is_stale = age_s >= fresh_s(hours)
-    elif not cached:
-        is_stale = True  # no cache at all — must generate
+            return datetime.strptime(observed, "%Y-%m-%d %H:%M:%S"), "observed", generated
+        except (TypeError, ValueError):
+            pass
+    return None, "legacy_missing_observed", generated
+
+
+def _generate_now(view_id, trigger):
+    """Generate one Now briefing. Raises BriefingGenerationError on failure."""
+    prev = previous_now(view_id)
+    baseline_dt, baseline_kind, prev_generated_at = _previous_baseline(prev)
+    # Capture the observation cutoff BEFORE candidates are read. This is what
+    # the next update compares against, so coverage arriving during this
+    # writer call is new next time instead of silently disappearing.
+    candidate_observed_at = datetime.utcnow()
+
+    events, view_name, view_desc = _fetch_now_events(view_id)
+    if len(events) < 1:
+        raise BriefingGenerationError("insufficient_articles", "no candidate stories")
+    mode = classify_now(events, baseline_dt, baseline_kind=baseline_kind)
+
+    threads = get_threads(now_cache_key(view_id))
+    sections, _verdicts, editor_meta = _select_now(
+        events, view_name, view_desc, mode, threads)
+    quiet = not any(sections.values())
+    validation_flags = []
+
+    if quiet:
+        background = _quiet_background(events, _verdicts)
+        sections["continuing"] = background
+        editor_meta["counts"]["continuing"] = len(background)
+        editor_meta["quiet_background"] = True
+
+    if not any(sections.values()):
+        # No defensible ongoing stories means no useful writer input. Keep the
+        # compact, deterministic fallback genuinely model-free.
+        prompt = None
+        briefing = _quiet_now_briefing(view_name, mode, view_id=view_id)
+        errors, validation_flags = validate_now_output(briefing, sections)
+        if errors:
+            raise BriefingGenerationError("now_validation",
+                                          " | ".join(errors[:6]))
+    else:
+        prompt = _build_now_prompt(sections, view_name, view_desc, mode,
+                                   datetime.utcnow(), threads=threads)
+        t0 = _time.time()
+        writer_prompt = prompt
+        first_errors = []
+        for attempt in range(2):
+            briefing = _normalize_now(
+                _generate_briefing([s for v in sections.values() for s in v],
+                                   view_name, view_desc, None, prompt=writer_prompt),
+                view_name)
+            if not briefing:
+                raise BriefingGenerationError("now_structure",
+                                              "writer ignored the Now section structure")
+            briefing = _frame_now_briefing(briefing, sections, mode)
+            errors, validation_flags = validate_now_output(briefing, sections)
+            if not errors:
+                editor_meta["writer_retries"] = attempt
+                if attempt:
+                    editor_meta["writer_first_validation_errors"] = first_errors
+                break
+            if attempt == 0:
+                # One bounded correction is allowed. It gets the original prompt
+                # plus the deterministic errors, not the rejected prose, and is
+                # never a silent rewrite or a second chance for an invalid body.
+                first_errors = errors
+                writer_prompt = (
+                    prompt + "\n\nVALIDATION FAILURE: the previous response broke these "
+                    "deterministic rules:\n- " + "\n- ".join(errors[:6]) +
+                    "\nReturn a new complete briefing that follows the original instructions. "
+                    "Include only nonempty sections and only the selected stories assigned to "
+                    "each section. Do not add placeholders or thread-derived bullets."
+                )
+                continue
+            raise BriefingGenerationError("now_validation",
+                                          " | ".join(errors[:6]))
+        editor_meta["elapsed_s"] = round(_time.time() - t0, 2)
+
+    generated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    selected = [s for v in sections.values() for s in v]
+    sources_payload = _now_sources_payload(events, sections)
+    meta = {
+        "product": PRODUCT_NOW,
+        "model": BRIEFING_MODEL,
+        "prompt": prompt,
+        "n_candidates": len(events),
+        "n_sources": len(selected),
+        "candidate_lookback_h": NOW_LOOKBACK_H,
+        # The delta baseline is the previous CANDIDATE CUTOFF, not its
+        # completion time. baseline_generated_at remains for continuity display.
+        "candidate_observed_at": _utc_stamp(candidate_observed_at),
+        "baseline_observed_at": mode.get("baseline_at"),
+        "baseline_generated_at": prev_generated_at,
+        "baseline_kind": mode.get("baseline_kind") or baseline_kind,
+        "asof_reason": mode.get("asof_reason"),
+        "delta_mode": mode.get("mode"),
+        "delta_comprehensive": bool(mode.get("comprehensive")),
+        "discovery_floor": mode.get("discovery_floor"),
+        "quiet": quiet,
+        "counts": editor_meta.get("counts"),
+        "temporal_language_flags": validation_flags,
+        "editor_selection": editor_meta,
+        "continuity_titles": [
+            (s.get("title") or "")[:110] for s in (prev or {}).get("sources", [])[:8]
+        ] if prev else [],
+        "threads_used": [
+            {"title": t.get("title"), "first_seen": t.get("first_seen"),
+             "summary": t.get("summary")}
+            for t in (threads or []) if (t.get("status") or "active") == "active"
+        ],
+        "briefing_chars": len(briefing),
+        "cache_ttl_s": NOW_FRESH_S,
+    }
+    cache_key = now_cache_key(view_id)
+    from models import get_user_db
+    uc = get_user_db()
+    uc.execute(
+        "INSERT OR REPLACE INTO briefing_cache "
+        "(cache_key, briefing, article_count, generated_at, sources_json, meta_json, product) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (cache_key, briefing, len(selected), generated_at,
+         json.dumps(sources_payload), json.dumps(meta), PRODUCT_NOW),
+    )
+    uc.commit()
+    uc.close()
+    record_briefing_history(cache_key, view_id or "_all", 0, briefing,
+                            json.dumps(sources_payload), len(selected),
+                            json.dumps(meta), generated_at, trigger=trigger,
+                            product=PRODUCT_NOW)
+    record_now_attempt(view_id, "ok", trigger=trigger)
+    # A quiet update says nothing new about storylines; running the thread
+    # updater on it would let "no changes" resolve or drop real threads.
+    if not quiet and should_update_threads(cache_key, trigger):
+        update_threads_async(cache_key, threads, briefing)
+    return briefing, sources_payload, generated_at, meta
+
+
+@bp.route("/api/now", methods=["GET", "POST"])
+def api_now():
+    """Now briefing: cache-only GET; token-gated scheduled POST generation."""
+    try:
+        view_id = _clean_view_id(request.args.get("view"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not _allowed_product_view(view_id):
+        return jsonify({"error": "Now briefings are limited to curated views"}), 404
+
+    stream = request.args.get("stream", "0") == "1"
+    refresh = request.args.get("refresh") == "1"
+    prewarm = request.args.get("prewarm") == "1"
+    is_worker = request.method == "POST"
+
+    if is_worker and not worker_authorized(request.headers):
+        return jsonify({"error": "Scheduled generation authorization required"}), 403
+    if is_worker and not (refresh or prewarm):
+        return jsonify({"error": "Unsupported scheduled generation request"}), 400
+
+    cache_key = now_cache_key(view_id)
+    cached = read_briefing_cache(cache_key)
+    stale = True
+    if cached:
+        age_s = _now_age_s(cached[2])
+        stale = age_s is None or age_s >= NOW_FRESH_S
 
     if not is_worker:
-        # GET is always cache-only, including misses, stale entries, and SSE.
-        # No ambient browser credentials can grant generation authority.
-        freshness = _freshness_fields(view_id, hours,
-                                      cached["generated_at"] if cached else None)
-        payload = {
-            "briefing": cached["briefing"] if cached else None,
-            "sources": cached_sources,
-            "article_count": cached["article_count"] if cached else 0,
-            "generated_at": cached["generated_at"] if cached else None,
-            "cache_ttl_s": fresh_s(hours), "cached": bool(cached),
-            "stale": is_stale, "view": view_id or None, "hours": hours,
-            **freshness,
-        }
         if not cached:
-            payload["error"] = "No cached briefing; scheduled update pending"
-        if not stream:
-            return jsonify(payload), (200 if cached else 503)
-        def cached_stream():
-            if cached:
-                yield f"data: {json.dumps({'sources': cached_sources})}\n\n"
-                # The attempt fields ride the first paint too: phase 1 can sit on
-                # screen for the whole (slow) regeneration, and the bar must be
-                # able to say "last attempt failed 4m ago" during it.
-                yield f"data: {json.dumps({'text': cached['briefing'], 'cached': True, 'done': False, 'stale': is_stale, 'generated_at': cached['generated_at'], 'cache_ttl_s': fresh_s(hours), **freshness})}\n\n"
-            terminal = {k: v for k, v in payload.items() if k not in ('briefing', 'sources')}
-            terminal["done"] = True
-            yield f"data: {json.dumps(terminal)}\n\n"
-        return Response(cached_stream(), mimetype="text/event-stream",
-                        headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"})
+            payload = {
+                "product": PRODUCT_NOW, "briefing": None, "sources": [],
+                "error": "No Now briefing yet; the next scheduled update will write it",
+                "view": view_id or None, "cached": False, "stale": True,
+                **_now_freshness_fields(view_id, _next_now_run()),
+            }
+            if stream:
+                return _sse_now(payload)
+            return jsonify(payload), 503
+        payload = _now_payload(view_id, cached, stale)
+        if stream:
+            return _sse_now(payload)
+        return jsonify(payload)
 
-    needs_regen = is_stale or refresh
-    if prewarm and cached and not refresh:
-        # A scheduled run must look ahead: a cache that is fresh now but will
-        # expire before this window's next run cannot be skipped without
-        # guaranteeing an overdue period for readers.
-        from pipeline.prewarm_briefings import prewarm_due
-        needs_regen = prewarm_due(cached["generated_at"], hours)
-    should_regen = needs_regen and _try_start_regen(cache_key)
+    # ── scheduled generation ──
+    if cached and not refresh:
+        if prewarm:
+            from pipeline.prewarm_briefings import prewarm_due
+            needs = prewarm_due(cached[2], 3)
+        else:
+            needs = stale
+        if not needs:
+            record_now_attempt(view_id, "skipped_fresh", trigger="prewarm")
+            payload = _now_payload(view_id, cached, stale)
+            payload["last_attempt_outcome"] = "skipped_fresh"
+            return jsonify(payload)
 
-    # ── non-streaming path ──
-    if not stream:
-        def _record(outcome, detail=None):
-            # Every attempt is recorded, including the ones that never reached
-            # the model: "busy" and "insufficient articles" are exactly the
-            # outcomes that were invisible while the bar kept promising an
-            # update.
-            record_briefing_attempt(view_id, hours, outcome,
-                                    trigger=history_trigger, detail=detail)
-
-        def _unrefreshed(outcome, detail=None, message="Briefing generation unavailable",
-                         status=503, extra=None):
-            """Serve what we have and record why it was not refreshed."""
-            _record(outcome, detail)
-            fields = _freshness_fields(view_id, hours,
-                                       cached["generated_at"] if cached else None)
-            if cached:
-                return jsonify({
-                    "briefing": cached["briefing"],
-                    "sources": cached_sources,
-                    "article_count": cached["article_count"],
-                    "generated_at": cached["generated_at"],
-                    "cache_ttl_s": fresh_s(hours),
-                    "cached": True,
-                    "stale": True,
-                    "view": view_id or None,
-                    "hours": hours,
-                    **fields,
-                })
-            body = {"briefing": None, "error": message, **fields}
-            if extra:
-                body.update(extra)
-            return jsonify(body), status
-
-        if cached and not needs_regen:
-            # Fresh for this window: no model call, but the attempt is still an
-            # observation (this is the "skip" the prewarm log counts).
-            _record("skipped_fresh")
-            return jsonify({
-                "briefing": cached["briefing"],
-                "sources": cached_sources,
-                "article_count": cached["article_count"],
-                "generated_at": cached["generated_at"],
-                "cache_ttl_s": fresh_s(hours),
-                "cached": True,
-                "view": view_id or None,
-                "hours": hours,
-                **_freshness_fields(view_id, hours, cached["generated_at"]),
-            })
-        if not should_regen:
-            # Another request is already regenerating; just return stale content
-            return _unrefreshed("failed:busy", "another generation was in flight",
-                                message="Generation in progress, no cache yet")
-
-        prev = None
+    if not _try_start_regen(cache_key):
+        record_now_attempt(view_id, "failed:busy", trigger="prewarm",
+                           detail="another generation was in flight")
         if cached:
-            try:
-                prev = {"briefing": cached["briefing"], "generated_at": cached["generated_at"],
-                        "sources": cached_sources}
-            except Exception:
-                prev = None
+            payload = _now_payload(view_id, cached, True)
+            payload["last_attempt_outcome"] = "failed:busy"
+            return jsonify(payload)
+        return jsonify({"product": PRODUCT_NOW, "briefing": None,
+                        "error": "Generation in progress, no cache yet",
+                        "last_attempt_outcome": "failed:busy"}), 503
+
+    try:
         try:
-            threads = get_threads(cache_key)
-            try:
-                sources, view_name, view_desc = _fetch_briefing_events(view_id, hours)
-            except BriefingGenerationError as exc:
-                # A window we could not read is not a quiet window; name it.
-                return _unrefreshed(f"failed:{exc.code}", exc.detail)
-            if len(sources) < 2:
-                return _unrefreshed("failed:insufficient_articles",
-                                    f"{len(sources)} candidate articles in the window",
-                                    message="Not enough articles", status=200,
-                                    extra={"found": len(sources)})
-
-            candidates = sources
-            sources, sources_payload, editor_meta = _editor_pass(
-                candidates, view_name, view_desc, hours, threads)
-            sources_json = json.dumps(sources_payload)
-            prompt = _build_briefing_prompt(sources, view_name, view_desc, hours,
-                                            prev=prev, threads=threads)
-            gen_t0 = _time.time()
-
-            try:
-                briefing = _normalize_briefing(_generate_briefing(sources, view_name, view_desc, hours,
-                                                                   prev=prev, threads=threads, prompt=prompt),
-                                               view_name, hours)
-            except BriefingGenerationError as exc:
-                return _unrefreshed(f"failed:{exc.code}", exc.detail)
-            if not briefing:
-                return _unrefreshed("failed:empty_briefing", "normalised to empty text")
-
-            generated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
-            meta_json = json.dumps({
-                "model": BRIEFING_MODEL, "prompt": prompt, "n_sources": len(sources),
-                "editor_selection": editor_meta,
-                "continuity_titles": [
-                    (s.get("title") or "")[:110] for s in (prev or {}).get("sources", [])[:8]
-                ] if prev else [],
-                "threads_used": [
-                    {"title": t.get("title"), "first_seen": t.get("first_seen"),
-                     "summary": t.get("summary")}
-                    for t in (threads or []) if (t.get("status") or "active") == "active"
-                ],
-                "elapsed_s": round(_time.time() - gen_t0, 2),
-                "briefing_chars": len(briefing), "cache_ttl_s": fresh_s(hours),
-            })
-            uc = get_user_db()
-            uc.execute(
-                "INSERT OR REPLACE INTO briefing_cache "
-                "(cache_key, briefing, article_count, generated_at, sources_json, meta_json) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (cache_key, briefing, len(sources), generated_at, sources_json, meta_json),
-            )
-            uc.commit()
-            uc.close()
-            _record("ok")
-            record_briefing_history(cache_key, view_id or "_all", hours, briefing,
-                                    sources_json, len(sources), meta_json, generated_at,
-                                    trigger=history_trigger)
-            if should_update_threads(cache_key, history_trigger):
-                update_threads_async(cache_key, threads, briefing)
-            return jsonify({
-                "briefing": briefing, "sources": sources_payload,
-                "article_count": len(sources), "generated_at": generated_at,
-                "cache_ttl_s": fresh_s(hours),
-                "cached": False, "view": view_id or None, "hours": hours,
-                **_freshness_fields(view_id, hours, generated_at),
-            })
-        finally:
-            _finish_regen(cache_key)
+            briefing, sources_payload, generated_at, meta = _generate_now(
+                view_id, "prewarm")
+        except BriefingGenerationError as exc:
+            record_now_attempt(view_id, f"failed:{exc.code}", trigger="prewarm",
+                               detail=exc.detail)
+            if cached:
+                payload = _now_payload(view_id, cached, True)
+                payload["last_attempt_outcome"] = f"failed:{exc.code}"
+                payload["last_attempt_detail"] = exc.detail
+                payload["consecutive_failures"] = (_now_freshness_fields(view_id)
+                                                   ["consecutive_failures"])
+                return jsonify(payload)
+            return jsonify({"product": PRODUCT_NOW, "briefing": None,
+                            "error": "Briefing generation unavailable",
+                            "last_attempt_outcome": f"failed:{exc.code}",
+                            "last_attempt_detail": exc.detail}), 503
+        return jsonify({
+            "product": PRODUCT_NOW,
+            "briefing": briefing,
+            "sources": sources_payload,
+            "article_count": len([s for s in sources_payload if s.get("chosen")]),
+            "generated_at": generated_at,
+            "cache_ttl_s": NOW_FRESH_S,
+            "cached": False,
+            "stale": False,
+            "view": view_id or None,
+            "candidate_observed_at": meta.get("candidate_observed_at"),
+            "baseline_observed_at": meta.get("baseline_observed_at"),
+            "baseline_generated_at": meta.get("baseline_generated_at"),
+            "baseline_kind": meta.get("baseline_kind", "none"),
+            "asof_reason": meta.get("asof_reason"),
+            "delta_mode": meta.get("delta_mode"),
+            "delta_comprehensive": bool(meta.get("delta_comprehensive")),
+            "quiet": bool(meta.get("quiet")),
+            "counts": meta.get("counts"),
+            **_now_freshness_fields(view_id, _next_now_run()),
+        })
+    finally:
+        _finish_regen(cache_key)
 
 
+# ---------------------------------------------------------------------------
+# Daily Recap
+# ---------------------------------------------------------------------------
+
+def _daily_payload(view_id, recap_date, cached, state=None):
+    meta = cached[4]
+    start_ts, end_ts, _start, _end = daily_bounds(recap_date)
+    return {
+        "product": PRODUCT_DAILY,
+        "recap_date": recap_date,
+        "utc_start": start_ts,
+        "utc_end": end_ts,
+        "period": daily_period_label(recap_date),
+        "briefing": cached[0],
+        "sources": cached[3],
+        "article_count": cached[1],
+        "generated_at": cached[2],
+        "cached": True,
+        "view": view_id or None,
+        "canonical": True,
+        "last_attempt_outcome": (state or {}).get("last_attempt_outcome"),
+        "completed_at": (state or {}).get("completed_at"),
+        "meta": {
+            "model": meta.get("model"),
+            "n_candidates": meta.get("n_candidates"),
+            "n_sources": meta.get("n_sources"),
+        },
+    }
+
+
+def _generate_daily(view_id, recap_date):
+    """Generate the canonical recap for one completed UTC day.
+
+    Never reads or writes Now state, the Now baseline, or story threads: a
+    Daily generation must not advance or contaminate Now continuity.
+    """
+    events, view_name, view_desc = _fetch_daily_events(view_id, recap_date)
+    if len(events) < 2:
+        raise BriefingGenerationError("insufficient_articles",
+                                      f"{len(events)} candidate articles in the day")
+    period = daily_period_label(recap_date)
+    selected, verdicts = _select_events(
+        events, view_name, view_desc, 24, None,
+        target=DAILY_MAX_ITEMS, fill=False, period_label=period)
+    if not selected:
+        raise BriefingGenerationError("insufficient_articles",
+                                      "editor selected nothing for this day")
+
+    prompt = _build_daily_prompt(selected, view_name, view_desc, recap_date)
+    t0 = _time.time()
+    briefing = _normalize_daily(
+        _generate_briefing(selected, view_name, view_desc, None, prompt=prompt),
+        view_name, recap_date)
+    if not briefing:
+        raise BriefingGenerationError("empty_daily", "normalised to empty text")
+
+    generated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    cache_key = daily_cache_key(view_id, recap_date)
+    chosen_ns = {s.get("n") for s in selected}
+    sources_payload = [
+        {"n": i + 1, "link": s["link"], "outlet": s.get("outlet"),
+         "title": s.get("title"), "n_sources": s.get("n_sources", 1),
+         "chosen": (i + 1) in chosen_ns,
+         "first_seen": s.get("first_seen"), "latest_seen": s.get("latest_seen")}
+        for i, s in enumerate(events)
+    ]
+    meta = {
+        "product": PRODUCT_DAILY,
+        "model": BRIEFING_MODEL,
+        "prompt": prompt,
+        "recap_date": recap_date,
+        "utc_start": daily_bounds(recap_date)[0],
+        "utc_end": daily_bounds(recap_date)[1],
+        "n_candidates": len(events),
+        "n_sources": len(selected),
+        "editor_selection": {
+            "n_candidates": len(events),
+            "n_chosen": len(selected),
+            "verdicts": verdicts,
+            "fell_back": not verdicts,
+            "fill": False,
+        },
+        "threads_used": [],
+        "elapsed_s": round(_time.time() - t0, 2),
+        "briefing_chars": len(briefing),
+    }
+    from models import get_user_db
+    uc = get_user_db()
+    uc.execute(
+        "INSERT OR REPLACE INTO briefing_cache "
+        "(cache_key, briefing, article_count, generated_at, sources_json, meta_json, "
+        " product, recap_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (cache_key, briefing, len(selected), generated_at,
+         json.dumps(sources_payload), json.dumps(meta), PRODUCT_DAILY, recap_date),
+    )
+    uc.commit()
+    uc.close()
+    record_briefing_history(cache_key, view_id or "_all", 0, briefing,
+                            json.dumps(sources_payload), len(selected),
+                            json.dumps(meta), generated_at, trigger="prewarm",
+                            product=PRODUCT_DAILY, recap_date=recap_date)
+    return briefing, sources_payload, generated_at, meta
+
+
+@bp.route("/api/daily", methods=["GET", "POST"])
+def api_daily():
+    """Daily Recap: cache-only GET (never generates); token-gated POST."""
+    try:
+        view_id = _clean_view_id(request.args.get("view"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if not _allowed_product_view(view_id):
+        return jsonify({"error": "Daily recaps are limited to curated views"}), 404
+    recap_date = (request.args.get("date") or "").strip()
+    try:
+        daily_bounds(recap_date)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    cache_key = daily_cache_key(view_id, recap_date)
+    cached = read_briefing_cache(cache_key)
+    state = get_daily_state(view_id, recap_date)
+
+    if request.method == "POST":
+        if not worker_authorized(request.headers):
+            return jsonify({"error": "Scheduled generation authorization required"}), 403
+        if request.args.get("refresh") == "1":
+            return jsonify({"error": "Daily recaps are canonical and are not regenerated"}), 400
+        if request.args.get("prewarm") != "1":
+            return jsonify({"error": "Unsupported scheduled generation request"}), 400
+
+    if request.method == "GET":
+        if not cached:
+            return jsonify({"product": PRODUCT_DAILY, "recap_date": recap_date,
+                            "briefing": None,
+                            "error": "No canonical recap for that date",
+                            "state": (state or {}).get("state")}), 404
+        return jsonify(_daily_payload(view_id, recap_date, cached, state))
+
+    # POST: one canonical record. A ready row is served, never regenerated.
+    claim = claim_daily_generation(view_id, recap_date, cache_key)
+    if claim == "ready":
+        # Re-read: this request read the cache BEFORE claiming, so its snapshot
+        # can predate another worker's successful write. Deciding on that stale
+        # snapshot used to flip a healthy ready row to failed (2026-11-25).
+        latest = read_briefing_cache(cache_key)
+        if latest:
+            payload = _daily_payload(view_id, recap_date, latest,
+                                     get_daily_state(view_id, recap_date))
+            payload["last_attempt_outcome"] = "skipped_existing"
+            return jsonify(payload)
+        # Even after a fresh read the body is absent. Do not mutate the ready
+        # row from a request that only observed the cache; surface the
+        # inconsistency so an operator can repair it.
+        return jsonify({"product": PRODUCT_DAILY, "recap_date": recap_date,
+                        "briefing": None,
+                        "error": "Canonical recap state is ready but its body is missing",
+                        "state": "ready",
+                        "last_attempt_outcome": "failed:missing_cache",
+                        "last_attempt_detail": "ready state without a cached body"}), 503
+    if claim == "busy":
+        return jsonify({"product": PRODUCT_DAILY, "recap_date": recap_date,
+                        "briefing": cached[0] if cached else None,
+                        "error": "Another worker holds the Daily claim",
+                        "last_attempt_outcome": "failed:busy"}), (200 if cached else 503)
+
+    regen_key = f"daily:{cache_key}"
+    if not _try_start_regen(regen_key):
+        return jsonify({"product": PRODUCT_DAILY, "recap_date": recap_date,
+                        "error": "Generation in progress",
+                        "last_attempt_outcome": "failed:busy"}), 503
+    try:
+        try:
+            briefing, sources_payload, generated_at, meta = _generate_daily(
+                view_id, recap_date)
+        except BriefingGenerationError as exc:
+            outcome = f"failed:{exc.code}"
+            finish_daily_generation(view_id, recap_date, outcome, exc.detail)
+            return jsonify({"product": PRODUCT_DAILY, "recap_date": recap_date,
+                            "briefing": None, "error": "Recap generation unavailable",
+                            "last_attempt_outcome": outcome,
+                            "last_attempt_detail": exc.detail}), 503
+        finish_daily_generation(view_id, recap_date, "ok")
+        return jsonify({
+            "product": PRODUCT_DAILY,
+            "recap_date": recap_date,
+            "period": daily_period_label(recap_date),
+            "briefing": briefing,
+            "sources": sources_payload,
+            "article_count": len([s for s in sources_payload if s.get("chosen")]),
+            "generated_at": generated_at,
+            "cached": False,
+            "view": view_id or None,
+            "canonical": True,
+            "last_attempt_outcome": "ok",
+        })
+    finally:
+        _finish_regen(regen_key)
+
+
+@bp.route("/api/daily_archive")
+def api_daily_archive():
+    """Browse canonical recaps by date. Read-only — never generates.
+
+    ``limit`` counts DATES (not view rows); ``before`` paginates to older dates.
+    """
+    try:
+        view_id = _clean_view_id(request.args.get("view"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    try:
+        limit = max(1, min(365, int(request.args.get("limit", 90))))
+    except (TypeError, ValueError):
+        limit = 90
+    before = (request.args.get("before") or "").strip() or None
+    page = daily_archive_page(view_id or None, limit, before)
+    rows = page["rows"]
+
+    def _href(recap_date, vid):
+        return f"/daily/{recap_date}" + (f"?view={vid}" if vid else "")
+
+    return jsonify({"view": view_id or None,
+                    "recaps": [
+                        {"recap_date": r["recap_date"],
+                         "view": "" if r["view_id"] == "_all" else r["view_id"],
+                         "generated_at": r.get("generated_at"),
+                         "completed_at": r.get("completed_at"),
+                         "article_count": r.get("article_count"),
+                         "href": _href(r["recap_date"],
+                                       "" if r["view_id"] == "_all" else r["view_id"])}
+                        for r in rows],
+                    "total": len(rows),
+                    "dates": len(page["dates"]),
+                    "has_more": page["has_more"],
+                    "next_before": page["next_before"]})
 
 @bp.route("/api/briefing_meta")
 def api_briefing_meta():
     """Transparency: the exact inputs of the currently-cached briefing —
-    model, verbatim prompt, ranked sources, continuity context. Public."""
+    model, verbatim prompt, ranked sources, temporal classification. Public.
+
+    ``product`` selects Now (default hours ignored), Daily (date required) or a
+    legacy window. Read-only.
+    """
     view_id = (request.args.get("view") or "").strip()
     hours = request.args.get("hours", 24, type=int)
-    cache_key = f"{view_id or '_all'}:{hours}"
+    product = (request.args.get("product") or PRODUCT_WINDOW).strip().lower()
+    if product == PRODUCT_NOW:
+        cache_key = now_cache_key(view_id)
+    elif product == PRODUCT_DAILY:
+        recap_date = (request.args.get("date") or "").strip()
+        try:
+            daily_bounds(recap_date)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        cache_key = daily_cache_key(view_id, recap_date)
+    else:
+        product = PRODUCT_WINDOW
+        cache_key = f"{view_id or '_all'}:{hours}"
 
-    from models import get_user_db
-    ucon = get_user_db()
-    row = ucon.execute(
-        "SELECT generated_at, article_count, sources_json, meta_json "
-        "FROM briefing_cache WHERE cache_key = ?",
-        (cache_key,),
-    ).fetchone()
-    ucon.close()
-    if not row:
-        return jsonify({"error": "No cached briefing for this view/window yet"}), 404
-
-    meta = {}
-    try:
-        meta = json.loads(row["meta_json"]) if row["meta_json"] else {}
-    except Exception:
-        pass
-    sources = []
-    try:
-        sources = json.loads(row["sources_json"]) if row["sources_json"] else []
-    except Exception:
-        pass
-    age_s = None
-    try:
-        age_s = int((datetime.utcnow() - datetime.strptime(
-            row["generated_at"], "%Y-%m-%d %H:%M:%S")).total_seconds())
-    except Exception:
-        pass
+    cached = read_briefing_cache(cache_key)
+    if not cached:
+        return jsonify({"error": "No cached briefing for this product yet"}), 404
+    briefing, article_count, generated_at, sources, meta = cached
     return jsonify({
+        "product": product,
         "view": view_id or None,
-        "hours": hours,
-        "generated_at": row["generated_at"],
-        "age_s": age_s,
-        "article_count": row["article_count"],
+        "hours": 0 if product != PRODUCT_WINDOW else hours,
+        "generated_at": generated_at,
+        "age_s": _now_age_s(generated_at),
+        "article_count": article_count,
         "sources": sources,
         "meta": meta,
         "methodology": "/methodology",

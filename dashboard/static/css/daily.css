@@ -1,0 +1,35 @@
+/* Daily Recap pages. Typography tokens/reset come from base.css + about.css;
+   this file only lays out the recap card and its markdown body. The HTML is
+   produced by pages._render_briefing_markdown, the same renderer as SSR. */
+.recap-kicker { font-size: 0.74rem; color: var(--text-tertiary); margin-bottom: 1.2rem; }
+.recap-kicker a { color: var(--text-secondary); text-decoration: none; }
+.recap-kicker a:hover { color: var(--text); }
+.recap-card {
+  border: 1px solid var(--border); border-left: 3px solid var(--accent-brand);
+  border-radius: var(--radius, 4px); background: var(--surface);
+  padding: 1.1rem 1.3rem; margin: 1.2rem 0;
+}
+.recap-head { display: flex; justify-content: space-between; align-items: baseline; gap: 0.6rem; margin-bottom: 0.7rem; }
+.recap-label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.1em; font-weight: 700; color: var(--accent-brand); }
+.recap-meta { font-size: 0.7rem; color: var(--text-tertiary); }
+.recap-body { font-size: 0.92rem; line-height: 1.72; color: var(--text); }
+.recap-body h4 { font-size: 0.98rem; margin: 1.1rem 0 0.4rem; color: var(--text); }
+.recap-body p { margin: 0 0 0.7rem; font-size: 0.92rem; }
+.recap-body ul { list-style: none; padding-left: 0; margin: 0.4rem 0 0.8rem; }
+.recap-body li { position: relative; padding-left: 1.1rem; margin: 0.5rem 0; }
+.recap-body li::before { content: "·"; position: absolute; left: 0.2rem; color: var(--accent-brand); font-weight: 700; }
+.recap-body strong { font-weight: 650; }
+.recap-body sup.cite a { font-size: 0.66rem; color: var(--accent-brand); text-decoration: none; padding-left: 1px; }
+.recap-foot { margin-top: 0.9rem; padding-top: 0.6rem; border-top: 1px solid var(--border); font-size: 0.72rem; color: var(--text-tertiary); }
+.recap-nav { font-size: 0.82rem; }
+.recap-filter { font-size: 0.78rem; line-height: 2; }
+.recap-filter a { margin: 0 0.25rem; color: var(--text-secondary); text-decoration: none; }
+.recap-filter a.active { color: var(--accent-brand); font-weight: 700; }
+.recap-list { list-style: none; padding: 0; }
+.recap-list li { display: flex; justify-content: space-between; gap: 0.8rem; padding: 0.45rem 0; border-bottom: 1px solid var(--border); font-size: 0.86rem; }
+.recap-list-meta { color: var(--text-tertiary); font-size: 0.76rem; text-align: right; }
+.recap-note { font-size: 0.78rem; color: var(--text-tertiary); }
+
+.recap-view-link { color: var(--text-secondary); text-decoration: none; }
+.recap-view-link:hover { color: var(--accent-brand); text-decoration: underline; }
+.recap-more { font-size: 0.82rem; }

@@ -102,6 +102,7 @@ def init_user_db():
     _migrate_perf_table(con)
     _migrate_briefing_history(con)
     _migrate_briefing_threads(con)
+    _migrate_briefing_products(con)
     con.close()
 
 
@@ -119,6 +120,86 @@ def _migrate_briefing_history(con):
     con.execute(
         "CREATE INDEX IF NOT EXISTS ix_bh_view_time "
         "ON briefing_history (view_id, hours, generated_at DESC)"
+    )
+    con.commit()
+
+
+def _migrate_briefing_products(con):
+    """Add the Now / Daily Recap product dimension without rewriting history.
+
+    Before 2026-11-25 every briefing was a *window* briefing keyed by
+    ``view:hours``. The redesign adds two products:
+
+      * Now        one per view, cache key ``now:{view}``, hours = 0
+      * Daily      one per view per completed UTC day,
+                   cache key ``daily:{view}:{YYYY-MM-DD}``, hours = 0
+
+    Existing rows keep ``product = 'window'`` via the column default, so all
+    history — and the Bluesky publisher, which reads briefing_history — is
+    untouched. ``recap_date`` is NULL for non-daily rows.
+
+    The partial unique index is the storage-level guarantee that a view can
+    never hold two canonical Daily recaps for one date, even if two scheduled
+    workers race. The claim/ready state lives in ``daily_recap_state`` so an
+    archive visit can tell "not generated" from "generation in progress"
+    without a model call.
+    """
+    for table in ("briefing_cache", "briefing_history"):
+        cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})").fetchall()}
+        if cols and "product" not in cols:
+            con.execute(
+                f"ALTER TABLE {table} ADD COLUMN product TEXT NOT NULL DEFAULT 'window'"
+            )
+        if cols and "recap_date" not in cols:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN recap_date TEXT")
+
+    # One Now row per view: the product state table is keyed on view_id.
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS briefing_now_state (
+            view_id              TEXT PRIMARY KEY,
+            last_attempt_at      TEXT,
+            last_attempt_outcome TEXT,
+            last_attempt_trigger TEXT,
+            last_attempt_detail  TEXT,
+            last_success_at      TEXT,
+            consecutive_failures INTEGER NOT NULL DEFAULT 0,
+            attempt_count        INTEGER NOT NULL DEFAULT 0,
+            failure_count        INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    # Canonical Daily claim. state is pending | ready | failed. A row existing
+    # with state='ready' means the archive must serve it and never regenerate.
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS daily_recap_state (
+            view_id              TEXT NOT NULL,
+            recap_date           TEXT NOT NULL,
+            state                TEXT NOT NULL DEFAULT 'pending',
+            cache_key            TEXT NOT NULL,
+            claimed_at           TEXT,
+            completed_at         TEXT,
+            last_attempt_at      TEXT,
+            last_attempt_outcome TEXT,
+            last_attempt_detail  TEXT,
+            attempts             INTEGER NOT NULL DEFAULT 0,
+            consecutive_failures INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (view_id, recap_date)
+        )
+        """
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS ix_daily_state_date "
+        "ON daily_recap_state (recap_date DESC, state)"
+    )
+    con.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_bh_daily "
+        "ON briefing_history (view_id, recap_date) WHERE product = 'daily'"
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS ix_bh_product_time "
+        "ON briefing_history (product, view_id, generated_at DESC)"
     )
     con.commit()
 

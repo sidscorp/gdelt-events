@@ -22,7 +22,7 @@ function normalizeBriefingText(text) {
     // Citation placement drifts too: one briefing writes "...this week[3].",
     // the next "...this week. [3]". Pull a line-final period back inside and
     // drop any space before a marker so citations always hug their clause.
-    .replace(/([.!?])\s*((?:\[\d+\])+)\s*$/gm, '$2$1')
+    .replace(/([.!?])[ \t]*((?:\[\d+\])+)[ \t\r]*$/gm, '$2$1')
     .replace(/[ \t]+((?:\[\d+\])+)/g, '$1');
 }
 
@@ -65,6 +65,9 @@ function _mdEscape(s) {
 
 function _mdInline(s) {
   return _mdEscape(s)
+    // Deterministic quiet states link to their Daily archive. Only same-site
+    // absolute paths are accepted; model-written external/HTML links stay inert.
+    .replace(/\[([^\]\n]+)\]\((\/(?!\/)[^\s)"']*)\)/g, '<a href="$2">$1</a>')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
 }
@@ -133,7 +136,6 @@ function linkifyCitations(html, sources) {
 
 // AI Briefing — streams a summary for the current view/time via SSE
 let _briefingView = null;
-let _briefingHours = null;
 let _briefingAbort = null;
 
 // Live freshness bar ticker
@@ -150,7 +152,7 @@ let _lastFreshness = null;
 // line runs, so declaring these later put them in the temporal dead zone and
 // _histExit() threw `Cannot access '_histViewing' before initialization` on
 // EVERY page load. That throw happened *after* fetchBriefing() had already set
-// _briefingView/_briefingHours, so the unchanged-view guard then swallowed every
+// _briefingView, so the unchanged-view guard then swallowed every
 // later call and the briefing was never fetched client-side at all — the page
 // showed whatever the server had rendered, however stale, with no freshness line
 // and no regeneration. That was the original bug.
@@ -213,6 +215,7 @@ function _freshnessAttempt(data) {
 // overdue. "any moment" is gone, not special-cased.
 function updateFreshnessBar() {
   if (!_freshnessData) return;
+  if (_freshnessData.product === 'now') return updateNowFreshnessBar();
   const el = document.getElementById('briefingFreshness');
   if (!el) return;
   const { generatedAt, ttlS, articleCount, attempt } = _freshnessData;
@@ -261,14 +264,89 @@ function updateFreshnessBar() {
     + count;
 }
 
-function startFreshnessTicker(generatedAt, ttlS, articleCount, attempt) {
+function startFreshnessTicker(generatedAt, ttlS, articleCount, attempt, extra) {
   if (!generatedAt) return;
   stopFreshnessTicker();
-  _freshnessData = { generatedAt, ttlS: ttlS || 0, articleCount: articleCount || 0,
-                     attempt: attempt || {} };
+  _freshnessData = Object.assign({ generatedAt, ttlS: ttlS || 0, articleCount: articleCount || 0,
+                                   attempt: attempt || {} }, extra || {});
   _lastFreshness = _freshnessData;
   updateFreshnessBar();
   _freshnessTimer = setInterval(updateFreshnessBar, 15000);
+}
+
+// Server stamps are UTC; Date converts them to the browser's local zone.
+// Include the zone abbreviation so "Changes since 19:19" is never ambiguous.
+function _bfLocalClock(stamp) {
+  const d = _bfTime(stamp);
+  if (!d) return null;
+  try {
+    return d.toLocaleTimeString(undefined, {
+      hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'short',
+    });
+  } catch (_) {
+    return _bfClock(stamp);
+  }
+}
+
+// The Now-specific payload fields that must survive every repaint path.
+function _nowExtra(data) {
+  if (!data) return {};
+  return {
+    product: data.product || (data.delta_mode ? 'now' : undefined),
+    baselineObservedAt: data.baseline_observed_at || null,
+    baselineGeneratedAt: data.baseline_generated_at || null,
+    baselineKind: data.baseline_kind || null,
+    candidateObservedAt: data.candidate_observed_at || null,
+    asofReason: data.asof_reason || null,
+    deltaMode: data.delta_mode || null,
+    deltaComprehensive: !!data.delta_comprehensive,
+    quiet: !!data.quiet,
+  };
+}
+
+// "Generated 22:03 EST · Changes since 19:00 EST · next ~01:00 EST".
+// The requirement is an observation, not a promise: the next slot comes from the
+// server's schedule, and a missed slot is named as overdue. Server UTC stamps
+// are converted to the reader's local zone by Date.
+function updateNowFreshnessBar() {
+  const el = document.getElementById('briefingFreshness');
+  if (!el || !_freshnessData) return;
+  el.title = 'Times shown in your browser’s local time zone';
+  const d = _freshnessData;
+  const gen = new Date(d.generatedAt + 'Z');
+  if (isNaN(gen.getTime())) { el.innerHTML = ''; return; }
+  const elapsed = Math.max(0, Math.floor((Date.now() - gen.getTime()) / 1000));
+  const sep = ' <span class="bf-sep">·</span> ';
+  const overdue = d.ttlS > 0 && elapsed >= d.ttlS;
+  let html = '<span class="bf-elapsed">Generated '
+    + (_bfLocalClock(d.generatedAt) || _bfAge(elapsed) + ' ago') + '</span>';
+  if (d.deltaMode === 'since' && (d.baselineObservedAt || d.baselineGeneratedAt)) {
+    html += sep + '<span class="bf-since">Changes since '
+      + (_bfLocalClock(d.baselineObservedAt || d.baselineGeneratedAt) || '?')
+      + (d.deltaComprehensive ? '' : ' (coverage gaps)') + '</span>';
+  } else {
+    html += sep + '<span class="bf-since">As of this update — no change claim</span>';
+  }
+  const a = d.attempt || {};
+  if (overdue) {
+    const lastAt = _bfTime(a.lastAttemptAt);
+    const outcome = String(a.lastAttemptOutcome || '');
+    el.className = 'briefing-freshness bf-stale';
+    if (outcome.indexOf('failed:') === 0 && lastAt) {
+      const agoS = Math.max(1, Math.floor((Date.now() - lastAt.getTime()) / 1000));
+      html += sep + '<span class="bf-next">last attempt ' + _bfAge(agoS)
+        + ' ago failed (' + (outcome.slice(7) || 'unknown') + ')</span>';
+    } else {
+      html += sep + '<span class="bf-next">update overdue (' + _bfAge(elapsed) + ' old)</span>';
+    }
+  } else {
+    const ratio = d.ttlS > 0 ? Math.min(1, elapsed / d.ttlS) : 0;
+    el.className = 'briefing-freshness ' + (ratio > 0.9 ? 'bf-stale' : ratio > 0.5 ? 'bf-aging' : '');
+    const next = _bfLocalClock(a.nextEligibleAt);
+    if (next) html += sep + '<span class="bf-next">next ~' + next + '</span>';
+  }
+  if (d.articleCount) html += sep + '<span class="bf-count">' + d.articleCount + ' stories</span>';
+  el.innerHTML = html;
 }
 
 // Dismiss collapses the panel into a small restore pill instead of hiding it
@@ -292,29 +370,26 @@ function restoreBriefing() {
   // re-arming here the restored briefing sits there with no age on it forever.
   if (_lastFreshness) {
     startFreshnessTicker(_lastFreshness.generatedAt, _lastFreshness.ttlS,
-                         _lastFreshness.articleCount, _lastFreshness.attempt);
+                         _lastFreshness.articleCount, _lastFreshness.attempt,
+                         _lastFreshness);
   }
 }
 
 async function fetchBriefing() {
   const view = (typeof state !== 'undefined' && state.view) || '';
-  const hours = (typeof state !== 'undefined' && state.hours) || 24;
   const q = (typeof state !== 'undefined' && state.q) ? String(state.q).trim() : '';
 
-  // The briefing is a feed-level summary; it is not meaningful while a search
-  // query is active. Hide the panel and force regeneration once search clears.
-  if (q) {
-    const p = document.getElementById('briefingPanel');
-    const r = document.getElementById('briefingRestore');
-    if (p) p.style.display = 'none';
-    if (r) r.style.display = 'none';
-    _briefingView = null;
-    return;
-  }
-
-  if (_briefingView !== null && view === _briefingView && hours === _briefingHours) return;
+  // The briefing is a view-level product now, not a summary of the feed's time
+  // window. A search query only filters articles, so the briefing stays put.
+  if (_briefingView !== null && view === _briefingView) return;
   _briefingView = view;
-  _briefingHours = hours;
+
+  // Paint this view's cached Now instantly if the server didn't render it,
+  // then still fetch the canonical cache (read-only) to confirm freshness.
+  const existing = document.getElementById('briefingText');
+  if (existing && existing.dataset.key !== `${view}|now`) {
+    if (typeof restoreNowSnapshot === 'function') restoreNowSnapshot();
+  }
   if (typeof _histExit === 'function') _histExit();
   stopFreshnessTicker();
   const frEl = document.getElementById('briefingFreshness');
@@ -365,7 +440,7 @@ function showBriefProgress(coldStart, priorGeneratedAt) {
     const host = _briefProgressHost();
     // The panel is the single status voice once it appears. Without this the
     // meta line's "Generating briefing…" sits directly above the panel's
-    // "Writing this briefing now · 3s" and the user reads the same fact twice.
+    // "Loading this briefing · 3s" and the user reads the same fact twice.
     const meta = document.getElementById('briefingMeta');
     if (meta) meta.textContent = '';
     const paint = () => {
@@ -375,23 +450,21 @@ function showBriefProgress(coldStart, priorGeneratedAt) {
       // with the "when" — a bare "· 14:12" reads as cryptic on first glance.
       const priorSentence = _briefProgressPriorAt
         ? (coldStart
-            ? 'The last version of this briefing was generated ' + _histFmt(_briefProgressPriorAt) +
-              '; a fresh one is being written now to reflect the latest coverage. '
+            ? 'The last version of this briefing was generated ' + _histFmt(_briefProgressPriorAt) + '. '
             : 'You’re currently viewing the version generated ' + _histFmt(_briefProgressPriorAt) +
-              '; it’s being refreshed now. ')
+              '; checking for a newer cached version. ')
         : '';
       host.innerHTML =
         '<div class="brief-progress-row">' +
           '<span class="brief-spinner" aria-hidden="true"></span>' +
           '<span class="brief-progress-label">' +
-            (coldStart ? 'Writing this briefing now' : 'Updating this briefing') +
+            (coldStart ? 'Loading this briefing' : 'Refreshing the cached briefing') +
             (secs >= 1 ? ' · ' + secs + 's' : '') +
           '</span>' +
         '</div>' +
         '<div class="brief-progress-note">' + priorSentence +
-          'Usually ready in a few seconds. ' +
-          'Only the most-read views are written ahead of time — this one is generated ' +
-          'on demand, which keeps the running costs of the site down.' +
+          'This page reads the cached briefing. A scheduled worker writes a new version ' +
+          'about every three hours; the freshness line below says when it last ran.' +
         '</div>';
     };
     _briefProgressRepaint = paint;
@@ -426,7 +499,7 @@ function noteBriefProgressPrior(generatedAt) {
   // Keep existing text visible ONLY if it belongs to this view/window (boot
   // restore and snapshot paints stamp textEl.dataset.key). Otherwise show a
   // shimmer skeleton — never another view's briefing posing as current.
-  const wantKey = `${view}|${hours}`;
+  const wantKey = `${view}|now`;
   const keepText = textEl.dataset.key === wantKey && textEl.textContent.trim().length > 0;
   const priorGeneratedAt = keepText ? (textEl.dataset.generatedAt || null) : null;
   if (!keepText) {
@@ -438,7 +511,7 @@ function noteBriefProgressPrior(generatedAt) {
         '<div class="skel-block skel-line thin w60"></div>' +
       '</div>';
   }
-  metaEl.textContent = keepText ? 'Updating…' : 'Generating briefing…';
+  metaEl.textContent = keepText ? 'Checking for a newer version…' : 'Loading briefing…';
   showBriefProgress(!keepText, priorGeneratedAt);
   panel.style.display = '';
   const restoreEl = document.getElementById('briefingRestore');
@@ -448,14 +521,13 @@ function noteBriefProgressPrior(generatedAt) {
 
   const params = new URLSearchParams();
   if (view) params.set('view', view);
-  params.set('hours', hours);
   params.set('stream', '1');
 
   const controller = new AbortController();
   _briefingAbort = controller;
 
   try {
-    const resp = await fetch('/api/briefing?' + params, { signal: controller.signal });
+    const resp = await fetch('/api/now?' + params, { signal: controller.signal });
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let fullText = '';
@@ -471,13 +543,17 @@ function noteBriefProgressPrior(generatedAt) {
         const data = JSON.parse(line.slice(6));
         if (data.error) {
           hideBriefProgress();
-          if (data.found !== undefined) {
-            textEl.innerHTML = '<span style="color:var(--text-tertiary); font-style:italic;">Not enough recent articles for a briefing — try a wider time range.</span>';
-            metaEl.textContent = '';
-          } else if (!textEl.textContent.trim()) {
-            panel.style.display = 'none';
+          if (!textEl.textContent.trim()) {
+            if (resp.status === 404) {
+              // Custom pills have no Now product at all; hiding is honest.
+              panel.style.display = 'none';
+            } else {
+              textEl.innerHTML = '<span style="color:var(--text-tertiary); font-style:italic;">'
+                + 'No Now briefing for this view yet — the next scheduled update will write it.</span>';
+              metaEl.textContent = '';
+            }
           } else {
-            metaEl.textContent = 'Using cached briefing';
+            metaEl.textContent = 'Using the cached briefing';
           }
           return true;
         }
@@ -508,7 +584,7 @@ function noteBriefProgressPrior(generatedAt) {
         // reader is on stale copy there is nothing on screen saying so.
         if (data.generated_at && !data.done) {
           startFreshnessTicker(data.generated_at, data.cache_ttl_s, data.article_count,
-                               _freshnessAttempt(data));
+                               _freshnessAttempt(data), _nowExtra(data));
           textEl.dataset.generatedAt = data.generated_at;
           noteBriefProgressPrior(data.generated_at);
         }
@@ -522,19 +598,19 @@ function noteBriefProgressPrior(generatedAt) {
           else if (data.refreshed) label = 'just refreshed';
           else if (data.cached) label = 'cached';
           else label = 'just generated';
-          metaEl.textContent = articleCount ? `From ${articleCount} articles · ${label}` : '';
+          metaEl.textContent = articleCount ? `${articleCount} stories · ${label}` : label;
           if (window.perfMark) { window.perfMark(data.cached ? 'briefing_done_cached' : 'briefing_done', performance.now() - briefStart); window.perfFlush(); }
           // Start the live freshness countdown: generated_at in UTC, TTL from server.
-          // MUST run before saveSnapshot(): the snapshot serializes the freshness
+          // MUST run before saveNowSnapshot(): the snapshot serializes the freshness
           // element's innerHTML, so saving first persisted an empty label and the
           // instant-paint on next boot could never restore it.
           if (data.generated_at || data.cache_ttl_s) {
             startFreshnessTicker(data.generated_at, data.cache_ttl_s, data.article_count,
-                                 _freshnessAttempt(data));
+                                 _freshnessAttempt(data), _nowExtra(data));
           }
           if (data.generated_at) textEl.dataset.generatedAt = data.generated_at;
-          if (typeof setBriefingCoverage === 'function') setBriefingCoverage(sourcesMap);
-          if (typeof saveSnapshot === 'function') saveSnapshot();
+          if (typeof setBriefingCoverage === 'function') setBriefingCoverage(sourcesMap, data.quiet);
+          if (typeof saveNowSnapshot === 'function') saveNowSnapshot();
           updateBriefHistoryLink();
         }
       } catch (_) {}
@@ -559,7 +635,7 @@ function noteBriefProgressPrior(generatedAt) {
     if (buffer && handleLine(buffer)) return;
     hideBriefProgress();
     if (!fullText.trim()) {
-      textEl.innerHTML = '<span style="color:var(--text-tertiary); font-style:italic;">Briefing unavailable — try a wider time range.</span>';
+      textEl.innerHTML = '<span style="color:var(--text-tertiary); font-style:italic;">No Now briefing available yet — the scheduled update will write it.</span>';
       metaEl.textContent = '';
     }
   } catch (err) {
@@ -574,10 +650,10 @@ function noteBriefProgressPrior(generatedAt) {
 fetchBriefing();
 
 // A tab left open never re-checked: fetchBriefing() only runs at boot and on a
-// view/hours change, and early-returns otherwise. That is how a 3-hour briefing
-// stayed on screen 11 hours after it was written. On refocus, re-fetch only if
-// the text we are showing has actually outlived its TTL — regeneration costs
-// money, so an in-TTL briefing must not trigger one.
+// view change, and early-returns otherwise. That is how a 3-hour briefing stayed
+// on screen 11 hours after it was written. On refocus, re-read the cache only if
+// the text we are showing has outlived its TTL. GET is cache-only, so this costs
+// no model call; the scheduled worker owns generation.
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   if (!_lastFreshness || !_lastFreshness.ttlS) return;
@@ -707,26 +783,12 @@ function _histFmt(ts) {
 }
 
 async function updateBriefHistoryLink() {
+  // Now has no view×hours timeline: membership was per window, which is exactly
+  // the fragmentation this redesign removes. The Daily Recap archive is the
+  // browse surface. Hide the legacy strip and make no request.
   const host = _histHost();
-  if (!host) return;
-  const view = (typeof state !== 'undefined' && state.view) ? state.view : '';
-  const hours = (typeof state !== 'undefined' && state.hours) ? state.hours : 24;
-  const key = view + '|' + hours;
-  if (_histKey !== key) {
-    _histKey = key; _histList = null; _histOpen = false;
-    host.innerHTML = '';
-  }
-  try {
-    const r = await fetch('/api/briefing_history?view=' + encodeURIComponent(view) + '&hours=' + hours);
-    if (!r.ok) return;
-    const d = await r.json();
-    if (!d.snapshots || d.snapshots.length < 2) return;  // a list of one shows nothing
-    _histList = d.snapshots;
-    if (_histOpen) _histRenderList();
-    else host.innerHTML =
-      '<button class="brief-hist-toggle" onclick="toggleBriefHistory()" title="See what past briefings said">' +
-      '⏱ ' + d.total + ' past briefings</button>';
-  } catch (_) {}
+  if (host) host.innerHTML = '';
+  return;
 }
 
 function toggleBriefHistory() {

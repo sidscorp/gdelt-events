@@ -89,6 +89,7 @@ def _ssr_feed(view_id, hours):
         return None
 
 
+_MD_LINK = re.compile(r"\[([^\]\n]+)\]\((/(?!/)[^\s)\"']*)\)")
 _MD_BOLD = re.compile(r"\*\*([^*]+)\*\*")
 _MD_ITAL = re.compile(r"\*([^*\n]+)\*")
 _MD_LI = re.compile(r"^(?:[-*•‣▪–]|\d+[.)])\s+(.*)$")
@@ -101,6 +102,7 @@ def _md_inline(s, sources):
     static/js/markdown.js — the SSR paint and the client re-render must be the
     same HTML, or the briefing visibly reflows a beat after load."""
     s = html.escape(s, quote=False)
+    s = _MD_LINK.sub(r'<a href="\2">\1</a>', s)
     s = _MD_BOLD.sub(r"<strong>\1</strong>", s)
     s = _MD_ITAL.sub(r"<em>\1</em>", s)
 
@@ -122,41 +124,14 @@ def _md_inline(s, sources):
     return _MD_CITE.sub(cite, s)
 
 
-def _briefing_html(view_id, hours):
-    """Cached AI briefing rendered to the same HTML markdown.js produces, so
-    the server's first paint and the client's re-render are identical. Read-only
-    — never generates. The client still refreshes it via markdown.js.
+def _render_briefing_markdown(text, sources):
+    """Render stored briefing markdown to the same HTML markdown.js produces.
 
-    Returns (html_or_None, generated_at_or_None) — the timestamp lets the
-    client show a "last generated" note in the loading state on the very
-    first fetchBriefing() call, before any SSE round-trip."""
-    from models import get_user_db
+    Shared by the dashboard's Now first paint and the Daily Recap archive page,
+    so both surfaces show identical citations and structure.
+    """
     from briefing import _normalize_text
-    cache_key = f"{view_id or '_all'}:{hours}"
-    try:
-        con = get_user_db()
-        row = con.execute(
-            "SELECT briefing, generated_at, sources_json FROM briefing_cache "
-            "WHERE cache_key = ?",
-            (cache_key,),
-        ).fetchone()
-        con.close()
-        if not row or not row[0]:
-            return None, None
-        age_s = (datetime.utcnow()
-                 - datetime.strptime(row[1], "%Y-%m-%d %H:%M:%S")).total_seconds()
-        if age_s > 48 * 3600:
-            return None, None
-    except Exception:
-        return None, None
 
-    try:
-        sources = json.loads(row[2]) if row[2] else []
-    except Exception:
-        sources = []
-
-    # Rows cached before the normalizer learned about 【N】 citations and
-    # non-breaking punctuation still hold the raw model text — clean on read.
     out, items, para = [], [], []
 
     def flush_para():
@@ -169,7 +144,7 @@ def _briefing_html(view_id, hours):
             out.append("<ul>" + "".join(items) + "</ul>")
             items.clear()
 
-    for line in _normalize_text(row[0]).splitlines():
+    for line in _normalize_text(text).splitlines():
         line = line.strip()
         if not line:
             flush_para(); flush_list()
@@ -187,7 +162,36 @@ def _briefing_html(view_id, hours):
         flush_list()
         para.append(line)
     flush_para(); flush_list()
-    return ("".join(out) if out else None), row[1]
+    return "".join(out) if out else None
+
+
+def _now_html(view_id):
+    """Cached Now briefing rendered to HTML. Read-only — never generates.
+
+    Returns (html_or_None, generated_at_or_None).
+    """
+    from briefing import now_cache_key, read_briefing_cache
+    cached = read_briefing_cache(now_cache_key(view_id))
+    if not cached or not cached[0]:
+        return None, None
+    age_s = (datetime.utcnow()
+             - datetime.strptime(cached[2], "%Y-%m-%d %H:%M:%S")).total_seconds()
+    if age_s > 48 * 3600:
+        return None, None
+    return _render_briefing_markdown(cached[0], cached[3]), cached[2]
+
+
+def _briefing_html(view_id, hours):
+    """Legacy window briefing renderer, kept for old links. Read-only."""
+    from briefing import read_briefing_cache
+    cached = read_briefing_cache(f"{view_id or '_all'}:{hours}")
+    if not cached or not cached[0]:
+        return None, None
+    age_s = (datetime.utcnow()
+             - datetime.strptime(cached[2], "%Y-%m-%d %H:%M:%S")).total_seconds()
+    if age_s > 48 * 3600:
+        return None, None
+    return _render_briefing_markdown(cached[0], cached[3]), cached[2]
 
 
 @bp.route("/")
@@ -206,7 +210,7 @@ def index():
             "date_from", "date_to", "page"))
     )
     feed = _ssr_feed(view_id, hours) if ssr_ok else None
-    briefing, briefing_generated_at = _briefing_html(view_id, hours) if ssr_ok else (None, None)
+    briefing, briefing_generated_at = _now_html(view_id) if ssr_ok else (None, None)
 
     if view:
         page_title = f"{view['name']} — {SITE_TITLE}"
@@ -225,12 +229,114 @@ def index():
         og_image=f"{CANON_BASE}/static/og-card.png",
         ssr_articles=(feed or {}).get("articles"),
         ssr_total=(feed or {}).get("total"),
-        ssr_snap_key=f"snap:{view_id}|{hours}|1|importance" if feed else None,
+        ssr_snap_key=f"snap2:feed:{view_id}|{hours}|1|importance" if feed else None,
         ssr_briefing=briefing,
-        ssr_briefing_key=f"{view_id}|{hours}",
+        ssr_briefing_key=f"{view_id}|now",
         ssr_briefing_generated_at=briefing_generated_at,
         ssr_view=view_id,
         ssr_hours=hours,
+    )
+
+
+# --- Daily Recap archive -----------------------------------------------------
+
+def _view_label(view_id):
+    view = find_view(view_id) if view_id else None
+    return view["name"] if view else "Global News"
+
+
+@bp.route("/daily")
+def daily_archive_page():
+    """Date-based archive of canonical Daily Recaps, filtered by view.
+
+    Read-only: visiting this page never generates a recap.
+    """
+    view_id = (request.args.get("view") or "").strip()
+    before = (request.args.get("before") or "").strip() or None
+    from briefing import daily_archive_page as archive_page
+    from pipeline.prewarm_briefings import CURATED_VIEWS
+    page = archive_page(view_id or None, 90, before)
+    rows = page["rows"]
+
+    def _href(recap_date, vid):
+        return f"/daily/{recap_date}" + (f"?view={vid}" if vid else "")
+
+    groups = {}
+    for r in rows:
+        vid = "" if r["view_id"] == "_all" else r["view_id"]
+        groups.setdefault(r["recap_date"], []).append(
+            {"view": vid, "article_count": r.get("article_count"),
+             "href": _href(r["recap_date"], vid)})
+    days = []
+    for date, recaps in groups.items():
+        global_recap = next((v for v in recaps if not v["view"]), None)
+        days.append({"date": date, "views": recaps,
+                     "href": (global_recap or recaps[0])["href"]})
+    views = [{"id": "", "name": "Global"}]
+    for vid in CURATED_VIEWS:
+        if not vid:
+            continue
+        views.append({"id": vid, "name": _view_label(vid)})
+    return render_template(
+        "daily_archive.html",
+        view_id=view_id,
+        selected=request.args.get("view"),
+        views=views,
+        view_label=_view_label(view_id),
+        days=days,
+        total=len(rows),
+        date_count=len(page["dates"]),
+        has_more=page["has_more"],
+        next_before=page["next_before"],
+        canonical=f"{CANON_BASE}/daily" + (f"?view={view_id}" if request.args.get("view") is not None else ""),
+    )
+
+
+@bp.route("/daily/<recap_date>")
+def daily_recap_page(recap_date):
+    """Stable, shareable dated route for one canonical Daily Recap.
+
+    Read-only. A missing date is a 404 that says so and links to the archive —
+    it never triggers generation.
+    """
+    from briefing import daily_cache_key, daily_bounds, get_daily_state, read_briefing_cache
+
+    view_id = (request.args.get("view") or "").strip()
+    try:
+        start_ts, end_ts, _start, _end = daily_bounds(recap_date)
+    except ValueError as exc:
+        return render_template(
+            "daily_recap.html", recap_date=recap_date, recap=None, view_id=view_id,
+            view_label=_view_label(view_id), error=str(exc),
+            canonical=f"{CANON_BASE}/daily/{recap_date}",
+        ), 404
+
+    cached = read_briefing_cache(daily_cache_key(view_id, recap_date))
+    state = get_daily_state(view_id, recap_date) or {}
+    if not cached:
+        return render_template(
+            "daily_recap.html", recap_date=recap_date, recap=None, view_id=view_id,
+            view_label=_view_label(view_id),
+            error="No canonical recap exists for that date and view yet.",
+            state=state.get("state"),
+            canonical=f"{CANON_BASE}/daily/{recap_date}" + (f"?view={view_id}" if view_id else ""),
+        ), 404
+
+    briefing, article_count, generated_at, sources, meta = cached
+    recap = {
+        "html": _render_briefing_markdown(briefing, sources) or "",
+        "article_count": article_count,
+        "generated_at": generated_at,
+        "utc_start": start_ts,
+        "utc_end": end_ts,
+        "model": meta.get("model"),
+        "n_candidates": meta.get("n_candidates"),
+        "sources": sources,
+    }
+    return render_template(
+        "daily_recap.html", recap_date=recap_date, recap=recap, view_id=view_id,
+        view_label=_view_label(view_id), error=None, state=state.get("state"),
+        canonical=f"{CANON_BASE}/daily/{recap_date}" + (f"?view={view_id}" if view_id else ""),
     )
 
 
@@ -268,7 +374,7 @@ def sitemap():
     entries = [(f"{CANON_BASE}/", feed_mod, "hourly", "1.0")]
     for v in VIEWS:
         entries.append((f"{CANON_BASE}/?view={v['id']}", feed_mod, "hourly", "0.8"))
-    for path in ("/about", "/methodology", "/search", "/sec-analysis"):
+    for path in ("/about", "/methodology", "/daily", "/search", "/sec-analysis"):
         entries.append((f"{CANON_BASE}{path}", None, "monthly", "0.3"))
 
     # /sec-analysis is a search form until it is given a ticker, so the bare URL
@@ -427,12 +533,19 @@ def _doc_facts():
     facts = {}
     try:
         from briefing import (BRIEFING_MODEL, BRIEFING_EVENT_LIMIT,
-                              BRIEFING_CANDIDATE_LIMIT, fresh_s)
+                              BRIEFING_CANDIDATE_LIMIT,
+                              NOW_FRESH_S, NOW_LOOKBACK_H, NOW_MAX_ITEMS,
+                              NOW_CONTINUING_MAX, DAILY_MAX_ITEMS)
+        from pipeline.prewarm_briefings import DAILY_LAG_S
         facts["model"] = BRIEFING_MODEL.rsplit("/", 1)[-1]
         facts["event_limit"] = BRIEFING_EVENT_LIMIT
         facts["candidate_limit"] = BRIEFING_CANDIDATE_LIMIT
-        facts["fresh_short_h"] = fresh_s(3) // 3600
-        facts["fresh_long_h"] = fresh_s(720) // 3600
+        facts["now_cadence_h"] = NOW_FRESH_S // 3600
+        facts["now_lookback_h"] = NOW_LOOKBACK_H
+        facts["now_max_items"] = NOW_MAX_ITEMS
+        facts["now_continuing_max"] = NOW_CONTINUING_MAX
+        facts["daily_max_items"] = DAILY_MAX_ITEMS
+        facts["daily_lag_min"] = DAILY_LAG_S // 60
     except Exception:
         pass
     try:

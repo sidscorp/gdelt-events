@@ -1,19 +1,26 @@
-"""Refresh the fixed curated briefing cache through authenticated local POSTs.
+"""Refresh the two briefing products through authenticated local POSTs.
 
 Public requests only read cached briefings. This worker loads its authorization
 from GDELT_BRIEFING_WORKER_TOKEN or data/.briefing_worker_token (host-local).
-It generates Global plus the curated views at 3h/24h (plus the wider windows on
-the 00/12 runs), respecting cache TTLs. Other windows and custom views remain
-readable only when a cache already exists. Failed or stale responses produce a
-nonzero exit and do not advance the version.
+
+Since the 2026-11-25 redesign there are exactly two products and no
+window-based combinations:
+
+  * **Now** — one per global/curated view, regenerated on the ~3h cadence. Its
+    question is "what has changed since the previous successful Now briefing
+    for this view?". The server owns the freshness decision (prewarm=1).
+  * **Daily Recap** — one canonical recap per view per completed UTC day. The
+    target date is the most recent day whose 23:59:59 UTC boundary is at least
+    DAILY_LAG_S in the past, so ingestion lag is absorbed. The server's
+    daily_recap_state row makes a repeat run a read, never a second model call.
+
+6h, 72h, 168h and 720h briefings are no longer generated. Their old cache rows
+and history remain readable through GET /api/briefing.
 
 Combos are warmed on a small bounded thread pool - one worker per generation
-slot the dashboard will actually grant (see regen_cap). A generation takes
-~4.5 minutes, so a serial loop cannot fit inside the 3h cadence, and one slow
-combo used to delay every combo behind it; with a pool it delays only its own
-worker. Each combo's outcome comes from the attempt state the worker response
-already carries (ok / skipped_fresh / failed:<code>), so a busy slot is reported
-as a skip-and-retry rather than as a failure.
+slot the dashboard will actually grant (see regen_cap). Each combo's outcome
+comes from the attempt state the worker response already carries, so a busy
+slot is reported as a skip-and-retry rather than as a failure.
 
 Use --plan for a read-only cache inventory without HTTP or model calls.
 """
@@ -30,21 +37,31 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 
-CURATED_HOURS = (3, 24)
-SLOW_HOURS = (6, 72)      # widened 2026-11-09: refreshed twice a day
-DAILY_HOURS = (168, 720)  # refreshed once a day
-# The GDELT-BriefingPrewarm trigger repeats every this many hours (8 runs/day
-# since 2026-11-23; it was five fixed daily triggers with an 8h overnight gap,
-# which no 3h TTL could survive). The trigger is anchored to a LOCAL clock time,
-# so every hourly rule in this module is local too — a DST change moves the UTC
-# hour of a run and must not silently stop a window from ever being warmed.
+# Products. A window briefing is 'window' (legacy, read-only), so these names
+# are also the values stored in briefing_cache.product / briefing_history.product.
+PRODUCT_NOW = "now"
+PRODUCT_DAILY = "daily"
+
+# The GDELT-BriefingPrewarm trigger repeats every this many hours (8 runs/day).
+# The trigger is anchored to a LOCAL clock time, so every hourly rule in this
+# module is local too — a DST change moves the UTC hour of a run and must not
+# silently stop a product from ever being warmed.
 CADENCE_HOURS = 3
 BRIEFING_FRESH_S = 3 * 3600
-# A TTL must be a whole multiple of the interval between runs that refresh it.
-# look-ahead planner has a predictable overdue band: 8h on a 3h grid refreshes
-# every 9h, and a 4h TTL on a 12h grid is overdue for 8h by construction.
+NOW_FRESH_S = CADENCE_HOURS * 3600          # one Now per cadence slot
+# Internal candidate pool for Now. This is NOT a user-facing time window: it is
+# how far back the server looks for coverage activity so an older story that
+# genuinely developed can be found. Never render this as "last 72 hours".
+NOW_LOOKBACK_H = 72
+# A completed UTC day is recap-eligible once this much ingestion lag has passed
+# after 23:59:59 UTC. GDELT's crawl trails real time by ~1-2 hours.
+DAILY_LAG_S = 90 * 60
+
+# Legacy window TTLs: only used when serving an already-cached window briefing
+# through GET /api/briefing. No worker generates these any more.
 FRESH_BY_HOURS = {
     3: 3 * 3600,
     6: 12 * 3600,
@@ -56,7 +73,7 @@ FRESH_BY_HOURS = {
 
 
 def fresh_s(hours) -> int:
-    """Seconds a cached briefing for this window counts as fresh."""
+    """Seconds a cached legacy window briefing counts as fresh."""
     try:
         h = int(hours)
     except (TypeError, ValueError):
@@ -64,6 +81,7 @@ def fresh_s(hours) -> int:
     if h in FRESH_BY_HOURS:
         return FRESH_BY_HOURS[h]
     return max(3 * 3600, min(24 * 3600, h * 900))
+
 
 
 CURATED_VIEWS = (
@@ -203,8 +221,9 @@ def classify(key, payload, elapsed):
                        str(payload.get("error") or "")[:120])
     if attempt == "ok" and payload.get("briefing"):
         return Outcome(key, "ok", "generated", elapsed)
-    if attempt == "skipped_fresh":
-        return Outcome(key, "skip", "fresh", elapsed)
+    if attempt == "skipped_fresh" or attempt == "skipped_existing":
+        return Outcome(key, "skip", "fresh" if attempt == "skipped_fresh" else "existing",
+                       elapsed)
     # Fallback for a server that records nothing (an older process still serving).
     if payload.get("briefing") and not payload.get("error") and not payload.get("stale"):
         cached = bool(payload.get("cached"))
@@ -221,19 +240,8 @@ def _worker_token():
     return token
 
 
-def warm(view, hours, base_url, timeout=CLIENT_TIMEOUT_S, force=False):
-    """Warm one combo and return its Outcome. Never raises.
-
-    ``force=True`` sends refresh=1 (regenerate even if fresh); it exists for
-    measurement and debugging, and the scheduled task never passes it, because
-    the schedule relies on prewarm=1 letting the server's fresh_s() decide.
-    """
-    mode = "refresh" if force else "prewarm"
-    params = f"hours={hours}&{mode}=1"
-    if view:
-        params += f"&view={view}"
-    url = f"{base_url}/api/briefing?{params}"
-    key = f"{view or 'global'}:{hours}h"
+def _post(url, key, timeout):
+    """POST one worker request and classify the reply. Never raises."""
     try:
         token = _worker_token()
     except OSError as exc:
@@ -253,8 +261,8 @@ def warm(view, hours, base_url, timeout=CLIENT_TIMEOUT_S, force=False):
         except urllib.error.HTTPError as exc:
             # A 503 is how the route answers when it has no cached briefing to
             # fall back on; the body still names the attempt outcome, so a busy
-            # slot or a thin window stays a specific outcome instead of becoming
-            # a generic request failure.
+            # slot or a thin candidate pool stays a specific outcome instead of
+            # becoming a generic request failure.
             body = exc.read() or b"{}"
     except (socket.timeout, TimeoutError):
         return Outcome(key, "fail", "timeout", time.time() - t0, f"{timeout:g}s")
@@ -274,6 +282,31 @@ def warm(view, hours, base_url, timeout=CLIENT_TIMEOUT_S, force=False):
     return classify(key, payload, elapsed)
 
 
+def warm_now(view, base_url, timeout=CLIENT_TIMEOUT_S, force=False):
+    """Warm one view's Now briefing. ``force`` maps to refresh=1."""
+    mode = "refresh" if force else "prewarm"
+    params = f"{mode}=1"
+    if view:
+        params += f"&view={view}"
+    return _post(f"{base_url}/api/now?{params}",
+                 f"now:{view or 'global'}", timeout)
+
+
+def warm_daily(view, recap_date, base_url, timeout=CLIENT_TIMEOUT_S):
+    """Warm one view's Daily Recap for one completed UTC day.
+
+    A second run for a date that already has a canonical recap is a read (the
+    server returns ``skipped_existing``), not another model call. ``force`` is
+    deliberately NOT wired to a regenerate path: Daily is canonical, so there is
+    no supported way to overwrite it from the schedule.
+    """
+    params = f"date={recap_date}&prewarm=1"
+    if view:
+        params += f"&view={view}"
+    return _post(f"{base_url}/api/daily?{params}",
+                 f"daily:{view or 'global'}:{recap_date}", timeout)
+
+
 def format_outcome(out):
     """One log line per attempt; the OK/SKIP/FAIL tags are parsed downstream."""
     tag = {"ok": " OK ", "skip": "SKIP", "busy": "BUSY", "fail": "FAIL"}.get(out.status, "????")
@@ -289,17 +322,17 @@ def format_outcome(out):
     return line
 
 
-def run_combos(combos, base_url, *, workers=None, timeout=CLIENT_TIMEOUT_S, force=False,
-               stagger=STAGGER_S, busy_retries=1, busy_retry_wait=BUSY_RETRY_WAIT_S,
-               log=print):
-    """Warm every combo on a bounded pool and return a RunReport.
+def run_products(tasks, *, workers=None, stagger=STAGGER_S, busy_retries=1,
+                 busy_retry_wait=BUSY_RETRY_WAIT_S, log=print):
+    """Run product tasks on a bounded pool and return a RunReport.
 
-    The pool is the size of the server's slot cap because that is all the server
-    will grant: extra workers would only collect failed:busy. A combo told busy
-    is deferred and retried once after the queue drains - it is a skip, not a
-    failure, since the generation it collided with is still running and the next
-    scheduled run would pick it up anyway. The same deferral covers the failure
-    codes in RETRYABLE_FAILURES, which also clear on their own within seconds.
+    ``tasks`` is a list of ``(key, callable)``. The pool is the size of the
+    server's slot cap because that is all the server will grant: extra workers
+    would only collect failed:busy. A task told busy is deferred and retried
+    once after the queue drains - it is a skip, not a failure, since the
+    generation it collided with is still running and the next scheduled run
+    would pick it up anyway. The same deferral covers RETRYABLE_FAILURES, which
+    also clear on their own within seconds.
     """
     cap = regen_cap()
     workers = max(1, min(int(workers), cap)) if workers else cap
@@ -308,38 +341,37 @@ def run_combos(combos, base_url, *, workers=None, timeout=CLIENT_TIMEOUT_S, forc
     state = {"in_flight": 0, "max": 0}
     guard = threading.Lock()
 
-    def _task(view, hours):
+    def _task(key, fn):
         if stagger:
             time.sleep(stagger)
         with guard:
             state["in_flight"] += 1
             state["max"] = max(state["max"], state["in_flight"])
         try:
-            return warm(view, hours, base_url, timeout=timeout, force=force)
+            return fn()
         finally:
             with guard:
                 state["in_flight"] -= 1
 
-    pending = list(combos)
+    pending = list(tasks)
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="prewarm") as pool:
         tries = 0
         while pending:
-            futures = {pool.submit(_task, view, hours): (view, hours) for view, hours in pending}
+            futures = {pool.submit(_task, key, fn): (key, fn) for key, fn in pending}
             deferred = []
             for fut in as_completed(futures):
-                view, hours = futures[fut]
+                key, fn = futures[fut]
                 try:
                     out = fut.result()
                 except Exception as exc:  # noqa: BLE001 - one worker must not end the run
-                    out = Outcome(f"{view or 'global'}:{hours}h", "fail", "worker_error",
-                                  time.time() - t_start,
+                    out = Outcome(key, "fail", "worker_error", time.time() - t_start,
                                   f"{type(exc).__name__}: {exc}"[:120])
                 log(format_outcome(out))
                 report.attempts += 1
                 report.outcomes[out.key] = out
                 if out.status == "busy" or (out.status == "fail"
                                             and out.reason in RETRYABLE_FAILURES):
-                    deferred.append((view, hours))
+                    deferred.append((key, fn))
             if not deferred or tries >= busy_retries:
                 break
             tries += 1
@@ -352,40 +384,16 @@ def run_combos(combos, base_url, *, workers=None, timeout=CLIENT_TIMEOUT_S, forc
     return report
 
 
-def scheduled_hours(now=None):
-    """Windows this run should warm. 3h/24h every run; the other four windows
-    used to never refresh at all — 69/103 cached briefings were >4 weeks stale
-    on 2026-11-09. 6h/3d join the runs at 00 and 12 local, 7d/30d the 00 local
-    run. The server's own fresh_s() gate still decides whether a combo actually
-    regenerates, so these only cost LLM calls when due.
+def next_run_at(hours=None, after=None):
+    """The next cadence slot that may refresh a Now briefing, as naive UTC.
 
-    Local, not UTC: the trigger is a local-clock repetition (see CADENCE_HOURS),
-    and the previous UTC test made the widened windows depend on the DST offset
-    — at UTC-4 no run lands on hour 0 or 12, so they would stop refreshing.
-    """
-    from datetime import datetime
-    h = (now or datetime.now()).hour
-    hours = list(CURATED_HOURS)
-    if h % 12 == 0:
-        hours += SLOW_HOURS
-    if h == 0:
-        hours += DAILY_HOURS
-    return hours
-
-
-def next_run_at(hours, after=None):
-    """The next scheduled run that may warm this window, as naive UTC.
-
-    This is what the reader's freshness line counts down to, so it has to be
-    the schedule, not the TTL: the TTL only says when a cache stops counting as
-    fresh, and a run that lands before that moment will skip the combo. Before
-    2026-11-23 the line was derived from the TTL alone, so a 3h briefing showed
-    "next update in any moment" through an 8-hour hole in the schedule.
+    The reader's freshness line counts down to the schedule, not to the TTL: a
+    run that lands before the TTL expires would skip the combo and leave the
+    text older than the line promised. Now runs on every slot (``hours`` is
+    kept for call-site compatibility with the retired window planner).
 
     ``after`` is naive UTC, the convention used by briefing_cache.generated_at.
-    Returns None if no run in the next three weeks warms this window.
     """
-    from datetime import datetime, timedelta
     # Exact local<->UTC offset for right now (whole minutes; DST-aware). Reading
     # utcnow() and now() as two clock samples instead rounds to 11:59:59.999999
     # at a minute boundary, which the bar then prints as "next ~11:59" for a
@@ -396,11 +404,29 @@ def next_run_at(hours, after=None):
     slot -= timedelta(hours=slot.hour % CADENCE_HOURS)
     if slot < after_local:
         slot += timedelta(hours=CADENCE_HOURS)
-    for _ in range(8 * 21):
-        if int(hours) in scheduled_hours(slot):
-            return slot - tz_offset
-        slot += timedelta(hours=CADENCE_HOURS)
-    return None
+    return slot - tz_offset
+
+
+def daily_target_date(now=None, lag_s=DAILY_LAG_S):
+    """The completed UTC date a Daily Recap run should target, as YYYY-MM-DD.
+
+    A day is only eligible once its 23:59:59 UTC boundary plus the ingestion lag
+    has passed. The returned date is always already complete, so a recap never
+    summarizes the day it is running in.
+
+        2026-11-25 00:30 UTC -> '2026-11-23'   (24th not yet past lag)
+        2026-11-25 01:45 UTC -> '2026-11-24'
+        2026-11-25 12:00 UTC -> '2026-11-24'
+    """
+    now = now or datetime.utcnow()
+    cutoff = now - timedelta(seconds=lag_s)
+    return (cutoff.date() - timedelta(days=1)).isoformat()
+
+
+def daily_combos(now=None):
+    """(view, recap_date) for this run's Daily Recap phase."""
+    date = daily_target_date(now)
+    return [(view, date) for view in CURATED_VIEWS]
 
 
 def prewarm_due(generated_at, hours, now=None):
@@ -426,48 +452,68 @@ def prewarm_due(generated_at, hours, now=None):
     return age_s + (next_run - now).total_seconds() >= ttl_s
 
 
-def curated_combos(now=None):
-    """Stable cache keys for this run's window schedule; never infer custom
-    pills from traffic."""
-    return [(view, hours) for view in CURATED_VIEWS for hours in scheduled_hours(now)]
+def now_combos():
+    """Cache keys for the Now phase; never infer custom pills from traffic."""
+    return [{"key": f"now:{view or '_all'}", "view": view} for view in CURATED_VIEWS]
 
 
-def cache_plan(combos=None, now=None):
-    """Read-only cache status for --plan and unit tests."""
+def cache_plan(now=None):
+    """Read-only product cache status for --plan and unit tests."""
     import sqlite3
     from datetime import datetime, timezone
-    combos = combos or curated_combos()
     now = now or datetime.now(timezone.utc)
-    rows = {}
+    now_naive = now.replace(tzinfo=None)
+    caches, daily = {}, {}
     try:
         con = sqlite3.connect(f"file:{DATA_DIR / 'users.db'}?mode=ro", uri=True)
-        rows = {r[0]: r[1] for r in con.execute("SELECT cache_key, generated_at FROM briefing_cache")}
+        caches = {r[0]: r[1] for r in con.execute(
+            "SELECT cache_key, generated_at FROM briefing_cache")}
+        try:
+            daily = {(r[0], r[1]): r[2] for r in con.execute(
+                "SELECT view_id, recap_date, state FROM daily_recap_state")}
+        except sqlite3.OperationalError:
+            daily = {}
         con.close()
     except Exception:
         pass
+
+    def _fresh(generated_at, ttl_s):
+        if not generated_at:
+            return False
+        try:
+            age = (now_naive - datetime.strptime(generated_at, "%Y-%m-%d %H:%M:%S")).total_seconds()
+        except ValueError:
+            return False
+        return age < ttl_s
+
     plan = []
-    for view, hours in combos:
-        key = f"{view or '_all'}:{hours}"
-        generated_at = rows.get(key)
-        fresh = False
-        if generated_at:
-            try:
-                age = (now.replace(tzinfo=None) - datetime.strptime(generated_at, "%Y-%m-%d %H:%M:%S")).total_seconds()
-                fresh = age < fresh_s(hours)
-            except ValueError:
-                pass
-        plan.append({"key": key, "view": view, "hours": hours, "fresh": fresh,
-                     "action": "skip" if fresh else "generate"})
+    for row in now_combos():
+        generated_at = caches.get(row["key"])
+        fresh = _fresh(generated_at, NOW_FRESH_S)
+        plan.append({"product": PRODUCT_NOW, "key": row["key"], "view": row["view"],
+                     "fresh": fresh, "action": "skip" if fresh else "generate",
+                     "generated_at": generated_at})
+    for view, date in daily_combos(now_naive):
+        state = daily.get((view or "_all", date))
+        plan.append({"product": PRODUCT_DAILY,
+                     "key": f"daily:{view or '_all'}:{date}", "view": view,
+                     "date": date, "state": state,
+                     "fresh": state == "ready",
+                     "action": "skip" if state == "ready" else "generate"})
     return plan
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8015, help="Dashboard port (default: 8015)")
-    parser.add_argument("--force", action="store_true", help="Skip version check, always regenerate")
+    parser.add_argument("--force", action="store_true",
+                        help="Force Now regeneration even if fresh (never force Daily)")
     parser.add_argument("--workers", type=int, default=None,
                         help="Pool size; clamped to the server's REGEN_MAX_CONCURRENT")
-    parser.add_argument("--plan", action="store_true", help="Report cache coverage; make no HTTP calls")
+    parser.add_argument("--plan", action="store_true",
+                        help="Report cache coverage; make no HTTP calls")
+    parser.add_argument("--now-only", action="store_true", help="Skip the Daily Recap phase")
+    parser.add_argument("--daily-only", action="store_true", help="Skip the Now phase")
     args = parser.parse_args()
 
     base_url = f"http://localhost:{args.port}"
@@ -475,14 +521,14 @@ def main():
     ver = current_version()
     if not ver:
         print(f"[{time.strftime('%H:%M:%S')}] no data version — assuming first run", flush=True)
-    combos = curated_combos()
-    plan = cache_plan(combos)
+    plan = cache_plan()
     if args.plan:
         for row in plan:
             print(f"{row['action'].upper():8s} {row['key']}")
-        print(f"{len(plan)} curated keys: {sum(r['fresh'] for r in plan)} fresh, "
+        print(f"{len(plan)} product keys: {sum(r['fresh'] for r in plan)} fresh, "
               f"{sum(not r['fresh'] for r in plan)} due")
         return
+
     cap = regen_cap()
     workers = cap
     if args.workers:
@@ -490,26 +536,38 @@ def main():
         if args.workers > cap:
             print(f"[{time.strftime('%H:%M:%S')}] --workers {args.workers} clamped to the server "
                   f"cap {cap} (a larger pool only collects failed:busy)", flush=True)
-    total = len(combos)
-    print(f"[{time.strftime('%H:%M:%S')}] pre-warming {total} curated combos on port {args.port} "
-          f"with {workers} worker{'s' if workers != 1 else ''}"
-          + (" (forced regeneration)" if args.force else ""), flush=True)
 
-    report = run_combos(combos, base_url, workers=workers, force=args.force)
+    tasks = []
+    if not args.daily_only:
+        tasks += [(f"now:{row['view'] or 'global'}",
+                   (lambda v=row["view"]: warm_now(v, base_url, force=args.force)))
+                  for row in now_combos()]
+    if not args.now_only:
+        tasks += [(f"daily:{view or 'global'}:{date}",
+                   (lambda v=view, d=date: warm_daily(v, d, base_url)))
+                  for view, date in daily_combos()]
+
+    total = len(tasks)
+    target = daily_target_date()
+    print(f"[{time.strftime('%H:%M:%S')}] refreshing {total} briefing products on port "
+          f"{args.port} with {workers} worker{'s' if workers != 1 else ''} "
+          f"(Now cadence {CADENCE_HOURS}h; Daily target {target} UTC)"
+          + (" (forced Now regeneration)" if args.force else ""), flush=True)
+
+    report = run_products(tasks, workers=workers)
     skipped = report.count("skip")
-    print(f"[{time.strftime('%H:%M:%S')}] still-fresh, no LLM call: "
-          f"{skipped}/{total}", flush=True)
+    print(f"[{time.strftime('%H:%M:%S')}] no LLM call: {skipped}/{total}", flush=True)
     if report.retried:
-        print(f"[{time.strftime('%H:%M:%S')}] {report.retried} combo(s) hit a held resource "
+        print(f"[{time.strftime('%H:%M:%S')}] {report.retried} product(s) hit a held resource "
               f"(generation cap or a database lock) and were retried once", flush=True)
 
     ok_count = report.count("ok")
     busy_count = report.count("busy")
     fail_count = report.count("fail")
     timeout_count = report.count("fail", "timeout")
-    print(f"[{time.strftime('%H:%M:%S')}] done: {ok_count} successful, {skipped} still fresh, "
+    print(f"[{time.strftime('%H:%M:%S')}] done: {ok_count} successful, {skipped} skipped, "
           f"{busy_count} busy-skipped, {fail_count} failed ({timeout_count} timeout) "
-          f"of {total} combos in {report.elapsed:.1f}s "
+          f"of {total} products in {report.elapsed:.1f}s "
           f"({workers} workers, max in flight {report.max_in_flight})", flush=True)
 
     if ver and not fail_count:

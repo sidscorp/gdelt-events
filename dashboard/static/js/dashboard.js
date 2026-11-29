@@ -36,7 +36,7 @@ function openSourceArticles() {
 // A briefing is deliberately concise, but the reader should be able to inspect
 // its editorial breadth without leaving the page.  Sources arrive with the
 // briefing SSE payload; `chosen` is persisted by the editor pass.
-function setBriefingCoverage(sources) {
+function setBriefingCoverage(sources, quiet) {
   const host = document.getElementById('briefingCoverage');
   if (!host) return;
   const candidates = Array.isArray(sources) ? sources : [];
@@ -47,17 +47,29 @@ function setBriefingCoverage(sources) {
     const outlet = esc(s.outlet || 'source');
     const sourcesLabel = s.n_sources > 1 ? ` · ${s.n_sources} sources` : '';
     const link = s.link ? `<a href="${esc(s.link)}" target="_blank" rel="noopener">${title}</a>` : title;
-    return `<li>${link}<span>${outlet}${sourcesLabel}</span></li>`;
+    const latest = Array.isArray(s.latest_coverage) ? s.latest_coverage : [];
+    const evidence = latest.length
+      ? `<details class="coverage-latest"><summary>Latest coverage (${latest.length})</summary><ul>` +
+        latest.map(m => {
+          const memberTitle = esc(m.title || m.url || 'Source article');
+          const memberLink = m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener">${memberTitle}</a>` : memberTitle;
+          return `<li>${memberLink}<span>${esc(m.outlet || 'source')}</span></li>`;
+        }).join('') + `</ul></details>`
+      : '';
+    return `<li>${link}<span>${outlet}${sourcesLabel}</span>${evidence}</li>`;
   }).join('');
-  const selectedLabel = selected.length ? `${selected.length} selected` : 'editor selection unavailable';
+  const selectedLabel = quiet
+    ? (selected.length ? `${selected.length} ongoing context` : 'No ongoing context items')
+    : (selected.length ? `${selected.length} selected` : 'editor selection unavailable');
+  const selectedHeading = quiet ? 'Deterministic ongoing context' : 'Stories selected for this briefing';
   host.innerHTML =
     `<span class="coverage-label">Coverage:</span>` +
     `<details class="coverage-detail"><summary>${candidates.length} events considered</summary>` +
       `<div class="coverage-popover"><strong>Ranked distinct events considered</strong><ul>${eventList(candidates)}</ul></div>` +
     `</details>` +
     `<details class="coverage-detail"><summary>${selectedLabel}</summary>` +
-      `<div class="coverage-popover"><strong>Stories selected for this briefing</strong><ul>${eventList(selected)}</ul>` +
-      `<button type="button" class="coverage-more" onclick="showBriefingInfo()">See editorial reasons</button></div>` +
+      `<div class="coverage-popover"><strong>${selectedHeading}</strong><ul>${eventList(selected)}</ul>` +
+      (quiet ? '' : `<button type="button" class="coverage-more" onclick="showBriefingInfo()">See editorial reasons</button>`) + `</div>` +
     `</details>`;
 }
 (function initSourceDisclosure() {
@@ -348,6 +360,7 @@ function clearFilters() {
   state.domain = ''; state.outlet = ''; state.language = '';
   state.date_from = ''; state.date_to = '';
   state.view = '';
+  resetDailyRecapDrawer();
   state.page = 1;
   ['searchInput','personInput','orgInput',
    'locationInput','themeInput','domainInput','outletInput','dateFrom','dateTo'
@@ -571,17 +584,33 @@ function goPage(p) {
   window.scrollTo(0, 0);
 }
 
-// Instant-paint: persist the last clean (unfiltered, page-1) feed + briefing to
-// localStorage so the app shows content the instant it opens, then refreshes.
-function _snapKey(overrides) {
+// Instant-paint: persist the feed and the Now briefing SEPARATELY.
+//
+// They are different products with different identities:
+//   * feed    = view × hours × language × order  (what the reader is browsing)
+//   * briefing = view × product                  (Now: one per view, 3h cadence)
+//
+// Changing the time window must not fetch, reload or invalidate the briefing, so
+// a single combined snapshot (the old behaviour) is wrong by construction. The
+// `snap2:` prefix also retires every old snapshot, which stored briefing HTML
+// under the feed key and could paint another view's briefing during a switch.
+const SNAP_PREFIX = 'snap2:';
+
+function _feedSnapKey(overrides) {
   const view = (overrides && overrides.view !== undefined) ? overrides.view : state.view;
   const hours = (overrides && overrides.hours !== undefined) ? overrides.hours : state.hours;
   const hasFilters = state.q || state.person || state.org || state.location ||
     state.theme || state.domain || state.outlet || state.date_from || state.date_to || state.page > 1;
   if (hasFilters) return null;
   const ord = state.order === 'date' ? 'date-' + state.sort : 'importance';
-  return `snap:${view}|${hours}|${state.en_only ? 1 : 0}|${ord}`;
+  return `${SNAP_PREFIX}feed:${view}|${hours}|${state.en_only ? 1 : 0}|${ord}`;
 }
+
+// Now is view-scoped and product-scoped. No hours, ever.
+function _nowSnapKey(view) {
+  return `${SNAP_PREFIX}now:${(view === undefined ? state.view : view) || '_all'}`;
+}
+
 let _lastBeacon = { key: '', ts: 0 };
 
 function beaconPageview() {
@@ -593,7 +622,7 @@ function beaconPageview() {
     path: location.pathname + location.search,
     view_id: state.view || '',
     hours: parseInt(state.hours) || 0,
-    briefing_key: (state.view || '_all') + ':' + (state.hours || 24),
+    briefing_key: 'now:' + (state.view || '_all'),
     screen_w: screen.width,
     referrer: document.referrer || '',
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '',
@@ -607,28 +636,22 @@ function beaconEvent(event_type) {
     path: location.pathname + location.search,
     view_id: state.view || '',
     hours: parseInt(state.hours) || 0,
-    briefing_key: (state.view || '_all') + ':' + (state.hours || 24),
+    briefing_key: 'now:' + (state.view || '_all'),
   }));
 }
 
-function saveSnapshot() {
-  const k = _snapKey(); if (!k) return;
+function saveFeedSnapshot() {
+  const k = _feedSnapKey(); if (!k) return;
   try {
-    const bp = document.getElementById('briefingPanel');
     localStorage.setItem(k, JSON.stringify({
       ts: Date.now(),
       feed: document.getElementById('articleList').innerHTML,
-      briefing: (document.getElementById('briefingText') || {}).innerHTML || '',
-      briefingMeta: (document.getElementById('briefingMeta') || {}).textContent || '',
-      briefingFreshness: (document.getElementById('briefingFreshness') || {}).innerHTML || '',
-      briefingGeneratedAt: (document.getElementById('briefingText') || {}).dataset
-        ? (document.getElementById('briefingText').dataset.generatedAt || '') : '',
-      briefingShown: bp ? bp.style.display !== 'none' : false,
     }));
   } catch (e) {}
 }
-function restoreSnapshot() {
-  const k = _snapKey(); if (!k) return false;
+
+function restoreFeedSnapshot() {
+  const k = _feedSnapKey(); if (!k) return false;
   try {
     const raw = localStorage.getItem(k); if (!raw) return false;
     const s = JSON.parse(raw);
@@ -637,27 +660,54 @@ function restoreSnapshot() {
     list.innerHTML = s.feed;
     list.classList.remove('is-stale');
     list.dataset.snapKey = k;
-    if (s.briefingShown && s.briefing) {
-      document.getElementById('briefingPanel').style.display = '';
-      const bt = document.getElementById('briefingText');
-      bt.innerHTML = s.briefing;
-      bt.dataset.key = `${state.view}|${state.hours}`; // lets fetchBriefing keep it visible
-      bt.dataset.generatedAt = s.briefingGeneratedAt || '';
-      document.getElementById('briefingMeta').textContent = s.briefingMeta || '';
-      const fr = document.getElementById('briefingFreshness');
-      if (fr && s.briefingFreshness) fr.innerHTML = s.briefingFreshness;
-    }
     return true;
   } catch (e) { return false; }
 }
 
-// Prefetch (view,hours) combos into the snapshot store WITHOUT touching the
-// DOM, so hovering a pill (or idling on page load) can make the eventual
-// click instant-paint. Never overwrites an already-fresh (<6h) snapshot —
-// a real visit's snapshot (with its briefing) always wins over a prefetch.
+function saveNowSnapshot() {
+  const k = _nowSnapKey(); if (!k) return;
+  const textEl = document.getElementById('briefingText');
+  // Never file one view's HTML under another view's key during a switch.
+  if (!textEl || textEl.dataset.key !== `${state.view || ''}|now`) return;
+  try {
+    const bp = document.getElementById('briefingPanel');
+    localStorage.setItem(k, JSON.stringify({
+      ts: Date.now(),
+      briefing: (textEl || {}).innerHTML || '',
+      briefingMeta: (document.getElementById('briefingMeta') || {}).textContent || '',
+      briefingFreshness: (document.getElementById('briefingFreshness') || {}).innerHTML || '',
+      briefingGeneratedAt: textEl ? (textEl.dataset.generatedAt || '') : '',
+      briefingShown: bp ? bp.style.display !== 'none' : false,
+    }));
+  } catch (e) {}
+}
+
+function restoreNowSnapshot() {
+  const k = _nowSnapKey(); if (!k) return false;
+  try {
+    const raw = localStorage.getItem(k); if (!raw) return false;
+    const s = JSON.parse(raw);
+    if (!s.briefing || Date.now() - s.ts > 6 * 3600 * 1000) return false;
+    if (!s.briefingShown) return false;
+    document.getElementById('briefingPanel').style.display = '';
+    const bt = document.getElementById('briefingText');
+    bt.innerHTML = s.briefing;
+    bt.dataset.key = `${state.view || ''}|now`;
+    bt.dataset.generatedAt = s.briefingGeneratedAt || '';
+    document.getElementById('briefingMeta').textContent = s.briefingMeta || '';
+    const fr = document.getElementById('briefingFreshness');
+    if (fr && s.briefingFreshness) fr.innerHTML = s.briefingFreshness;
+    return true;
+  } catch (e) { return false; }
+}
+
+// Prefetch (view,hours) FEED combos into the snapshot store WITHOUT touching the
+// DOM, so hovering a pill (or idling on page load) can make the eventual click
+// instant-paint. Never overwrites an already-fresh (<6h) snapshot — a real
+// visit's snapshot always wins over a prefetch. Never stores a briefing.
 const _prefetchInFlight = new Set();
 async function prefetchCombo(view, hours) {
-  const key = _snapKey({ view, hours });
+  const key = _feedSnapKey({ view, hours });
   if (!key || _prefetchInFlight.has(key)) return;
   try {
     const raw = localStorage.getItem(key);
@@ -676,7 +726,6 @@ async function prefetchCombo(view, hours) {
     localStorage.setItem(key, JSON.stringify({
       ts: Date.now(),
       feed: data.articles.map(renderArticle).join(''),
-      briefing: '', briefingMeta: '', briefingShown: false,
     }));
   } catch (e) {
     // best-effort background warm — a failure here is invisible to the user
@@ -685,11 +734,175 @@ async function prefetchCombo(view, hours) {
   }
 }
 
+// Daily Recap is a quiet, inline drawer below Now. Expansion performs only the
+// two cache-read GETs; the dated page and archive remain shareable fallbacks.
+const _dailyRecapCache = new Map();
+let _dailyRecapRequest = null;
+let _dailyRecapGeneration = 0;
+
+function _dailyViewKey(view) { return view || '_all'; }
+function _dailyArchiveHref(view) {
+  return '/daily' + (view ? '?view=' + encodeURIComponent(view) : '');
+}
+function _previousUTCRecapDate() {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+function _dailyLocalDateTime(stamp) {
+  const d = (typeof _bfTime === 'function') ? _bfTime(stamp) : null;
+  if (!d) return stamp ? stamp + ' UTC' : 'time unavailable';
+  try {
+    return d.toLocaleString(undefined, {
+      year: 'numeric', month: 'short', day: 'numeric',
+      hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'short',
+    });
+  } catch (_) {
+    return stamp + ' UTC';
+  }
+}
+function _setDailyRecapExpanded(expanded) {
+  const toggle = document.getElementById('dailyRecapToggle');
+  const panel = document.getElementById('dailyRecapPanel');
+  toggle.setAttribute('aria-expanded', String(expanded));
+  panel.hidden = !expanded;
+}
+function _paintDailyRecap(view, entry) {
+  if (_dailyViewKey(((typeof state !== 'undefined' && state.view) || '')) !== _dailyViewKey(view)) return;
+  const latest = entry.latest;
+  const data = entry.data;
+  const count = Number(data.article_count == null ? (latest.article_count || 0) : data.article_count);
+  const expected = _previousUTCRecapDate();
+  const dayLabel = data.recap_date === expected ? 'Previous completed UTC day' : 'Latest available UTC recap';
+  document.getElementById('dailyRecapTitle').textContent = `Daily Recap — ${data.recap_date}`;
+  document.getElementById('dailyRecapSubtitle').textContent =
+    `${dayLabel} · ${count} ${count === 1 ? 'story' : 'stories'}`;
+  const full = document.getElementById('dailyRecapFullPage');
+  full.href = latest.href;
+  full.hidden = false;
+  document.getElementById('dailyRecapArchive').href = _dailyArchiveHref(view);
+  document.getElementById('dailyRecapPeriod').textContent = `Coverage: ${data.period}`;
+  const generated = document.getElementById('dailyRecapGenerated');
+  generated.textContent = `Generated ${_dailyLocalDateTime(data.generated_at)}`;
+  generated.title = 'Generation time in your browser’s local time zone; coverage and recap date remain UTC';
+  const panel = document.getElementById('dailyRecapPanel');
+  panel.dataset.view = _dailyViewKey(view);
+  document.getElementById('dailyRecapBody').innerHTML =
+    linkifyCitations(renderMd(data.briefing), data.sources || []);
+}
+function updateDailyDrawer() {
+  const view = (typeof state !== 'undefined' && state.view) ? state.view : '';
+  document.getElementById('dailyRecapArchive').href = _dailyArchiveHref(view);
+  const cached = _dailyRecapCache.get(_dailyViewKey(view));
+  if (cached) {
+    _paintDailyRecap(view, cached);
+    return;
+  }
+  document.getElementById('dailyRecapTitle').textContent =
+    `Daily Recap — ${_previousUTCRecapDate()}`;
+  document.getElementById('dailyRecapSubtitle').textContent = 'Previous completed UTC day';
+}
+function resetDailyRecapDrawer() {
+  _dailyRecapGeneration++;
+  if (_dailyRecapRequest) {
+    _dailyRecapRequest.controller.abort();
+    _dailyRecapRequest = null;
+  }
+  _setDailyRecapExpanded(false);
+  const panel = document.getElementById('dailyRecapPanel');
+  panel.dataset.view = '';
+  document.getElementById('dailyRecapFullPage').hidden = true;
+  document.getElementById('dailyRecapPeriod').textContent = '';
+  document.getElementById('dailyRecapGenerated').textContent = '';
+  document.getElementById('dailyRecapBody').innerHTML = '';
+  updateDailyDrawer();
+}
+async function toggleDailyRecap() {
+  const toggle = document.getElementById('dailyRecapToggle');
+  const expanded = toggle.getAttribute('aria-expanded') !== 'true';
+  _setDailyRecapExpanded(expanded);
+  if (!expanded) return;
+  const view = (typeof state !== 'undefined' && state.view) ? state.view : '';
+  const cached = _dailyRecapCache.get(_dailyViewKey(view));
+  if (cached) {
+    _paintDailyRecap(view, cached);
+    return;
+  }
+  await _loadDailyRecap(view);
+}
+async function _loadDailyRecap(view) {
+  const key = _dailyViewKey(view);
+  if (_dailyRecapRequest && _dailyRecapRequest.key === key) return;
+  if (_dailyRecapRequest) _dailyRecapRequest.controller.abort();
+  const generation = _dailyRecapGeneration;
+  const controller = new AbortController();
+  _dailyRecapRequest = { key, controller };
+  const current = () => generation === _dailyRecapGeneration &&
+    _dailyViewKey(((typeof state !== 'undefined' && state.view) || '')) === key;
+  const full = document.getElementById('dailyRecapFullPage');
+  full.hidden = true;
+  document.getElementById('dailyRecapPeriod').textContent = '';
+  document.getElementById('dailyRecapGenerated').textContent = '';
+  document.getElementById('dailyRecapBody').innerHTML =
+    '<p class="daily-recap-status">Loading the latest canonical recap…</p>';
+  try {
+    const archiveResp = await fetch(
+      '/api/daily_archive?limit=1' + (view ? '&view=' + encodeURIComponent(view) : ''),
+      { signal: controller.signal });
+    const archive = await archiveResp.json();
+    if (!current()) return;
+    if (!archiveResp.ok) throw new Error(archive.error || 'The Daily archive could not be loaded.');
+    if (!archive.recaps || !archive.recaps.length) {
+      document.getElementById('dailyRecapSubtitle').textContent =
+        'Previous completed UTC day · no recap yet';
+      document.getElementById('dailyRecapBody').innerHTML =
+        '<p class="daily-recap-status">No canonical Daily Recap exists for this view yet. The archive remains available above.</p>';
+      return;
+    }
+    const latest = archive.recaps[0];
+    const params = new URLSearchParams({ date: latest.recap_date });
+    if (view) params.set('view', view);
+    const resp = await fetch('/api/daily?' + params, { signal: controller.signal });
+    const data = await resp.json();
+    if (!current()) return;
+    if (!resp.ok || !data.briefing) {
+      if (resp.status === 404) {
+        document.getElementById('dailyRecapSubtitle').textContent =
+          'Previous completed UTC day · no recap yet';
+        document.getElementById('dailyRecapBody').innerHTML =
+          '<p class="daily-recap-status">That recap is not available yet. Browse the archive for other completed UTC days.</p>';
+        return;
+      }
+      throw new Error(data.error || 'Daily Recap is unavailable.');
+    }
+    const entry = { latest, data };
+    _dailyRecapCache.set(key, entry);
+    _paintDailyRecap(view, entry);
+  } catch (err) {
+    if (!current() || err.name === 'AbortError') return;
+    full.hidden = true;
+    document.getElementById('dailyRecapSubtitle').textContent =
+      'Previous completed UTC day · unavailable';
+    document.getElementById('dailyRecapBody').innerHTML =
+      '<p class="daily-recap-status">Daily Recap could not be loaded. ' +
+      esc(err.message || 'A read-only request failed.') +
+      ' Collapse and reopen to retry, or use the Archive link above.</p>';
+  } finally {
+    if (_dailyRecapRequest && _dailyRecapRequest.controller === controller) {
+      _dailyRecapRequest = null;
+    }
+  }
+}
+function initDailyRecapDrawer() {
+  document.getElementById('dailyRecapToggle').addEventListener('click', toggleDailyRecap);
+  updateDailyDrawer();
+}
+
 // --- Transparency: "how this was made" for the AI briefing -----------------
 async function showBriefingInfo() {
   const params = new URLSearchParams();
   if (state.view) params.set('view', state.view);
-  params.set('hours', state.hours || 24);
+  params.set('product', 'now');
   let data;
   try {
     const resp = await fetch(`/api/briefing_meta?${params}`);
@@ -704,6 +917,8 @@ async function showBriefingInfo() {
   const srcRows = (data.sources || []).map(s =>
     `<tr><td style="text-align:right;color:var(--text-tertiary);padding-right:.5rem;">${s.n}</td>` +
     `<td style="padding-right:.5rem;white-space:nowrap;color:var(--accent-brand);">${s.n_sources || 1}&times;</td>` +
+    `<td style="padding-right:.5rem;white-space:nowrap;color:var(--text-tertiary);">${esc(s.discovery || '')}` +
+    (s.new_coverage_count ? ` +${s.new_coverage_count}` : '') + `</td>` +
     `<td><a href="${esc(s.link)}" target="_blank" rel="noopener">${esc(s.title || s.link)}</a></td></tr>`
   ).join('');
   const cont = (m.continuity_titles || []).map(t => `<li>${esc(t)}</li>`).join('');
@@ -719,10 +934,16 @@ async function showBriefingInfo() {
     return s ? (s.title || s.link || '') : `#${n}`;
   };
   const vd = (ed && ed.verdicts) || [];
-  const chosenRows = vd.filter(v => v.verdict === 'chosen').map(v =>
-    `<li><strong>[${v.n}]</strong> ${esc(v.title || titleOf(v.n))}` +
+  const PICKED = ['new', 'material', 'continuing'];
+  const SECTION_LABEL = {new: 'newly discovered', material: 'material development', continuing: 'continuing'};
+  const chosenRows = vd.filter(v => PICKED.includes(v.verdict)).map(v =>
+    `<li><strong>[${v.n}] ${esc(SECTION_LABEL[v.verdict] || v.verdict)}</strong> — ${esc(v.title || titleOf(v.n))}` +
     (v.reason ? `<br><span style="color:var(--text-tertiary);">${esc(v.reason)}</span>` : '') +
     `</li>`).join('');
+  const rejectedByGate = ((ed && ed.rejected) || []).map(r =>
+    `<li><strong>[${r.n}]</strong> ${esc(r.title || titleOf(r.n))}` +
+    `<br><span style="color:var(--text-tertiary);">wanted ${esc(r.wanted)} — blocked: ${esc(r.why)}</span></li>`
+  ).join('');
   const rejectedRows = vd.filter(v => v.verdict === 'not_news').map(v =>
     `<li><strong>[${v.n}]</strong> ${esc(v.title || titleOf(v.n))}` +
     (v.reason ? `<br><span style="color:var(--text-tertiary);">not a news article &mdash; ${esc(v.reason)}</span>` : '') +
@@ -732,9 +953,10 @@ async function showBriefingInfo() {
     `<li><strong>[${s.n}]</strong> ${esc(s.title || s.link || '')}</li>`).join('');
   const editorBlock = !ed ? '' : (
     ed.fell_back
-      ? `<p style="color:var(--text-tertiary);">Editorial selection was unavailable for this briefing; it fell back to the top ${ed.n_chosen} by Importance.</p>`
-      : `<p><strong>Editorial selection:</strong> ${ed.n_candidates} candidates considered, ${ed.n_chosen} chosen.</p>` +
-        (chosenRows ? `<details open><summary style="cursor:pointer;">Chosen, and why (${vd.filter(v => v.verdict === 'chosen').length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${chosenRows}</ul></details>` : '') +
+      ? `<p style="color:var(--text-tertiary);">The editor call failed, so only deterministically newly-discovered stories were used; no older story could enter “newly discovered” or “material developments”.</p>`
+      : `<p><strong>Editorial selection:</strong> ${ed.n_candidates} candidates considered, ${ed.n_chosen} placed in a section.</p>` +
+        (chosenRows ? `<details open><summary style="cursor:pointer;">Chosen, and which section (${vd.filter(v => PICKED.includes(v.verdict)).length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${chosenRows}</ul></details>` : '') +
+        (rejectedByGate ? `<details><summary style="cursor:pointer;">Temporal gates blocked (${((ed && ed.rejected) || []).length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${rejectedByGate}</ul></details>` : '') +
         (rejectedRows ? `<details><summary style="cursor:pointer;">Rejected as not news (${vd.filter(v => v.verdict === 'not_news').length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${rejectedRows}</ul></details>` : '') +
         (passedRows ? `<details><summary style="cursor:pointer;">Considered but not selected (${(data.sources || []).filter(s => !s.chosen && !judgedNs.has(s.n)).length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${passedRows}</ul></details>` : '')
   );
@@ -747,10 +969,17 @@ async function showBriefingInfo() {
       <div style="font-size:0.82rem;line-height:1.5;">
         <p><strong>Model:</strong> ${esc(m.model || 'unknown (generated before metadata capture)')} ·
            <strong>Generated:</strong> ${esc(data.generated_at || '?')} UTC (${age}) ·
-           <strong>Cache:</strong> ${m.cache_ttl_s ? Math.round(m.cache_ttl_s / 60) + ' min' : '45 min'}</p>
-        <p>${ed && !ed.fell_back
-             ? `Candidates are the window's top events by the same Importance score as the feed (coverage 0.5 &middot; recency 0.3 &middot; velocity 0.2); an editor then chose which to cover`
-             : `The briefing summarizes the window's <strong>top ${data.article_count || '?'} events ranked by the same Importance score as the feed</strong> (coverage 0.5 &middot; recency 0.3 &middot; velocity 0.2)`}
+           <strong>Cadence:</strong> ${m.cache_ttl_s ? Math.round(m.cache_ttl_s / 60) + ' min' : '3 h'}</p>
+        <p>This is <strong>Now</strong>: one briefing per view, refreshed roughly every three hours. It is
+           <strong>not</strong> a summary of the article feed's time window — the feed filter only changes the
+           article list below. Candidates are up to ${m.candidate_lookback_h || 72} hours of coverage
+           activity, ranked by the feed's Importance score (coverage 0.5 &middot; recency 0.3 &middot; velocity 0.2).
+           Each story is assigned to a section by deterministic GDELT crawl times; an editor may only
+           choose among the stories its section allows, and the writer's output is validated against
+           that assignment before it is stored. ${m.delta_mode === 'since'
+             ? `Delta since the previous update's candidate cut-off at ${esc(m.baseline_observed_at || m.baseline_generated_at || '?')} UTC${m.delta_comprehensive ? '' : ' (coverage gaps: not a complete change log)'}.`
+             : `As-of view: no usable previous candidate cut-off (${esc(m.asof_reason || 'none')}), so no change is claimed.`}
+           This update's candidates were read at ${esc(m.candidate_observed_at || '?')} UTC; that is the cut-off the next update compares against.
            — <a href="/methodology" target="_blank">full methodology</a>.</p>
         ${editorBlock}
         ${cont ? `<details><summary style="cursor:pointer;">Continuity: stories the previous briefing covered (${(m.continuity_titles || []).length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${cont}</ul></details>` : ''}
@@ -861,11 +1090,11 @@ async function fetchArticles() {
   //   2. different combo, no snapshot          -> skeleton cards
   //   3. same combo (filters/auto-refresh)     -> keep content, dim as stale
   const list = document.getElementById('articleList');
-  const snapKey = _snapKey(); // non-null only for clean page-1 views
+  const snapKey = _feedSnapKey(); // non-null only for clean page-1 views
   const effKey = snapKey || `filtered:${state.view}|${state.hours}`;
   const prevKey = list.dataset.snapKey || '';
   let painted = false;
-  if (snapKey && snapKey !== prevKey) painted = restoreSnapshot();
+  if (snapKey && snapKey !== prevKey) painted = restoreFeedSnapshot();
   if (!painted) {
     if (effKey !== prevKey || !list.querySelector('li.article')) {
       list.classList.remove('is-stale');
@@ -877,7 +1106,8 @@ async function fetchArticles() {
   }
   list.dataset.snapKey = effKey;
 
-  if (typeof fetchBriefing === "function") fetchBriefing();
+  // The briefing is NOT re-fetched here: it is a view-scoped product, not a
+  // function of the feed time window.
 
   const params = buildArticleParams(state);
 
@@ -984,7 +1214,7 @@ async function fetchArticles() {
         window.perfMark('feed_ms', performance.now() - fetchStart);
         if (!window.__ttaSent) { window.__ttaSent = true; window.perfMark('time_to_articles', performance.now()); }
       }
-      saveSnapshot();
+      saveFeedSnapshot();
     }
 
     renderPagination(data);
@@ -1148,9 +1378,11 @@ async function fetchViews() {
           p.classList.toggle('active', p.dataset.viewId === state.view);
         });
         renderMatchProfile();
+        resetDailyRecapDrawer();
         updateUrl();
         window.scrollTo({ top: 0 });
         fetchArticles();
+        if (typeof fetchBriefing === 'function') fetchBriefing();
       });
       if (v.custom) {
         const badge = document.createElement('span');
@@ -1167,7 +1399,12 @@ async function fetchViews() {
           if (!confirm(`Delete "${v.name}"? This removes all matched articles.`)) return;
           await fetch(`/api/pills/${v.pill_id}`, {method: 'DELETE'});
           fetchViews();
-          if (state.view === v.id) { state.view = ''; fetchArticles(); }
+          if (state.view === v.id) {
+            state.view = '';
+            resetDailyRecapDrawer();
+            fetchArticles();
+            if (typeof fetchBriefing === 'function') fetchBriefing();
+          }
         });
         btn.appendChild(delBtn);
       }
@@ -1452,8 +1689,9 @@ async function createPill() {
 // snapshot. fetchArticles sees the matching data-snap-key and treats it as
 // current content: no skeletons, replaced in place when live data lands.
 if (document.getElementById('articleList').dataset.ssr !== '1') {
-  restoreSnapshot();
+  restoreFeedSnapshot();
 }
+initDailyRecapDrawer();
 fetchViews().catch(e => console.error("fetchViews:", e));
 fetchStats();
 fetchGalFacets();

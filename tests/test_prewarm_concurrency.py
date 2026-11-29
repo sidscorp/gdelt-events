@@ -162,12 +162,22 @@ def _token(monkeypatch):
 
 
 def _run(stub, combos, **kwargs):
-    kwargs.setdefault("workers", 2)
-    kwargs.setdefault("timeout", 5)
+    """Run product tasks against the stub.
+
+    The stub keys on view:hours to keep its fixtures readable; the real Now
+    route ignores `hours`, and these tests do not assert route semantics.
+    """
+    workers = kwargs.pop("workers", 2)
+    timeout = kwargs.pop("timeout", 5)
     kwargs.setdefault("stagger", 0)
     kwargs.setdefault("busy_retry_wait", 0)
     lines = []
-    report = pw.run_combos(combos, stub.url, log=lines.append, **kwargs)
+    tasks = []
+    for view, hours in combos:
+        key = f"{view or 'global'}:{hours}h"
+        url = f"{stub.url}/api/now?view={view}&prewarm=1&hours={hours}"
+        tasks.append((key, (lambda u=url, k=key: pw._post(u, k, timeout))))
+    report = pw.run_products(tasks, workers=workers, log=lines.append, **kwargs)
     return report, lines
 
 

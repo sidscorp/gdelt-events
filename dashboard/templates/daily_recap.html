@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}{{ view_label }} Daily Recap — {{ recap_date }} — GDELT Monitor{% endblock %}
+{% block meta %}
+<meta name="description" content="What mattered in {{ view_label }} news coverage during {{ recap_date }} UTC, with citations.">
+<link rel="canonical" href="{{ canonical }}">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="GDELT Monitor">
+<meta property="og:title" content="{{ view_label }} Daily Recap — {{ recap_date }}">
+<meta property="og:url" content="{{ canonical }}">
+{% endblock %}
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/about.css?v=3">
+<link rel="stylesheet" href="/static/css/daily.css?v=1">
+{% endblock %}
+{% block content %}
+
+<p class="recap-kicker"><a href="/">GDELT Monitor</a> &middot; <a href="/daily{% if view_id %}?view={{ view_id }}{% endif %}">Daily recaps</a></p>
+<h1>{{ view_label }} — Daily Recap</h1>
+<p class="subtitle">{{ recap_date }} &middot; 00:00–23:59 UTC{% if recap %} &middot; <span id="dailyGeneratedAt" data-utc="{{ recap.generated_at }}">generated {{ recap.generated_at }} UTC</span>{% endif %}</p>
+
+{% if error %}
+<div class="recap-card">
+  <p>{{ error }}</p>
+  {% if state == 'pending' %}<p class="recap-note">A generation is in progress. Reload in a few minutes.</p>{% endif %}
+  <p><a href="/daily{% if view_id %}?view={{ view_id }}{% endif %}">Browse available recaps &rarr;</a></p>
+</div>
+{% else %}
+<div class="recap-card">
+  <div class="recap-head">
+    <span class="recap-label">&#10022; Daily Recap</span>
+    <span class="recap-meta">{{ recap.article_count }} stories &middot; {{ recap.model or 'open-weights model' }}</span>
+  </div>
+  <div class="recap-body">{{ recap.html|safe }}</div>
+  <div class="recap-foot">
+    Covers the completed UTC day {{ recap_date }}, 00:00–23:59.
+    {% if recap.n_candidates %}Chosen from {{ recap.n_candidates }} candidate events.{% endif %}
+    Citations link to the numbered stories the model was given.
+    <a href="/methodology">How this is made</a>.
+  </div>
+</div>
+<p class="recap-nav">
+  <a href="/daily{% if view_id %}?view={{ view_id }}{% endif %}">All {{ view_label }} recaps</a>
+  &middot; <a href="/?view={{ view_id }}">Live dashboard</a>
+</p>
+{% endif %}
+
+{% if recap %}
+<script>
+(function () {
+  const el = document.getElementById('dailyGeneratedAt');
+  if (!el) return;
+  const d = new Date(el.dataset.utc.replace(' ', 'T') + 'Z');
+  if (isNaN(d.getTime())) return;
+  try {
+    el.textContent = 'generated ' + d.toLocaleTimeString(undefined, {
+      hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'short',
+    });
+    el.title = 'Generation time shown in your browser’s local time zone; the recap date and coverage boundaries remain UTC';
+  } catch (_) { /* the UTC fallback remains visible */ }
+})();
+</script>
+{% endif %}
+
+{% endblock %}

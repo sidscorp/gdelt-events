@@ -10,7 +10,7 @@ outlet counts and the editor's `chosen` flags):
 from __future__ import annotations
 
 import json
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from . import store
@@ -34,8 +34,13 @@ def _key(s: dict) -> str:
 def audit(days: int = 7, users=None) -> dict:
     users = users or store.users_db_ro()
     since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    # The selection audit's "repeated from previous" is Now continuity. Daily
+    # recaps also use hours=0, so without the product filter the two products
+    # would be compared with each other and the repeat rate would be wrong.
+    cols = {r[1] for r in users.execute("PRAGMA table_info(briefing_history)")}
+    product_cond = "AND product = 'now' " if "product" in cols else ""
     rows = users.execute("SELECT id, view_id, hours, generated_at, sources_json FROM briefing_history "
-                         "WHERE generated_at >= ? ORDER BY id", (since,)).fetchall()
+                         "WHERE generated_at >= ? " + product_cond + "ORDER BY id", (since,)).fetchall()
     prev_by_view: dict[tuple, set] = {}
     n_brief = chosen_total = chosen_single = repeated = 0
     skipped = []

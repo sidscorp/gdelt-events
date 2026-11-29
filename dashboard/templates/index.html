@@ -14,7 +14,7 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=24">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=25">{% endblock %}
 {% block content %}
 <div id="topProgress"></div>
 
@@ -55,7 +55,7 @@
   </div>
 </div>
 
-<div class="section-label">Time range</div>
+<div class="section-label">Coverage seen in the last <span style="text-transform:none; letter-spacing:0; color:var(--text-tertiary); font-size:0.7rem;">— filters the article feed below; the Now briefing is unaffected</span></div>
 <div class="time-pills" id="timePills">
   {%- set active_h = ssr_hours or 3 %}
   <button class="time-pill{% if active_h == 3 %} active{% endif %}" data-hours="3">3h</button>
@@ -69,9 +69,9 @@
 
 <div id="briefingPanel" class="briefing-card" {% if not ssr_briefing %}style="display:none;"{% endif %}>
   <div class="briefing-head">
-    <span class="briefing-label">✦ AI Briefing</span>
+    <span class="briefing-label">✦ Now — what changed</span>
     <span style="flex:1"></span>
-    <button class="briefing-info-btn" onclick="showBriefingInfo()" title="See exactly what this briefing used: model, sources, and the verbatim prompt">&#9432; how this was made</button>
+    <button class="briefing-info-btn" onclick="showBriefingInfo()" title="See exactly what this briefing used: model, sources, temporal classification, and the verbatim prompt">&#9432; how this was made</button>
   </div>
   <div id="briefingText" class="briefing-body"{% if ssr_briefing %} data-key="{{ ssr_briefing_key }}" data-generated-at="{{ ssr_briefing_generated_at }}"{% endif %}>{% if ssr_briefing %}{{ ssr_briefing|safe }}{% endif %}</div>
   <div id="briefingFreshness" class="briefing-freshness"></div>
@@ -80,6 +80,29 @@
   <div id="briefHistPanel" class="brief-hist-panel" style="display:none;"></div>
   <div id="briefingMeta" class="briefing-meta"></div>
 </div>
+
+<section id="dailyRecapDrawer" class="daily-recap-drawer" aria-label="Daily Recap">
+  <button type="button" id="dailyRecapToggle" class="daily-recap-toggle"
+          aria-expanded="false" aria-controls="dailyRecapPanel">
+    <span class="daily-recap-toggle-text">
+      <span id="dailyRecapTitle" class="daily-recap-title">Daily Recap</span>
+      <span id="dailyRecapSubtitle" class="daily-recap-subtitle">Previous completed UTC day</span>
+    </span>
+    <span class="daily-recap-chevron" aria-hidden="true">&#9662;</span>
+  </button>
+  <div id="dailyRecapPanel" class="daily-recap-panel" hidden>
+    <nav class="daily-recap-nav" aria-label="Daily Recap links">
+      <a id="dailyRecapFullPage" href="/daily" hidden>Open full page &rarr;</a>
+      <a id="dailyRecapArchive" href="/daily">Archive &rarr;</a>
+    </nav>
+    <div class="daily-recap-facts">
+      <span id="dailyRecapPeriod"></span>
+      <span id="dailyRecapGenerated"></span>
+    </div>
+    <div id="dailyRecapBody" class="briefing-body daily-recap-body" aria-live="polite"></div>
+  </div>
+</section>
+<noscript><p class="daily-recap-noscript"><a href="/daily">Open the Daily Recap archive</a> for completed UTC days.</p></noscript>
 
 
 <div id="fdaEventsPanel">
@@ -106,7 +129,7 @@
   </div>
   <div class="filter-group">
     <span class="filter-label">Sort</span>
-    <button type="button" class="sort-info-btn" onclick="showSortInfo(event)" title="How Importance ordering works">&#9432;</button><select id="sortSelect" title="Importance ranks the window's most-covered, fast-breaking, recent events first; the AI briefing summarizes the same top items.">
+    <button type="button" class="sort-info-btn" onclick="showSortInfo(event)" title="How Importance ordering works">&#9432;</button><select id="sortSelect" title="Importance ranks the window's most-covered, fast-breaking, recent events first.">
       <option value="importance">Importance</option>
       <option value="newest">Newest first</option>
       <option value="oldest">Oldest first</option>
@@ -214,6 +237,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=22"></script>
-<script src="/static/js/markdown.js?v=32"></script>
+<script src="/static/js/dashboard.js?v=26"></script>
+<script src="/static/js/markdown.js?v=35"></script>
 {% endblock %}

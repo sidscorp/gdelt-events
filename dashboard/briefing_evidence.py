@@ -1,0 +1,814 @@
+"""Evidence-first briefing pipeline for the Now product.
+
+Why this module exists
+----------------------
+The 25 Nov "Now" product asked one model call to do six jobs at once: decide
+which stories exist, how important each one is, which category it belongs to,
+what changed, how much space it deserves, and what the prose should say. It
+collapsed to headline listings: 41% of the 82 briefings generated that day were
+empty placeholders and the average length was 750 characters against 4,911 for
+the product it replaced.
+
+The evaluation that followed (29 Nov) separated the responsibilities:
+
+    1 discovery        existing GDELT cluster code (caller supplies candidates)
+    2 editorial        which stories the briefing covers, and in what order
+    3 consolidation    per story: facts, attributed claims, uncertainty,
+                       material change vs the previous briefing, salience,
+                       explicitly-supported relationships
+    4 temporal         deterministic label, server-owned
+    5 writer           structured JSON only - never markdown
+    6 validation       deterministic checks, then code renders the markdown
+
+Evidence beats prompt wording. A writer that is only given a 240-character
+description cannot produce 120-180 words of analysis without inventing, which
+is why every "richer" attempt under the old design failed closed. Here the
+consolidation stage supplies facts and claims, and the writer is forbidden from
+expanding that factual universe.
+
+Everything in this module is pure except :func:`generate`, which takes a ``chat``
+callable so tests can drive it without a model.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from datetime import datetime, timedelta
+
+# ---------------------------------------------------------------------------
+# Product shape
+# ---------------------------------------------------------------------------
+WINDOW_HOURS = 24            # what "what matters now" covers
+MAX_STORIES = 12             # hard cap; the editor is told not to hit it
+SALIENCE_FLOOR = 3           # 1-5, judged by consolidation
+FLOOR_MIN_KEPT = 6           # below this we keep low-salience stories rather
+                             # than ship a two-story briefing
+MAX_HEADLINE_CHARS = 110
+MAX_BIG_PICTURE_PARAS = 3
+MAX_CANDIDATES = 40
+
+UNCERTAINTY_TEXT = {
+    "corroborated": "agreed by more than one outlet",
+    "single_source": "one outlet only - attribute it in plain English",
+    "party_claim": ("rests on a claim by one of the parties - attribute it to "
+                    "them and never state it as established fact"),
+    "disputed": "outlets disagree - say so",
+}
+
+# Capitals that are not entities we can check against source text.
+ENTITY_STOP = frozenset("""
+the a an and or but if then this that these those it its is are was were be been
+being of in on at to for from with by as not no new says said say report reports
+reported according monday tuesday wednesday thursday friday saturday sunday
+january february march april may june july august september october november
+december i we you they he she president minister government officials state
+states city county police court week month year day days first second third last
+next over after before during amid since while more most also still just now
+here there their former prime western eastern northern southern central
+meanwhile however elsewhere separately additionally department agency ministry
+administration authorities officials federal national international global
+regional local government reports report said according
+""".split())
+
+
+class PipelineError(RuntimeError):
+    """A stage failed in a way the caller must not paper over."""
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def _json_payload(raw):
+    """The longest valid JSON value in a model reply.
+
+    Scanning for the first '[' and last ']' is not enough: a one-element array
+    parses just as happily as the object inside it, which silently turned an
+    editor selection into a dict and produced "selected no stories". Decoding
+    every candidate start and keeping the longest span fixes that.
+    """
+    text = (raw or "").strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
+    decoder = json.JSONDecoder()
+    best = None
+    for index, char in enumerate(text):
+        if char not in "[{":
+            continue
+        try:
+            value, end = decoder.raw_decode(text, index)
+        except json.JSONDecodeError:
+            continue
+        span = end - index
+        if best is None or span > best[0]:
+            best = (span, value)
+    if best is None:
+        raise PipelineError("model reply contained no JSON")
+    return best[1]
+
+
+def _age_text(seconds):
+    if seconds is None:
+        return "unknown"
+    if seconds < 90 * 60:
+        return f"{max(1, int(seconds // 60))}m"
+    if seconds < 48 * 3600:
+        return f"{max(1, int(seconds // 3600))}h"
+    return f"{max(1, int(seconds // 86400))}d"
+
+
+def _seen_age(value, now):
+    try:
+        dt = datetime.strptime(str(int(value)), "%Y%m%d%H%M%S")
+    except (TypeError, ValueError):
+        return None
+    secs = (now - dt).total_seconds()
+    if secs < 0:
+        return "just now"
+    return _age_text(secs) + " ago"
+
+
+def _first_seen_dt(event):
+    try:
+        return datetime.strptime(str(int(event.get("first_seen"))), "%Y%m%d%H%M%S")
+    except (TypeError, ValueError):
+        return None
+
+
+def _norm(text):
+    text = re.sub(r"[\u2019']s\b", "", text or "")
+    return re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+
+
+def story_corpus(event, members=6):
+    """Everything the reader's source set says about one story."""
+    parts = [event.get("title") or "", event.get("description") or ""]
+    for m in (event.get("new_coverage") or []) + (event.get("latest_coverage") or []):
+        parts += [m.get("title") or "", m.get("description") or ""]
+    return " \n ".join(parts[: 2 + members * 2])
+
+
+# ---------------------------------------------------------------------------
+# Stage 2 - editorial selection
+# ---------------------------------------------------------------------------
+def selection_prompt(candidates, view_name, view_desc, hours):
+    topic = (f'The feed is "{view_name}" — {view_desc}. '
+             if view_name and view_name != "Global News" else "The feed is general world news. ")
+    now = datetime.utcnow()
+    rows = []
+    for c in candidates:
+        age = _seen_age(c.get("first_seen"), now) or "unknown"
+        rows.append(
+            f"{c['n']}. [{c.get('n_sources') or 1} source(s), first seen {age}] "
+            f"{c.get('title')}\n   {(c.get('description') or '')[:200]}"
+        )
+    return (
+        f"You are the editor of a news briefing covering the last {hours} hours. {topic}"
+        f"CURRENT TIME: {now:%A, %B %d, %Y, %H:%M} UTC.\n\n"
+        "Decide which stories this briefing covers and in what order of priority. You do not "
+        "write the briefing; another stage does that from your selection.\n\n"
+        "Judge on:\n"
+        "- consequence: who is affected, what changes, what is at stake\n"
+        "- significance beyond novelty: a story can matter for human, cultural, scientific or "
+        "historical reasons, not only policy or security reasons\n"
+        "- clarity of the report: prefer stories whose central facts are stated plainly\n"
+        "- advancing a situation the reader is following\n\n"
+        "Reject as not_news: section indexes, job ads, listicles, evergreen explainers, "
+        "quote/profile pages, paywalls, routine police-blotter entries, lottery results, "
+        "promotional or local-interest filler.\n\n"
+        "There is NO quota. Include every story that clears the bar, however many that is, and "
+        "you may include as few as one. Do not pad to look thorough, and do not prune to look "
+        "disciplined: editorial quality is not proportional to brevity. Deliberately include at "
+        "least one consequential story that is under-covered (one or two outlets).\n\n"
+        "Return ONLY a JSON array:\n"
+        '[{"id": <int>, "include": true|false, "priority": <1 = lead>, '
+        '"reason": "<10 words max>"}]\n\n'
+        "CANDIDATES:\n" + "\n".join(rows)
+    )
+
+
+def parse_selection(raw, candidates):
+    """(ordered selected events, verdict rows) from the editor's reply."""
+    by_n = {c["n"]: c for c in candidates}
+    picks, verdicts = [], []
+    for item in _json_payload(raw):
+        if not isinstance(item, dict):
+            continue
+        try:
+            n = int(item.get("id"))
+        except (TypeError, ValueError):
+            continue
+        if n not in by_n:
+            continue
+        include = bool(item.get("include"))
+        try:
+            priority = int(item.get("priority") or 99)
+        except (TypeError, ValueError):
+            priority = 99
+        verdicts.append({"n": n, "include": include, "priority": priority,
+                         "reason": str(item.get("reason") or "")[:120],
+                         "title": (by_n[n].get("title") or "")[:110]})
+        if include:
+            picks.append((priority, n))
+    picks.sort()
+    selected = [by_n[n] for _, n in picks]
+    if len(selected) > MAX_STORIES:
+        selected = selected[:MAX_STORIES]
+    return selected, verdicts
+
+
+# ---------------------------------------------------------------------------
+# Stage 3 - consolidation
+# ---------------------------------------------------------------------------
+def previous_block(previous, previous_at, now=None):
+    """Continuity context, or an explicit statement that there is none.
+
+    Supplying nothing and saying nothing is what let the first iteration invent
+    a material change for every story: with no baseline, "new" is unfalsifiable.
+    """
+    if not previous:
+        return ("PREVIOUS BRIEFING: none supplied. Material change must be null for every "
+                "story, because there is nothing to compare against.\n\n")
+    now = now or datetime.utcnow()
+    when = ""
+    if previous_at:
+        try:
+            age = (now - datetime.strptime(str(previous_at), "%Y-%m-%d %H:%M:%S"))
+            when = f" (written {_age_text(int(age.total_seconds()))} ago)"
+        except (TypeError, ValueError):
+            when = ""
+    return ("PREVIOUS BRIEFING the reader already saw%s:\n" % when
+            + "\n".join(f"- {h}" for h in previous)
+            + "\n\nUse it ONLY to decide whether a story carries a specific new fact. A story "
+              "that is merely still running is not a change.\n\n")
+
+
+def consolidation_prompt(selected, previous, previous_at):
+    blocks = []
+    now = datetime.utcnow()
+    for c in selected:
+        lines = [
+            f"STORY {c['n']}  [{c.get('n_sources') or 1} source(s), "
+            f"first seen {_seen_age(c.get('first_seen'), now) or 'unknown'}]",
+            f"  REPRESENTATIVE: {c.get('title')} — {(c.get('description') or '')[:400]}",
+        ]
+        seen = set()
+        idx = 0
+        for m in (c.get("new_coverage") or []) + (c.get("latest_coverage") or []):
+            url = m.get("url")
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            idx += 1
+            if idx > 4:
+                break
+            lines.append(
+                f"  COVERAGE {c['n']}.{idx} [{m.get('outlet') or 'source'}, "
+                f"crawled {_seen_age(m.get('crawled_at'), now) or '?'} ago] "
+                f"{m.get('title') or ''} — {(m.get('description') or '')[:300]}"
+            )
+        blocks.append("\n".join(lines))
+    return (
+        "You are a fact extraction stage for a news briefing. You do NOT write prose for a "
+        "reader. For every story below, extract ONLY what the supplied text supports.\n\n"
+        "Rules:\n"
+        "- EVERY story has facts. A report carried by one outlet still states things; record "
+        "those with \"basis\": \"single source\". Never return a story with an empty facts list.\n"
+        "- A fact is something the text reports as established.\n"
+        "- A claim is something a named actor asserts (a ministry, an official, a company, a "
+        "combatant). Record who asserts it. Never promote a claim to a fact.\n"
+        "- Never add entities, numbers, dates, causes or outcomes that are not in the supplied "
+        "text.\n"
+        "- Two or more distinct outlets agreeing on a point means \"basis\": \"corroborated\"; "
+        "one outlet only means \"basis\": \"single source\".\n"
+        "- numbers: concrete figures the coverage itself states, copied exactly.\n"
+        "- uncertainty: \"corroborated\" | \"single_source\" | \"party_claim\" | \"disputed\" - "
+        "the weakest link across the story's central facts.\n"
+        "- material_change: a specific thing that is new relative to the previous briefing. A "
+        "reprint, a recap, an extra outlet or a story simply still running is NOT material. If "
+        "no previous briefing is supplied, this MUST be null.\n"
+        "- salience: 1-5. 5 = world-historical, 3 = a decision-maker should know it, 1 = local "
+        "colour or routine. Judge consequence, not novelty or volume of coverage.\n"
+        "- related: only when the supplied text itself names the connection (same actor, same "
+        "event, explicit reference), with the basis in words. Never infer a thematic link.\n\n"
+        "Return ONLY a JSON array, one object per story:\n"
+        '{"id": <int>, "summary": "<one neutral sentence>", '
+        '"facts": [{"text": "<fact>", "basis": "corroborated|single source"}], '
+        '"claims": [{"who": "<actor>", "claim": "<what they assert>"}], '
+        '"numbers": ["<figure as written>"], "uncertainty": "<level>", '
+        '"material_change": "<specific new thing>"|null, "salience": <1-5>, '
+        '"related": [{"id": <int>, "basis": "<explicit link>"}]}\n\n'
+        + previous_block(previous, previous_at)
+        + "STORIES:\n" + "\n\n".join(blocks)
+    )
+
+
+def parse_evidence(raw, selected):
+    items = _json_payload(raw)
+    if isinstance(items, dict):
+        items = [items]
+    wanted = {c["n"] for c in selected}
+    evidence = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            n = int(item.get("id"))
+        except (TypeError, ValueError):
+            continue
+        if n not in wanted:
+            continue
+        facts = [f for f in (item.get("facts") or []) if isinstance(f, dict) and f.get("text")]
+        claims = [c for c in (item.get("claims") or []) if isinstance(c, dict) and c.get("claim")]
+        try:
+            salience = int(item.get("salience") or 0)
+        except (TypeError, ValueError):
+            salience = 0
+        evidence[n] = {
+            "summary": item.get("summary") or "",
+            "facts": facts,
+            "claims": claims,
+            "numbers": [str(x) for x in (item.get("numbers") or [])],
+            "uncertainty": (item.get("uncertainty") or "").strip().lower(),
+            "material_change": item.get("material_change") or None,
+            "salience": salience,
+            "related": [r for r in (item.get("related") or []) if isinstance(r, dict)],
+        }
+    # A story the fact stage could not establish anything about is not
+    # briefable. Report it rather than shipping an empty card or failing the
+    # whole briefing: the caller retries once, then drops it.
+    missing = sorted(c["n"] for c in selected
+                     if c["n"] not in evidence or not evidence[c["n"]]["facts"])
+    for n in missing:
+        evidence.pop(n, None)
+    return evidence, missing
+
+
+# ---------------------------------------------------------------------------
+# Stage 3b - the significance floor
+# ---------------------------------------------------------------------------
+def apply_salience_floor(selected, evidence):
+    """Drop low-salience stories, but never shrink the briefing to nothing.
+
+    The first iteration let the editor's free judgement swing between six and
+    nine stories for the same feed an hour apart. A fixed floor makes that
+    reproducible: keep salience >= 3 while at least FLOOR_MIN_KEPT remain,
+    then keep the best of what is left so the briefing is never a stub.
+    """
+    scored = []
+    for c in selected:
+        scored.append((evidence[c["n"]]["salience"], c))
+    keep = [c for s, c in scored if s >= SALIENCE_FLOOR]
+    if len(keep) < FLOOR_MIN_KEPT:
+        ordered = sorted(scored, key=lambda pair: -pair[0])
+        keep = [c for _s, c in ordered[:max(FLOOR_MIN_KEPT, len(keep))]]
+    # preserve the editor's priority order
+    order = {c["n"]: i for i, c in enumerate(selected)}
+    keep = sorted(keep, key=lambda c: order[c["n"]])
+    return keep[:MAX_STORIES]
+
+
+# ---------------------------------------------------------------------------
+# Source freshness (policy, not I/O)
+# ---------------------------------------------------------------------------
+def filter_stale_sources(selected, evaluate):
+    """Drop one-source stories whose own page declares an old publication date.
+
+    GDELT cannot tell a current report from a 2024 article a scraper
+    republished today — that was the 25 Nov outage, where an April 2024 bridge
+    collapse was served as current. A stale declaration is rejected outright. A
+    page with no verifiable date is kept but marked, and the temporal classifier
+    then refuses to label it NEW, so it cannot claim recency it cannot support.
+    A fetch failure keeps the story rather than losing it.
+
+    ``evaluate(url) -> {"fresh": bool, "reason": str, "published_at": str}``.
+    """
+    kept, rejected = [], []
+    for story in selected:
+        if int(story.get("n_sources") or 1) > 1:
+            kept.append(story)
+            continue
+        try:
+            verdict = evaluate(story.get("link") or "") or {}
+        except Exception:
+            kept.append(story)
+            continue
+        if verdict.get("fresh"):
+            kept.append(story)
+        elif verdict.get("reason") == "no_date":
+            story["_undated"] = True
+            kept.append(story)
+        else:
+            rejected.append({
+                "n": story.get("n"),
+                "title": (story.get("title") or "")[:140],
+                "wanted": "included",
+                "why": (f"page publication date {verdict.get('published_at') or 'unknown'} "
+                        f"({verdict.get('reason')})"),
+            })
+    return kept, rejected
+
+
+# ---------------------------------------------------------------------------
+# Stage 4 - temporal, owned by the server
+# ---------------------------------------------------------------------------
+def temporal_label(event, evidence, window_start):
+    first = _first_seen_dt(event)
+    # An undated singleton cannot prove recency, so it may never claim NEW even
+    # when GDELT's crawl time says it appeared inside the window.
+    if first and first >= window_start and not event.get("_undated"):
+        return "BROKE_IN_WINDOW"
+    if (evidence.get("material_change") or "").strip():
+        return "MATERIAL_UPDATE"
+    return "ONGOING"
+
+
+TEMPORAL_TAG = {"BROKE_IN_WINDOW": "NEW", "MATERIAL_UPDATE": "MATERIAL UPDATE",
+                "ONGOING": "ONGOING"}
+
+
+# ---------------------------------------------------------------------------
+# Stage 5 - the writer
+# ---------------------------------------------------------------------------
+def _story_block(event, evidence, now, window_start):
+    facts = "\n".join(f"    - {f.get('text')} ({f.get('basis')})"
+                      for f in evidence.get("facts") or [])
+    claims = "\n".join(f"    - {c.get('who')} says: {c.get('claim')}"
+                       for c in evidence.get("claims") or [])
+    related = ", ".join(f"{r.get('id')} ({r.get('basis')})"
+                        for r in evidence.get("related") or [])
+    first = _first_seen_dt(event)
+    running = bool(first and first < window_start)
+    return (
+        f"STORY {event['n']}\n"
+        f"  headline: {event.get('title')}\n"
+        f"  first seen: {_seen_age(event.get('first_seen'), now) or 'unknown'}"
+        f" ({'already running before the window' if running else 'broke inside the window'})\n"
+        f"  sources: {event.get('n_sources') or 1}   evidence: "
+        f"{UNCERTAINTY_TEXT.get(evidence.get('uncertainty'), 'unstated')}"
+        f"   salience: {evidence.get('salience')}\n"
+        f"  summary: {evidence.get('summary')}\n"
+        f"  facts:\n{facts}\n"
+        f"  attributed claims:\n{claims or '    (none)'}\n"
+        f"  material change since the previous briefing: "
+        f"{evidence.get('material_change') or 'none'}\n"
+        f"  supported relationships: {related or 'none'}"
+    )
+
+
+def writer_prompt(selected, evidence, view_name, hours, previous, previous_at):
+    now = datetime.utcnow()
+    window_start = now - timedelta(hours=hours)
+    blocks = [_story_block(c, evidence[c["n"]], now, window_start) for c in selected]
+    compared = ("No previous briefing has been supplied for this run, so return an empty array."
+                if not previous else
+                "Compare against the previous briefing supplied below.")
+    return (
+        f"You are writing a briefing for a decision-maker covering the last {hours} hours.\n"
+        f"CURRENT TIME: {now:%A, %B %d, %Y, %H:%M} UTC.\n"
+        "WORLD ANCHOR: the sitting U.S. president is Donald Trump. Never attribute a story to an "
+        "administration, president or officeholder the source text does not name.\n\n"
+        "You receive, for each story, the facts extracted from the coverage, the claims named "
+        "actors assert, and how strong the evidence is. Write from that material only.\n\n"
+        "HARD RULES - these matter more than prose quality:\n"
+        "1. Never introduce an event, person, number, date, location or claim that is not in the "
+        "story's supplied facts or claims. You may explain why something matters using ordinary "
+        "reasoning; you may not expand the factual universe.\n"
+        "2. Never imply a causal, strategic, political or thematic relationship between two "
+        "stories merely because they appear in the same briefing. Only link stories listed under "
+        "'supported relationships'. When no meaningful connection exists, present them "
+        "independently and say nothing about each other.\n"
+        "3. Keep facts and implications separate. An implication is fine, framed as a "
+        "possibility ('could', 'may', 'raises the question'), never as an established outcome.\n"
+        "4. The absence of an obvious policy implication does not require inventing one. A story "
+        "can matter for human, cultural, scientific or historical reasons.\n"
+        "5. Preserve uncertainty. If a story is single-source or rests on a party's claim, say "
+        "who reported or claimed it. Never state a claim as verified fact.\n"
+        "6. Never write 'breaking', 'just now', 'today' or 'this morning' for a story that was "
+        "already running before the window.\n"
+        "7. Attribute in plain English ('according to X', 'X said', 'officials reported'). Never "
+        "print internal labels such as 'party claim source', 'single source' or 'corroborated' "
+        "as if they were prose.\n"
+        "8. A number in a headline must be a number the story's facts support.\n\n"
+        "Return ONLY this JSON object, no markdown, no code fence:\n"
+        "{\n"
+        '  "big_picture": [{"text": "<paragraph>", "cites": [<ids>]}, ...],\n'
+        '  "what_matters_now": [{"id": <int>, "headline": "<concise, <=90 chars>", '
+        '"what_happened": "<one sentence, attribution preserved>", '
+        '"why_it_matters": "<one sentence, implication framed as possibility>", '
+        '"uncertainty": "<as supplied>", "cites": [<ids>]}],\n'
+        '  "what_changed": [{"id": <int>, "headline": "<short>", "change": "<one sentence>", '
+        '"cites": [<ids>]}]\n'
+        "}\n\n"
+        f"big_picture: EXACTLY 2 or 3 paragraphs for the whole briefing. NEVER one paragraph per "
+        f"story. Paragraph 1 leads with the single most consequential development and says what "
+        f"is at stake. Paragraphs 2-3 carry the other developments, grouped ONLY where the "
+        f"supplied 'supported relationships' establish a link; where none does, cover them as "
+        f"separate items inside one paragraph without implying a connection. A briefing of six "
+        f"unrelated stories is two paragraphs, not six.\n"
+        "what_matters_now: every selected story, ordered by priority. Build each entry from the "
+        "supplied facts and claims, not from the headline alone.\n"
+        "what_changed: only stories whose supplied material change is non-null. A story that "
+        f"merely broke inside the window is not a change. {compared}\n"
+        "cites: always the story's own id. Never cite a story that is not selected.\n"
+        "LEAD: the supplied salience score is the fact stage's consequence judgement. Lead with "
+        "the highest-salience story unless its evidence is materially weaker than another's.\n\n"
+        + previous_block(previous, previous_at, now)
+        + "STORIES:\n" + "\n\n".join(blocks)
+    )
+
+
+# ---------------------------------------------------------------------------
+# Stage 6 - validation
+# ---------------------------------------------------------------------------
+def _entity_and_number_flags(text, corpus):
+    flags = []
+    corpus_norm = _norm(corpus)
+    corpus_numbers = {n.replace(",", "") for n in re.findall(r"\d[\d,.]*", corpus)}
+    for number in set(re.findall(r"\b\d[\d,.]*[bmk]?\b", text or "")):
+        base = number.rstrip("bmk").rstrip(".")
+        if base in list("0123456789"):
+            continue
+        if base.replace(",", "") not in corpus_numbers:
+            flags.append(f"number not in sources: {number}")
+    for token in set(re.findall(r"\b[A-Z][a-zA-Z'\u2019-]{2,}", text or "")):
+        if token.lower() in ENTITY_STOP or len(token) < 4:
+            continue
+        key = _norm(token)
+        if key in corpus_norm:
+            continue
+        root = key[:5] if len(key) >= 6 else key
+        if any(word.startswith(root) for word in corpus_norm.split() if len(word) >= 4):
+            continue
+        flags.append(f"entity not in sources: {token}")
+    return flags
+
+
+def validate(payload, selected, evidence, window_start):
+    """(problems, flags). Problems block a store; flags are for review.
+
+    Flags are advisory on purpose: a cluster whose own title carries an older
+    figure produces a false positive, and refusing to serve a briefing over that
+    would be worse than showing it with a note.
+    """
+    problems, flags = [], []
+    if not isinstance(payload, dict):
+        return ["writer did not return an object"], flags
+    ids = {c["n"]: c for c in selected}
+    big = payload.get("big_picture") or []
+    matters = payload.get("what_matters_now") or []
+    changed = payload.get("what_changed") or []
+
+    if not matters:
+        problems.append("no stories in what_matters_now")
+    if not big:
+        problems.append("no big_picture")
+    if len(big) > MAX_BIG_PICTURE_PARAS:
+        problems.append(f"big_picture has {len(big)} paragraphs, max {MAX_BIG_PICTURE_PARAS}")
+
+    for para in big:
+        if not isinstance(para, dict):
+            problems.append("big_picture entry is not an object")
+            continue
+        for cite in para.get("cites") or []:
+            if cite not in ids:
+                problems.append(f"big_picture cites unselected [{cite}]")
+        # The synthesis is where a manufactured connection or an invented actor
+        # actually appears, so it gets the same source check as a story entry.
+        cited = [ids[c] for c in para.get("cites") or [] if c in ids]
+        if cited:
+            corpus = " \n ".join(story_corpus(c) for c in cited)
+            flags += [f"big_picture: {flag}"
+                      for flag in _entity_and_number_flags(para.get("text") or "", corpus)]
+
+    seen = set()
+    for item in matters:
+        if not isinstance(item, dict):
+            problems.append("what_matters_now entry is not an object")
+            continue
+        n = item.get("id")
+        if n not in ids:
+            problems.append(f"what_matters_now id {n} not selected")
+            continue
+        if n in seen:
+            problems.append(f"duplicate story id {n}")
+        seen.add(n)
+        headline = (item.get("headline") or "").strip()
+        if len(headline) > MAX_HEADLINE_CHARS:
+            problems.append(f"[{n}] headline {len(headline)} chars > {MAX_HEADLINE_CHARS}")
+        for field in ("what_happened", "why_it_matters"):
+            if not (item.get(field) or "").strip():
+                problems.append(f"[{n}] empty {field}")
+        cites = item.get("cites") or []
+        if n not in cites:
+            problems.append(f"[{n}] does not cite itself")
+        for cite in cites:
+            if cite not in ids:
+                problems.append(f"[{n}] cites unselected [{cite}]")
+
+        event, ev = ids[n], evidence[n]
+        server = temporal_label(event, ev, window_start)
+        if item.get("temporal") and item["temporal"] != server:
+            flags.append(f"[{n}] writer said {item['temporal']}, server classified {server}")
+        if (ev.get("uncertainty") or "") in ("single_source", "party_claim", "disputed"):
+            blob = " ".join(str(item.get(f) or "") for f in
+                            ("what_happened", "why_it_matters")).lower()
+            if not any(w in blob for w in ("according", "said", "says", "claimed", "reported",
+                                           "alleged", "disputed", "unconfirmed", "single")):
+                problems.append(f"[{n}] uncertainty '{ev['uncertainty']}' not reflected in the "
+                                "wording")
+        text = " ".join(str(item.get(f) or "") for f in
+                        ("headline", "what_happened", "why_it_matters"))
+        flags += [f"[{n}] {flag}" for flag in
+                  _entity_and_number_flags(text, story_corpus(event))]
+        supported = " ".join([event.get("title") or "", event.get("description") or ""]
+                             + [str(f.get("text") or "") for f in ev.get("facts") or []]
+                             + [str(c.get("claim") or "") for c in ev.get("claims") or []]
+                             + [str(x) for x in ev.get("numbers") or []])
+        supported_numbers = {x.replace(",", "")
+                             for x in re.findall(r"\d[\d,.]*", supported)}
+        for number in re.findall(r"\d[\d,.]*", headline):
+            if number.replace(",", "") not in supported_numbers:
+                flags.append(f"[{n}] headline number {number} not in the story's facts")
+
+    for item in changed:
+        if not isinstance(item, dict):
+            problems.append("what_changed entry is not an object")
+            continue
+        n = item.get("id")
+        if n not in ids:
+            problems.append(f"what_changed id {n} not selected")
+            continue
+        if not (item.get("change") or "").strip():
+            problems.append(f"[{n}] empty change text")
+        event, ev = ids[n], evidence[n]
+        first = _first_seen_dt(event)
+        brand_new = bool(first and first >= window_start)
+        if not brand_new and not ev.get("material_change"):
+            problems.append(f"[{n}] in what_changed without a new fact or new discovery")
+    return problems, flags
+
+
+# ---------------------------------------------------------------------------
+# Rendering
+# ---------------------------------------------------------------------------
+def render(payload, view_name, hours, selected, evidence, window_start, previous):
+    ids = {c["n"]: c for c in selected}
+    out = [f"## {view_name} — Now", ""]
+    for para in payload.get("big_picture") or []:
+        if not isinstance(para, dict):
+            continue
+        cites = "".join(f"[{c}]" for c in para.get("cites") or [] if c in ids)
+        out += [(para.get("text") or "").strip() + " " + cites, ""]
+
+    matters = payload.get("what_matters_now") or []
+    if matters:
+        out += ["**What matters now**", ""]
+    for item in matters:
+        if not isinstance(item, dict):
+            continue
+        n = item.get("id")
+        event, ev = ids.get(n), evidence.get(n, {})
+        label = TEMPORAL_TAG[temporal_label(event, ev, window_start)] if event else "ONGOING"
+        headline = (item.get("headline") or "").strip()
+        if len(headline) > MAX_HEADLINE_CHARS:
+            headline = headline[:MAX_HEADLINE_CHARS - 3].rsplit(" ", 1)[0].rstrip() + "..."
+        cites = "".join(f"[{c}]" for c in item.get("cites") or [] if c in ids)
+        out += [f"- **{headline}** — [{label}] "
+                f"{(item.get('what_happened') or '').strip()} "
+                f"{(item.get('why_it_matters') or '').strip()} {cites}".rstrip(), ""]
+
+    out += ["**What changed since the previous briefing**", ""]
+    changed = payload.get("what_changed") or []
+    if changed:
+        for item in changed:
+            if not isinstance(item, dict):
+                continue
+            n = item.get("id")
+            if n not in ids:
+                continue
+            cites = "".join(f"[{c}]" for c in item.get("cites") or [] if c in ids)
+            out.append(f"- **{(item.get('headline') or '').strip()}** — "
+                       f"{(item.get('change') or '').strip()} {cites}".rstrip())
+    elif previous:
+        out.append("Nothing material changed; this is the same situation as the previous "
+                   "briefing.")
+    else:
+        out.append("First briefing after a gap — this is the baseline, so there is nothing to "
+                   "compare against yet.")
+    return "\n".join(out).rstrip() + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Orchestration
+# ---------------------------------------------------------------------------
+def generate(events, view_name, view_desc, hours, previous, previous_at, chat, now=None,
+             log=None, freshness=None):
+    """Run stages 2-6. ``chat(prompt, max_tokens, temperature) -> (text, usage)``."""
+    now = now or datetime.utcnow()
+    window_start = now - timedelta(hours=hours)
+    meta = {"stage": {}, "flags": []}
+
+    def _call(name, prompt, max_tokens, temperature):
+        started = time.monotonic()
+        text, usage = chat(prompt, max_tokens=max_tokens, temperature=temperature)
+        meta["stage"][name] = {
+            "elapsed_s": round(time.monotonic() - started, 2),
+            "tokens_in": (usage or {}).get("prompt_tokens"),
+            "tokens_out": (usage or {}).get("completion_tokens"),
+        }
+        return text
+
+    # 2 - editorial selection
+    prompt_sel = selection_prompt(events, view_name, view_desc, hours)
+    selected, verdicts = parse_selection(
+        _call("selection", prompt_sel, 3000, 0.1), events)
+    if not selected:
+        raise PipelineError("editor selected no stories")
+    meta["n_candidates"] = len(events)
+    meta["verdicts"] = verdicts
+
+    # 3 - consolidation on the editor's picks only (this is the cost lever:
+    # consolidating all 40 candidates was 4x the writer's cost for no benefit)
+    prompt_con = consolidation_prompt(selected, previous, previous_at)
+    evidence, missing = parse_evidence(_call("consolidation", prompt_con, 9000, 0.1), selected)
+    if missing:
+        # One bounded correction, same principle as the writer: name the gap,
+        # do not silently accept a thinner briefing.
+        prompt_fix = (prompt_con
+                      + "\n\nINCOMPLETE: these stories came back with no facts: "
+                      + ", ".join(map(str, missing))
+                      + ". Return the complete JSON array again with at least one fact for "
+                        "every story. If a story genuinely states nothing factual, say so in "
+                        "its facts as a single 'single source' item.")
+        retry_evidence, _ = parse_evidence(
+            _call("consolidation_fix", prompt_fix, 9000, 0.1), selected)
+        evidence.update(retry_evidence)
+        # Recompute against the MERGED evidence: the correction reply is allowed
+        # to cover only the stories it was asked to fix.
+        still_missing = sorted(c["n"] for c in selected
+                               if c["n"] not in evidence or not evidence[c["n"]]["facts"])
+        if still_missing:
+            dropped = [c for c in selected if c["n"] in set(still_missing)]
+            selected = [c for c in selected if c["n"] not in set(still_missing)]
+            meta["stories_without_facts"] = [
+                {"n": c["n"], "title": (c.get("title") or "")[:120]} for c in dropped]
+            if not selected:
+                raise PipelineError("no story yielded a usable fact set")
+
+    # 3a - source freshness: a stale page declaration outranks the editor
+    if freshness is not None:
+        selected, stale = filter_stale_sources(selected, freshness)
+        meta["freshness_rejected"] = stale
+        if not selected:
+            raise PipelineError("every selected story failed the source-freshness check")
+
+    # 3b - significance floor
+    before = len(selected)
+    selected = apply_salience_floor(selected, evidence)
+    meta["salience_floor_dropped"] = before - len(selected)
+
+    # 4/5 - writer, with one bounded correction
+    prompt_wri = writer_prompt(selected, evidence, view_name, hours, previous, previous_at)
+    payload, problems, flags = None, [], []
+    for attempt in range(2):
+        raw = _call("writer" if attempt == 0 else "writer_correction",
+                    prompt_wri, 9000, 0.3)
+        payload = _json_payload(raw)
+        problems, flags = validate(payload, selected, evidence, window_start)
+        if not problems:
+            meta["writer_attempts"] = attempt + 1
+            break
+        if attempt == 0:
+            prompt_wri = (
+                prompt_wri
+                + "\n\nVALIDATION FAILURE: the previous response broke these deterministic "
+                  "rules:\n- " + "\n- ".join(problems[:6])
+                + "\nReturn a new complete JSON object following the original instructions."
+            )
+            continue
+        raise PipelineError("writer failed validation: " + " | ".join(problems[:6]))
+
+    # 6 - render
+    markdown = render(payload, view_name, hours, selected, evidence, window_start, previous)
+    meta["flags"] = flags
+    meta["problems"] = problems
+    meta["counts"] = {
+        "broke": sum(1 for c in selected
+                     if temporal_label(c, evidence[c["n"]], window_start) == "BROKE_IN_WINDOW"),
+        "material": sum(1 for c in selected
+                        if temporal_label(c, evidence[c["n"]], window_start)
+                        == "MATERIAL_UPDATE"),
+        "ongoing": sum(1 for c in selected
+                       if temporal_label(c, evidence[c["n"]], window_start) == "ONGOING"),
+        "what_changed": len(payload.get("what_changed") or []),
+    }
+    return {
+        "briefing": markdown,
+        "prompts": {"selection": prompt_sel, "consolidation": prompt_con,
+                    "writer": prompt_wri},
+        "payload": payload,
+        "evidence": {str(k): v for k, v in evidence.items()},
+        "selected": selected,
+        "meta": meta,
+        "window_start": window_start,
+    }

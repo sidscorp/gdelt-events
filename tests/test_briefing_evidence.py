@@ -1,0 +1,443 @@
+"""Deterministic tests for the evidence-first Now pipeline.
+
+No model calls: ``generate`` takes a chat callable, so every stage boundary is
+testable. These lock the contract that the 29 Nov evaluation settled:
+
+  * the server owns the temporal label
+  * a story without facts is a pipeline error, not a thin briefing
+  * the significance floor never shrinks the briefing to nothing
+  * the writer cannot cite or invent a story that was not selected
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from datetime import datetime, timedelta
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "dashboard"))
+
+import briefing_evidence as be  # noqa: E402
+
+
+NOW = datetime(2026, 11, 29, 18, 0, 0)
+WINDOW_START = NOW - timedelta(hours=24)
+STAMP = lambda dt: int(dt.strftime("%Y%m%d%H%M%S"))  # noqa: E731
+
+
+def candidate(n, title="A story", first=None, sources=1, desc="Something happened.",
+              members=None):
+    return {
+        "n": n,
+        "title": title,
+        "description": desc,
+        "outlet": "Wire",
+        "n_sources": sources,
+        "link": f"https://example.test/{n}",
+        "first_seen": STAMP(first or (NOW - timedelta(hours=1))),
+        "latest_seen": STAMP(NOW - timedelta(minutes=5)),
+        "new_coverage": members or [],
+        "latest_coverage": members or [],
+    }
+
+
+def ev(n, salience=4, facts=None, uncertainty="corroborated", change=None, claims=None,
+       numbers=None):
+    return {
+        "id": n,
+        "summary": "summary",
+        "facts": facts if facts is not None else [{"text": "A fact.", "basis": "corroborated"}],
+        "claims": claims or [],
+        "numbers": numbers or [],
+        "uncertainty": uncertainty,
+        "material_change": change,
+        "salience": salience,
+        "related": [],
+    }
+
+
+# --------------------------------------------------------------------------
+# selection
+# --------------------------------------------------------------------------
+def test_parse_selection_orders_by_priority_and_drops_non_included():
+    cands = [candidate(1), candidate(2), candidate(3)]
+    raw = json.dumps([
+        {"id": 3, "include": True, "priority": 1, "reason": "lead"},
+        {"id": 1, "include": False, "priority": 2, "reason": "filler"},
+        {"id": 2, "include": True, "priority": 2, "reason": "second"},
+    ])
+    selected, verdicts = be.parse_selection(raw, cands)
+    assert [c["n"] for c in selected] == [3, 2]
+    assert len(verdicts) == 3
+
+
+def test_parse_selection_ignores_unknown_ids_and_caps_stories():
+    cands = [candidate(i) for i in range(1, 21)]
+    raw = json.dumps([{"id": i, "include": True, "priority": i} for i in range(1, 21)]
+                     + [{"id": 999, "include": True, "priority": 1}])
+    selected, _ = be.parse_selection(raw, cands)
+    assert len(selected) == be.MAX_STORIES
+    assert 999 not in [c["n"] for c in selected]
+
+
+def test_parse_selection_tolerates_code_fence_and_prose():
+    cands = [candidate(1)]
+    raw = 'Here you go:\n```json\n[{"id": 1, "include": true, "priority": 1}]\n```'
+    selected, _ = be.parse_selection(raw, cands)
+    assert [c["n"] for c in selected] == [1]
+
+
+# --------------------------------------------------------------------------
+# consolidation
+# --------------------------------------------------------------------------
+def test_parse_evidence_reports_stories_without_facts():
+    selected = [candidate(1), candidate(2)]
+    raw = json.dumps([ev(1), {"id": 2, "facts": [], "summary": "x", "salience": 3}])
+    evidence, missing = be.parse_evidence(raw, selected)
+    assert sorted(evidence) == [1]
+    assert missing == [2]
+
+
+def test_parse_evidence_reports_stories_it_never_saw():
+    selected = [candidate(1), candidate(2)]
+    evidence, missing = be.parse_evidence(json.dumps([ev(1)]), selected)
+    assert sorted(evidence) == [1]
+    assert missing == [2]
+
+
+def test_generate_retries_consolidation_once_then_drops_the_story():
+    events = [candidate(1), candidate(2)]
+    responses = [
+        json.dumps([{"id": 1, "include": True, "priority": 1},
+                    {"id": 2, "include": True, "priority": 2}]),
+        json.dumps([ev(1), {"id": 2, "facts": [], "summary": "x", "salience": 3}]),
+        json.dumps([{"id": 2, "facts": [], "summary": "x", "salience": 3}]),  # still no facts
+        json.dumps(payload()),          # writer, one story
+    ]
+    chat, calls = scripted(responses)
+    result = be.generate(events, "Global News", "", 24, None, None, chat, now=NOW)
+    assert len(calls) == 4
+    assert [c["n"] for c in result["selected"]] == [1]
+    assert result["meta"]["stories_without_facts"] == [{"n": 2, "title": "A story"}]
+
+
+def test_generate_recovers_when_the_correction_supplies_the_facts():
+    events = [candidate(1), candidate(2)]
+    responses = [
+        json.dumps([{"id": 1, "include": True, "priority": 1},
+                    {"id": 2, "include": True, "priority": 2}]),
+        json.dumps([ev(1)]),
+        json.dumps([ev(2)]),
+        json.dumps(payload()),
+    ]
+    chat, calls = scripted(responses)
+    result = be.generate(events, "Global News", "", 24, None, None, chat, now=NOW)
+    assert len(calls) == 4
+    assert sorted(c["n"] for c in result["selected"]) == [1, 2]
+    assert "stories_without_facts" not in result["meta"]
+
+
+def test_parse_evidence_normalises_salience_and_uncertainty():
+    selected = [candidate(1)]
+    raw = json.dumps([dict(ev(1), salience="5", uncertainty="Single-Source ")])
+    parsed, missing = be.parse_evidence(raw, selected)
+    assert not missing
+    assert parsed[1]["salience"] == 5
+    assert parsed[1]["uncertainty"] == "single-source"
+
+
+# --------------------------------------------------------------------------
+# significance floor
+# --------------------------------------------------------------------------
+def test_salience_floor_drops_low_salience_when_enough_remain():
+    selected = [candidate(i) for i in range(1, 10)]
+    evidence = {i: {"salience": 5 if i <= 7 else 1} for i in range(1, 10)}
+    kept = be.apply_salience_floor(selected, evidence)
+    assert [c["n"] for c in kept] == list(range(1, 8))
+
+
+def test_salience_floor_never_shrinks_to_a_stub():
+    selected = [candidate(i) for i in range(1, 5)]
+    evidence = {i: {"salience": 1} for i in range(1, 5)}
+    kept = be.apply_salience_floor(selected, evidence)
+    assert len(kept) == 4
+
+
+def test_salience_floor_keeps_editor_order():
+    selected = [candidate(3), candidate(1), candidate(2)]
+    evidence = {1: {"salience": 5}, 2: {"salience": 4}, 3: {"salience": 4}}
+    kept = be.apply_salience_floor(selected, evidence)
+    assert [c["n"] for c in kept] == [3, 1, 2]
+
+
+# --------------------------------------------------------------------------
+# temporal, server owned
+# --------------------------------------------------------------------------
+def test_temporal_label_is_derived_from_first_seen():
+    fresh = candidate(1, first=NOW - timedelta(hours=2))
+    old = candidate(2, first=NOW - timedelta(hours=30))
+    assert be.temporal_label(fresh, ev(1), WINDOW_START) == "BROKE_IN_WINDOW"
+    assert be.temporal_label(old, ev(2), WINDOW_START) == "ONGOING"
+    assert be.temporal_label(old, ev(2, change="A new ruling"), WINDOW_START) == \
+        "MATERIAL_UPDATE"
+
+
+def test_temporal_label_survives_a_missing_first_seen():
+    event = candidate(1)
+    event["first_seen"] = None
+    assert be.temporal_label(event, ev(1, change="x"), WINDOW_START) == "MATERIAL_UPDATE"
+
+
+# --------------------------------------------------------------------------
+# validation
+# --------------------------------------------------------------------------
+def payload(**over):
+    base = {
+        "big_picture": [{"text": "Lead paragraph.", "cites": [1]}],
+        "what_matters_now": [
+            {"id": 1, "headline": "A story", "what_happened": "It happened, per the wire.",
+             "why_it_matters": "It could matter.", "temporal": "BROKE_IN_WINDOW",
+             "uncertainty": "corroborated", "cites": [1]}],
+        "what_changed": [],
+    }
+    base.update(over)
+    return base
+
+
+def test_validate_accepts_a_minimal_valid_payload():
+    selected = [candidate(1, title="A story")]
+    problems, _flags = be.validate(payload(), selected, {1: ev(1)}, WINDOW_START)
+    assert problems == []
+
+
+def test_validate_rejects_unselected_citation():
+    selected = [candidate(1)]
+    bad = payload()
+    bad["what_matters_now"][0]["cites"] = [1, 9]
+    problems, _ = be.validate(bad, selected, {1: ev(1)}, WINDOW_START)
+    assert any("unselected" in p for p in problems)
+
+
+def test_validate_rejects_empty_analysis():
+    selected = [candidate(1)]
+    bad = payload()
+    bad["what_matters_now"][0]["why_it_matters"] = "  "
+    problems, _ = be.validate(bad, selected, {1: ev(1)}, WINDOW_START)
+    assert any("empty why_it_matters" in p for p in problems)
+
+
+def test_validate_rejects_duplicate_story_ids():
+    selected = [candidate(1), candidate(2)]
+    dup = payload()
+    dup["what_matters_now"].append(dict(dup["what_matters_now"][0]))
+    problems, _ = be.validate(dup, selected, {1: ev(1), 2: ev(2)}, WINDOW_START)
+    assert any("duplicate story id" in p for p in problems)
+
+
+def test_validate_caps_big_picture_paragraphs():
+    selected = [candidate(1)]
+    too_many = payload(big_picture=[{"text": "p", "cites": [1]} for _ in range(4)])
+    problems, _ = be.validate(too_many, selected, {1: ev(1)}, WINDOW_START)
+    assert any("max 3" in p for p in problems)
+
+
+def test_validate_rejects_change_without_a_new_fact():
+    selected = [candidate(1, first=NOW - timedelta(hours=30))]
+    bad = payload(what_changed=[{"id": 1, "headline": "A story", "change": "same as before",
+                                 "cites": [1]}])
+    problems, _ = be.validate(bad, selected, {1: ev(1, change=None)}, WINDOW_START)
+    assert any("without a new fact" in p for p in problems)
+
+
+def test_validate_requires_uncertainty_in_the_wording():
+    selected = [candidate(1)]
+    item = payload()
+    item["what_matters_now"][0]["what_happened"] = "It definitely happened yesterday."
+    problems, _ = be.validate(item, selected, {1: ev(1, uncertainty="party_claim")},
+                              WINDOW_START)
+    assert any("not reflected" in p for p in problems)
+
+
+def test_validate_flags_an_invented_number_instead_of_blocking():
+    selected = [candidate(1, title="A story", desc="Damage was reported.")]
+    item = payload()
+    item["what_matters_now"][0]["headline"] = "A story kills 4,500 people"
+    problems, flags = be.validate(item, selected, {1: ev(1)}, WINDOW_START)
+    assert problems == []
+    assert any("headline number" in f for f in flags)
+
+
+def test_validate_flags_a_relationship_between_unrelated_stories():
+    selected = [candidate(1, title="Storm warning"), candidate(2, title="Lottery result")]
+    item = payload(big_picture=[{"text": "The storm follows the lottery, says Detroit.",
+                                 "cites": [1]}],
+                   what_matters_now=[payload()["what_matters_now"][0],
+                                     {"id": 2, "headline": "Lottery result",
+                                      "what_happened": "A ticket was sold.",
+                                      "why_it_matters": "It could matter.",
+                                      "uncertainty": "corroborated", "cites": [2]}])
+    problems, flags = be.validate(item, selected, {1: ev(1), 2: ev(2)}, WINDOW_START)
+    assert problems == []
+    assert any("Detroit" in f for f in flags)
+
+
+# --------------------------------------------------------------------------
+# rendering
+# --------------------------------------------------------------------------
+def test_render_uses_the_server_label_not_the_writers():
+    selected = [candidate(1, first=NOW - timedelta(hours=30))]
+    item = payload()
+    item["what_matters_now"][0]["temporal"] = "BROKE_IN_WINDOW"
+    out = be.render(item, "Global News", 24, selected, {1: ev(1)}, WINDOW_START, None)
+    assert "[ONGOING]" in out
+    assert "[NEW]" not in out
+
+
+def test_render_says_so_when_there_is_no_baseline():
+    selected = [candidate(1)]
+    out = be.render(payload(), "Global News", 24, selected, {1: ev(1)}, WINDOW_START, None)
+    assert "baseline" in out.lower()
+    assert "Nothing material changed" not in out
+
+
+def test_render_truncates_a_long_headline():
+    selected = [candidate(1)]
+    item = payload()
+    item["what_matters_now"][0]["headline"] = "word " * 40
+    out = be.render(item, "Global News", 24, selected, {1: ev(1)}, WINDOW_START, None)
+    line = [l for l in out.splitlines() if l.startswith("- **")][0]
+    headline = line.split("**")[1]
+    assert len(headline) <= be.MAX_HEADLINE_CHARS
+
+
+# --------------------------------------------------------------------------
+# end to end, with a scripted model
+# --------------------------------------------------------------------------
+def scripted(responses):
+    calls = []
+
+    def chat(prompt, max_tokens=4000, temperature=0.2):
+        calls.append(prompt)
+        return responses[len(calls) - 1], {"prompt_tokens": 10, "completion_tokens": 5}
+
+    return chat, calls
+
+
+def test_generate_end_to_end():
+    events = [candidate(1), candidate(2)]
+    responses = [
+        json.dumps([{"id": 1, "include": True, "priority": 1},
+                    {"id": 2, "include": True, "priority": 2}]),
+        json.dumps([ev(1), ev(2)]),
+        json.dumps(payload(what_matters_now=[
+            payload()["what_matters_now"][0],
+            {"id": 2, "headline": "A story", "what_happened": "It happened.",
+             "why_it_matters": "It could matter.", "uncertainty": "corroborated",
+             "cites": [2]}])),
+    ]
+    chat, calls = scripted(responses)
+    result = be.generate(events, "Global News", "", 24, None, None, chat, now=NOW)
+    assert len(calls) == 3, "happy path must be exactly three model calls"
+    assert result["briefing"].startswith("## Global News — Now")
+    assert result["meta"]["writer_attempts"] == 1
+    assert result["meta"]["counts"]["what_changed"] == 0
+
+
+def test_generate_allows_exactly_one_correction():
+    events = [candidate(1)]
+    broken = payload()
+    broken["what_matters_now"][0]["cites"] = [1, 7]  # unselected citation
+    responses = [
+        json.dumps([{"id": 1, "include": True, "priority": 1}]),
+        json.dumps([ev(1)]),
+        json.dumps(broken),
+        json.dumps(payload()),
+    ]
+    chat, calls = scripted(responses)
+    result = be.generate(events, "Global News", "", 24, None, None, chat, now=NOW)
+    assert len(calls) == 4
+    assert result["meta"]["writer_attempts"] == 2
+
+
+def test_generate_fails_after_a_second_invalid_writer_response():
+    events = [candidate(1)]
+    broken = payload()
+    broken["what_matters_now"][0]["cites"] = [1, 7]
+    responses = [
+        json.dumps([{"id": 1, "include": True, "priority": 1}]),
+        json.dumps([ev(1)]),
+        json.dumps(broken),
+        json.dumps(broken),
+    ]
+    chat, _ = scripted(responses)
+    try:
+        be.generate(events, "Global News", "", 24, None, None, chat, now=NOW)
+    except be.PipelineError as exc:
+        assert "failed validation" in str(exc)
+    else:
+        raise AssertionError("a second invalid body must not be stored")
+
+
+def test_generate_sends_the_baseline_when_there_is_one():
+    events = [candidate(1, first=NOW - timedelta(hours=30))]
+    responses = [
+        json.dumps([{"id": 1, "include": True, "priority": 1}]),
+        json.dumps([ev(1, change="A court ruled")]),
+        json.dumps(payload(what_changed=[{"id": 1, "headline": "A story",
+                                          "change": "A court ruled.", "cites": [1]}])),
+    ]
+    chat, calls = scripted(responses)
+    result = be.generate(events, "Global News", "", 24,
+                         ["Earlier headline"], "2026-11-29 09:00:00", chat, now=NOW)
+    assert "PREVIOUS BRIEFING" in calls[1]
+    assert "Earlier headline" in calls[1]
+    assert result["meta"]["counts"]["what_changed"] == 1
+    assert "Nothing material changed" not in result["briefing"]
+
+
+# --------------------------------------------------------------------------
+# source freshness policy
+# --------------------------------------------------------------------------
+def _verdict(**kw):
+    base = {"fresh": False, "reason": "stale_publication", "published_at": "2024-04-05"}
+    base.update(kw)
+    return lambda url: base
+
+
+def test_stale_one_source_story_is_rejected():
+    selected = [candidate(1), candidate(2)]
+    kept, rejected = be.filter_stale_sources(selected, _verdict())
+    assert kept == []
+    assert len(rejected) == 2
+    assert "2024-04-05" in rejected[0]["why"]
+
+
+def test_multi_source_story_bypasses_the_page_check():
+    selected = [candidate(1, sources=4)]
+    kept, rejected = be.filter_stale_sources(selected, _verdict())
+    assert kept and not rejected
+
+
+def test_undated_singleton_is_kept_but_can_never_be_new():
+    selected = [candidate(1, first=NOW - timedelta(hours=1))]
+    kept, rejected = be.filter_stale_sources(
+        selected, _verdict(reason="no_date", published_at=None))
+    assert kept and not rejected
+    assert kept[0]["_undated"] is True
+    assert be.temporal_label(kept[0], ev(1), WINDOW_START) == "ONGOING"
+
+
+def test_fetch_failure_keeps_the_story():
+    def boom(url):
+        raise RuntimeError("network down")
+
+    selected = [candidate(1)]
+    kept, rejected = be.filter_stale_sources(selected, boom)
+    assert kept and not rejected
+
+
+def test_fresh_singleton_is_kept():
+    selected = [candidate(1)]
+    kept, rejected = be.filter_stale_sources(selected, _verdict(fresh=True, reason="current"))
+    assert kept and not rejected

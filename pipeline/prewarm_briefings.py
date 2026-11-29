@@ -35,6 +35,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -50,6 +51,13 @@ PRODUCT_DAILY = "daily"
 # module is local too — a DST change moves the UTC hour of a run and must not
 # silently stop a product from ever being warmed.
 CADENCE_HOURS = 3
+# Every curated view used to be prewarmed on the full cadence. The evidence-first
+# pipeline costs three model calls per briefing instead of one (~$0.003), so 20
+# views x 8 runs/day would be ~$14/month against the fleet's $30/month ceiling.
+# Priority views keep the 3h cadence; a topical feed refreshing every 6h is the
+# honest alternative to quietly running the fleet over budget.
+PRIORITY_VIEWS = ("", "us", "geopolitics-conflict", "ai-general")
+SECONDARY_CADENCE_HOURS = 6
 BRIEFING_FRESH_S = 3 * 3600
 NOW_FRESH_S = CADENCE_HOURS * 3600          # one Now per cadence slot
 # Internal candidate pool for Now. This is NOT a user-facing time window: it is
@@ -70,6 +78,58 @@ FRESH_BY_HOURS = {
     168: 24 * 3600,
     720: 24 * 3600,
 }
+
+
+def cadence_hours(view) -> int:
+    """Hours between scheduled refreshes for one view's Now briefing."""
+    return CADENCE_HOURS if (view or "") in PRIORITY_VIEWS else SECONDARY_CADENCE_HOURS
+
+
+def now_ttl_s(view) -> int:
+    """Seconds this view's Now briefing counts as fresh."""
+    return cadence_hours(view) * 3600
+
+
+def slot_runs(view, at=None) -> bool:
+    """Whether this view is scheduled on the cadence slot containing ``at``.
+
+    Secondary views run on every second slot. Parity is computed on the UTC slot
+    grid so the scheduler and the reader's countdown agree; it only shifts which
+    of the two alternating slots a view lands on, never its frequency.
+    """
+    if cadence_hours(view) <= CADENCE_HOURS:
+        return True
+    at = at or datetime.utcnow()
+    slot = at.replace(minute=0, second=0, microsecond=0)
+    slot -= timedelta(hours=slot.hour % CADENCE_HOURS)
+    index = int(slot.replace(tzinfo=timezone.utc).timestamp()) // (CADENCE_HOURS * 3600)
+    return index % 2 == 0
+
+
+def next_eligible_at(view, generated_at=None, after=None):
+    """First slot at which this view may refresh again, as naive UTC."""
+    after = after or datetime.utcnow()
+    slot = next_run_at(CADENCE_HOURS, after)
+    if slot is None:
+        return None
+    # prewarm_due() refreshes when the text would expire before the FOLLOWING
+    # run, so a briefing is eligible one slot before its TTL is up. Mirroring
+    # that here keeps the countdown from promising a slot the scheduler skips.
+    ttl_s = max(0, now_ttl_s(view) - CADENCE_HOURS * 3600)
+    generated = None
+    if generated_at:
+        try:
+            generated = datetime.strptime(generated_at, "%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError):
+            generated = None
+    for _ in range(8):
+        if slot_runs(view, slot) and (generated is None
+                                      or (slot - generated).total_seconds() >= ttl_s):
+            return slot
+        # Advance explicitly: next_run_at() with an already-aligned slot returns
+        # that same slot, which would spin the loop instead of moving on.
+        slot = slot + timedelta(hours=CADENCE_HOURS)
+    return None
 
 
 def fresh_s(hours) -> int:
@@ -489,9 +549,16 @@ def cache_plan(now=None):
     plan = []
     for row in now_combos():
         generated_at = caches.get(row["key"])
-        fresh = _fresh(generated_at, NOW_FRESH_S)
+        fresh = _fresh(generated_at, now_ttl_s(row["view"]))
+        if fresh:
+            action = "skip"
+        elif not slot_runs(row["view"], now_naive):
+            action = "off-slot"
+        else:
+            action = "generate"
         plan.append({"product": PRODUCT_NOW, "key": row["key"], "view": row["view"],
-                     "fresh": fresh, "action": "skip" if fresh else "generate",
+                     "fresh": fresh, "action": action,
+                     "cadence_h": cadence_hours(row["view"]),
                      "generated_at": generated_at})
     for view, date in daily_combos(now_naive):
         state = daily.get((view or "_all", date))
@@ -539,9 +606,14 @@ def main():
 
     tasks = []
     if not args.daily_only:
+        now_utc = datetime.utcnow()
+        skipped_tier = [row["view"] for row in now_combos() if not slot_runs(row["view"], now_utc)]
+        if skipped_tier:
+            print(f"[{time.strftime('%H:%M:%S')}] off-slot for {len(skipped_tier)} secondary "
+                  f"view(s): {', '.join(v or 'global' for v in skipped_tier)}", flush=True)
         tasks += [(f"now:{row['view'] or 'global'}",
                    (lambda v=row["view"]: warm_now(v, base_url, force=args.force)))
-                  for row in now_combos()]
+                  for row in now_combos() if slot_runs(row["view"], now_utc)]
     if not args.now_only:
         tasks += [(f"daily:{view or 'global'}:{date}",
                    (lambda v=view, d=date: warm_daily(v, d, base_url)))

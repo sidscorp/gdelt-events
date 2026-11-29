@@ -47,8 +47,8 @@ def cache_client(tmp_path, monkeypatch):
     monkeypatch.setattr(models, "get_user_db", connect)
     def unexpected(*args, **kwargs):
         pytest.fail("Public request crossed the generation boundary")
-    for name in ("_fetch_now_events", "_select_now", "_generate_briefing", "get_threads"):
-        monkeypatch.setattr(route, name, unexpected)
+    for name in ("_fetch_now_events", "_generate_briefing", "_source_freshness"):
+        monkeypatch.setattr(route, name, unexpected, raising=False)
     route._regen_in_flight.clear()
     app = Flask(__name__)
     app.config.update(TESTING=True)
@@ -119,23 +119,31 @@ def test_worker_generates_now_and_releases_slot(cache_client, monkeypatch):
          "latest_seen": int(datetime.utcnow().strftime("%Y%m%d%H%M%S")),
          "cluster_id": "c1", "new_coverage": []},
     ]
-    monkeypatch.setattr(route, "get_threads", lambda key: [])
     monkeypatch.setattr(route, "_fetch_now_events", lambda view: (events, "Global News", ""))
-    monkeypatch.setattr(route, "_select_now", lambda *a, **k: (
-        {"new": [events[0]], "material": [], "continuing": []},
-        [{"n": 1, "verdict": "new", "reason": "new"}],
-        {"n_candidates": 1, "n_chosen": 1, "verdicts": [], "fell_back": False,
-         "rejected": [], "counts": {"new": 1, "material": 0, "continuing": 0}}))
-    monkeypatch.setattr(route, "_build_now_prompt", lambda *a, **k: "synthetic prompt")
-    monkeypatch.setattr(route, "_generate_briefing",
-                        lambda *a, **k: ("## Global News — Now\n\n### Newly discovered\n"
-                                         "**A newly reported story [1]**\n\n"
-                                         "A newly supplied report identifies concrete developments and named actors "
-                                         "with enough context to explain why the event matters to readers [1].\n\n"
-                                         "**Since previous Now:** the supplied timestamps and evidence distinguish "
-                                         "this newly discovered story from older background coverage [1].\n\n"
-                                         "**Why it remains relevant:** the operational consequences warrant continued "
-                                         "monitoring rather than recirculating the headline alone [1]."))
+    result = {
+        "briefing": ("## Global News — Now\n\n**What matters now**\n\n"
+                     "- **A newly reported story** — [NEW] It happened. It could matter. [1]\n"),
+        "prompts": {"selection": "s", "consolidation": "c", "writer": "w"},
+        "payload": {"big_picture": [{"text": "A lead.", "cites": [1]}],
+                    "what_matters_now": [{"id": 1, "headline": "A newly reported story",
+                                          "what_happened": "It happened.",
+                                          "why_it_matters": "It could matter.", "cites": [1]}],
+                    "what_changed": []},
+        "evidence": {"1": {"facts": [{"text": "It happened.", "basis": "single source"}],
+                           "claims": [], "numbers": [], "uncertainty": "single_source",
+                           "material_change": None, "salience": 4, "related": [],
+                           "summary": "It happened."}},
+        "selected": [events[0]],
+        "meta": {"n_candidates": 1,
+                 "counts": {"broke": 1, "material": 0, "ongoing": 0, "what_changed": 0},
+                 "stage": {"selection": {"elapsed_s": 1.0}},
+                 "flags": [], "problems": [], "salience_floor_dropped": 0,
+                 "freshness_rejected": [],
+                 "verdicts": [{"n": 1, "include": True, "priority": 1,
+                               "reason": "new", "title": "A newly reported story"}]},
+        "window_start": datetime.utcnow() - timedelta(hours=24),
+    }
+    monkeypatch.setattr(route.briefing_evidence, "generate", lambda *a, **k: result)
     monkeypatch.setattr(route, "should_update_threads", lambda *a: False)
     headers = {"X-GDELT-Briefing-Token": "test-worker-token"}
     response = client.post("/api/now?prewarm=1", headers=headers)
@@ -155,7 +163,6 @@ def test_now_worker_failure_does_not_leak_slot(cache_client, monkeypatch):
     def fail(*a):
         raise RuntimeError("synthetic fetch failure")
 
-    monkeypatch.setattr(route, "get_threads", lambda key: [])
     monkeypatch.setattr(route, "_fetch_now_events", fail)
     with pytest.raises(RuntimeError, match="synthetic fetch"):
         client.post("/api/now?prewarm=1",

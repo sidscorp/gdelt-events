@@ -59,9 +59,19 @@ def _utc(offset=None):
 
 
 def _local_clock(utc_stamp):
-    """The local 24h clock + zone abbreviation the bar shows for a UTC stamp."""
+    """The local 24h clock + zone abbreviation the bar shows for a UTC stamp.
+
+    Windows strftime('%Z') returns the LONG name ('Eastern Standard Time') while
+    the browser's Intl renders the abbreviation ('EST'). Deriving the initials
+    keeps the assertion faithful on both platforms instead of failing on the one
+    the product actually runs on.
+    """
     dt = datetime.strptime(utc_stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-    return dt.astimezone().strftime("%H:%M %Z")
+    local = dt.astimezone()
+    zone = local.strftime("%Z") or ""
+    if " " in zone:
+        zone = "".join(word[0] for word in zone.split() if word)
+    return local.strftime("%H:%M ") + zone
 
 
 def render(states):

@@ -7,6 +7,7 @@ by the CURATED_VIEWS allow-list. Legacy per-window briefings are read-only.
 """
 
 import json
+import logging
 import re
 import threading
 import hashlib
@@ -17,27 +18,30 @@ from briefing_access import parse_key, worker_authorized
 
 import time as _time
 
+import briefing_evidence
+from briefing_evidence import temporal_label
+
 from db import get_db
-from pipeline.prewarm_briefings import fresh_s
+from pipeline.prewarm_briefings import cadence_hours, fresh_s, now_ttl_s
 from briefing import (
     BRIEFING_MODEL,
-    _build_daily_prompt, _build_now_prompt,
-    _fetch_daily_events, _fetch_now_events,
-    _normalize_daily, _normalize_now, _quiet_now_briefing, _quiet_background,
-    _select_events, _select_now, classify_now, previous_now, _utc_stamp,
-    _frame_now_briefing,
+    _build_daily_prompt, _chat,
+    _fetch_daily_events, _fetch_now_events, _ts_dt,
+    _normalize_daily,
+    _select_events, previous_now, _utc_stamp,
     claim_daily_generation, daily_archive_page, daily_bounds, daily_period_label,
     finish_daily_generation, get_daily_state, get_now_state, now_cache_key,
     daily_cache_key, read_briefing_cache, record_now_attempt,
     _generate_briefing,
     BriefingGenerationError, get_briefing_attempt,
-    get_threads, record_briefing_history, update_threads_async,
-    should_update_threads, validate_now_output,
-    NOW_FRESH_S, NOW_LOOKBACK_H, DAILY_MAX_ITEMS,
+    record_briefing_history, update_threads_async,
+    should_update_threads,
+    NOW_FRESH_S, DAILY_MAX_ITEMS,
     PRODUCT_NOW, PRODUCT_DAILY, PRODUCT_WINDOW,
 )
 
 bp = Blueprint("api_briefing", __name__)
+log = logging.getLogger(__name__)
 
 
 def _freshness_fields(view_id, hours, generated_at, next_at=None):
@@ -60,11 +64,15 @@ def _freshness_fields(view_id, hours, generated_at, next_at=None):
     }
 
 
-def _next_now_run():
-    """The next cadence slot as a UTC stamp, or None. Never raises."""
+def _next_now_run(view_id=None, generated_at=None):
+    """The next slot this view may refresh, as a UTC stamp, or None.
+
+    Priority views are due every slot; secondary views only every second slot,
+    so promising the next slot would be a countdown to nothing.
+    """
     try:
-        from pipeline.prewarm_briefings import next_run_at
-        nxt = next_run_at(3, datetime.utcnow())
+        from pipeline.prewarm_briefings import next_eligible_at
+        nxt = next_eligible_at(view_id, generated_at, datetime.utcnow())
         return nxt.strftime("%Y-%m-%d %H:%M:%S") if nxt else None
     except Exception:
         return None
@@ -203,44 +211,44 @@ def api_briefing():
 # Now
 # ---------------------------------------------------------------------------
 
-def _now_sources_payload(candidates, sections):
-    """Every candidate, numbered in the same space the writer was shown.
+def _now_sources_payload(candidates, selected, evidence, window_start):
+    """Every candidate, numbered in the space the writer was shown.
 
-    Extra per-row fields are the temporal classification and the validated
-    evidence. They make the ⓘ panel and the audit able to see WHY a story was
-    placed in a section, without a second LLM call.
+    ``chosen``/``section``/``discovery`` are what let the ⓘ panel explain why a
+    story is in the briefing and why another was passed over, without a second
+    model call. ``section`` carries the SERVER's temporal label, not the
+    writer's opinion, so the panel cannot disagree with the rendered text.
     """
-    chosen = {}
-    for section, items in sections.items():
-        for s in items:
-            chosen[s["n"]] = s
+    chosen = {c["n"]: c for c in selected}
     payload = []
-    for i, s in enumerate(candidates):
-        t = s.get("temporal") or {}
-        detail = chosen.get(i + 1) or {}
-        row = {
-            "n": i + 1,
-            "link": s["link"],
-            "outlet": s.get("outlet"),
-            "title": s.get("title"),
-            "n_sources": s.get("n_sources", 1),
-            "chosen": (i + 1) in chosen,
-            "section": (chosen.get(i + 1) or {}).get("section"),
-            "first_seen": t.get("first_seen_at"),
-            "latest_seen": t.get("latest_seen_at"),
-            "discovery": t.get("discovery"),
-            "new_coverage_count": t.get("new_coverage_count", 0),
-            "evidence": detail.get("evidence_urls") or [],
-            "new_fact": detail.get("new_fact"),
-            "description": detail.get("description"),
+    for c in candidates:
+        n = c["n"]
+        ev = evidence.get(n) or {}
+        label = temporal_label(chosen[n], ev, window_start) if n in chosen else None
+        payload.append({
+            "n": n,
+            "link": c.get("link"),
+            "outlet": c.get("outlet"),
+            "title": c.get("title"),
+            "n_sources": c.get("n_sources", 1),
+            "chosen": n in chosen,
+            "section": label,
+            "first_seen": str(c.get("first_seen") or "") or None,
+            "latest_seen": str(c.get("latest_seen") or "") or None,
+            "discovery": label or ("undated" if c.get("_undated") else None),
+            "new_coverage_count": len(c.get("new_coverage") or []),
+            "evidence": [m.get("url") for m in (c.get("new_coverage") or [])[:3]],
+            "new_fact": ev.get("material_change"),
+            "salience": ev.get("salience"),
+            "uncertainty": ev.get("uncertainty"),
+            "description": c.get("description"),
             "latest_coverage": [
                 {"url": m.get("url"), "title": m.get("title") or "",
                  "outlet": m.get("outlet") or "",
                  "description": m.get("description") or ""}
-                for m in (detail.get("latest_coverage") or [])[:3]
-            ] if detail else [],
-        }
-        payload.append(row)
+                for m in (c.get("latest_coverage") or [])[:3]
+            ],
+        })
     return payload
 
 
@@ -253,7 +261,7 @@ def _now_payload(view_id, cached, stale):
         "article_count": cached[1],
         "generated_at": cached[2],
         "generated_age_s": _now_age_s(cached[2]),
-        "cache_ttl_s": NOW_FRESH_S,
+        "cache_ttl_s": now_ttl_s(view_id),
         "cached": True,
         "stale": stale,
         "view": view_id or None,
@@ -266,7 +274,7 @@ def _now_payload(view_id, cached, stale):
         "delta_comprehensive": bool(meta.get("delta_comprehensive")),
         "quiet": bool(meta.get("quiet")),
         "counts": meta.get("counts") or {"new": 0, "material": 0, "continuing": 0},
-        **_now_freshness_fields(view_id, _next_now_run()),
+        **_now_freshness_fields(view_id, _next_now_run(view_id, cached[2])),
     }
 
 
@@ -285,140 +293,161 @@ def _sse_now(payload):
                     headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"})
 
 
-def _previous_baseline(prev):
-    """(observed_cutoff, kind, previous_completion) for the previous Now.
+def _continuity_context(view_id, hours):
+    """(headline list, generated_at) of the briefing this one continues.
 
-    The cutoff is when the previous update FETCHED its candidates, stored as
-    ``meta.candidate_observed_at``. Its ``generated_at`` is a completion stamp
-    written minutes later; using it would drop coverage that arrived during the
-    previous writer call. Rows written before this field existed are not usable
-    as a delta baseline, so they fall back to a safe as-of update rather than
-    repeating the gap.
+    A briefing older than the product's own window is not a baseline. After the
+    25 Nov outage the newest readable briefing is four days old, so every story
+    would look new and the change section would list the whole briefing; that is
+    worse than admitting there is nothing to compare against. Returns
+    ``(None, generated_at)`` so the meta can still show what it declined to use.
     """
-    if not prev:
-        return None, "none", None
-    generated = prev.get("generated_at")
-    meta = prev.get("meta") or {}
-    # Only this row's own observation time is a valid next baseline. Its
-    # baseline_observed_at describes the PREVIOUS window, not this one.
-    observed = meta.get("candidate_observed_at")
-    if observed:
-        try:
-            return datetime.strptime(observed, "%Y-%m-%d %H:%M:%S"), "observed", generated
-        except (TypeError, ValueError):
-            pass
-    return None, "legacy_missing_observed", generated
+    try:
+        prev = previous_now(view_id)
+    except BriefingGenerationError:
+        raise
+    if not prev or not prev.get("generated_at"):
+        return None, None
+    generated = prev["generated_at"]
+    try:
+        age_h = (datetime.utcnow()
+                 - datetime.strptime(generated, "%Y-%m-%d %H:%M:%S")).total_seconds() / 3600.0
+    except (TypeError, ValueError):
+        return None, generated
+    if age_h > max(2 * hours, 6):
+        return None, generated
+    titles = [(s.get("title") or "").strip()[:110]
+              for s in (prev.get("sources") or [])[:14]]
+    titles = [t for t in titles if t]
+    return (titles or None), generated
+
+
+NOW_WINDOW_H = briefing_evidence.WINDOW_HOURS
+
+
+def _evidence_chat(prompt, max_tokens, temperature):
+    """The pipeline's only path to a model, kept thin so tests can replace it."""
+    return _chat(prompt, max_tokens=max_tokens, temperature=temperature)
+
+
+def _source_freshness(url):
+    """Page-publication-date check for one URL (the pipeline owns the policy)."""
+    from article_freshness import evaluate_source_freshness
+    return evaluate_source_freshness(url)
 
 
 def _generate_now(view_id, trigger):
-    """Generate one Now briefing. Raises BriefingGenerationError on failure."""
-    prev = previous_now(view_id)
-    baseline_dt, baseline_kind, prev_generated_at = _previous_baseline(prev)
-    # Capture the observation cutoff BEFORE candidates are read. This is what
-    # the next update compares against, so coverage arriving during this
-    # writer call is new next time instead of silently disappearing.
+    """Generate one Now briefing through the evidence-first pipeline.
+
+    Stage order matters for cost: the editorial pass is cheap and sees every
+    candidate, consolidation runs only on what it picked, and the writer is the
+    last call. See dashboard/briefing_evidence.py for the stage contracts.
+    """
+    hours = NOW_WINDOW_H
+    previous_titles, previous_at = _continuity_context(view_id, hours)
     candidate_observed_at = datetime.utcnow()
-
     events, view_name, view_desc = _fetch_now_events(view_id)
-    if len(events) < 1:
-        raise BriefingGenerationError("insufficient_articles", "no candidate stories")
-    mode = classify_now(events, baseline_dt, baseline_kind=baseline_kind)
 
-    threads = get_threads(now_cache_key(view_id))
-    sections, _verdicts, editor_meta = _select_now(
-        events, view_name, view_desc, mode, threads)
-    quiet = not any(sections.values())
-    validation_flags = []
+    # The candidate pool is a 72h importance list; this briefing covers the
+    # window, so a story whose coverage went quiet before it is out of scope.
+    cutoff = candidate_observed_at - timedelta(hours=hours)
+    windowed = [e for e in events
+                if (_ts_dt(e.get("latest_seen")) or datetime.min) >= cutoff]
+    if not windowed:
+        raise BriefingGenerationError("insufficient_articles",
+                                      "no candidates with coverage in the window")
+    for i, e in enumerate(windowed):
+        e["n"] = i + 1
 
-    if quiet:
-        background = _quiet_background(events, _verdicts)
-        sections["continuing"] = background
-        editor_meta["counts"]["continuing"] = len(background)
-        editor_meta["quiet_background"] = True
+    t0 = _time.time()
+    try:
+        result = briefing_evidence.generate(
+            windowed, view_name, view_desc, hours, previous_titles, previous_at,
+            chat=_evidence_chat, freshness=_source_freshness,
+            now=candidate_observed_at)
+    except briefing_evidence.PipelineError as exc:
+        raise BriefingGenerationError("now_pipeline", str(exc)) from exc
 
-    if not any(sections.values()):
-        # No defensible ongoing stories means no useful writer input. Keep the
-        # compact, deterministic fallback genuinely model-free.
-        prompt = None
-        briefing = _quiet_now_briefing(view_name, mode, view_id=view_id)
-        errors, validation_flags = validate_now_output(briefing, sections)
-        if errors:
-            raise BriefingGenerationError("now_validation",
-                                          " | ".join(errors[:6]))
-    else:
-        prompt = _build_now_prompt(sections, view_name, view_desc, mode,
-                                   datetime.utcnow(), threads=threads)
-        t0 = _time.time()
-        writer_prompt = prompt
-        first_errors = []
-        for attempt in range(2):
-            briefing = _normalize_now(
-                _generate_briefing([s for v in sections.values() for s in v],
-                                   view_name, view_desc, None, prompt=writer_prompt),
-                view_name)
-            if not briefing:
-                raise BriefingGenerationError("now_structure",
-                                              "writer ignored the Now section structure")
-            briefing = _frame_now_briefing(briefing, sections, mode)
-            errors, validation_flags = validate_now_output(briefing, sections)
-            if not errors:
-                editor_meta["writer_retries"] = attempt
-                if attempt:
-                    editor_meta["writer_first_validation_errors"] = first_errors
-                break
-            if attempt == 0:
-                # One bounded correction is allowed. It gets the original prompt
-                # plus the deterministic errors, not the rejected prose, and is
-                # never a silent rewrite or a second chance for an invalid body.
-                first_errors = errors
-                writer_prompt = (
-                    prompt + "\n\nVALIDATION FAILURE: the previous response broke these "
-                    "deterministic rules:\n- " + "\n- ".join(errors[:6]) +
-                    "\nReturn a new complete briefing that follows the original instructions. "
-                    "Include only nonempty sections and only the selected stories assigned to "
-                    "each section. Do not add placeholders or thread-derived bullets."
-                )
-                continue
-            raise BriefingGenerationError("now_validation",
-                                          " | ".join(errors[:6]))
-        editor_meta["elapsed_s"] = round(_time.time() - t0, 2)
+    briefing = result["briefing"]
+    selected = result["selected"]
+    evidence = {int(k): v for k, v in (result["evidence"] or {}).items()}
+    pmeta = result["meta"]
+    window_start = result["window_start"]
+    chosen = {c["n"] for c in selected}
+    by_n = {c["n"]: c for c in windowed}
+    labels = {n: temporal_label(by_n[n], evidence[n], window_start) for n in chosen}
 
-    generated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
-    selected = [s for v in sections.values() for s in v]
-    sources_payload = _now_sources_payload(events, sections)
+    # Map the pipeline's records onto the shapes the ⓘ panel already renders:
+    # verdicts carry the section, gate rejections carry why a story was dropped.
+    verdicts = []
+    for v in pmeta.get("verdicts") or []:
+        n = v["n"]
+        if n in chosen:
+            verdict = {"BROKE_IN_WINDOW": "new", "MATERIAL_UPDATE": "material",
+                       "ONGOING": "continuing"}[labels[n]]
+        elif v.get("include"):
+            continue  # dropped by the significance floor; listed as a gate reject
+        else:
+            verdict = "not_news"
+        verdicts.append({"n": n, "verdict": verdict, "reason": v.get("reason"),
+                         "title": v.get("title")})
+    gate_rejected = list(pmeta.get("freshness_rejected") or [])
+    for v in pmeta.get("verdicts") or []:
+        if v.get("include") and v["n"] not in chosen:
+            gate_rejected.append({"n": v["n"], "title": v.get("title"),
+                                  "wanted": "included",
+                                  "why": "significance floor (salience below 3)"})
+
+    temporal_counts = pmeta.get("counts") or {}
     meta = {
         "product": PRODUCT_NOW,
         "model": BRIEFING_MODEL,
-        "prompt": prompt,
-        "n_candidates": len(events),
+        "pipeline": "evidence-first/v1",
+        "window_hours": hours,
+        "n_candidates": pmeta.get("n_candidates"),
         "n_sources": len(selected),
-        "candidate_lookback_h": NOW_LOOKBACK_H,
-        # The delta baseline is the previous CANDIDATE CUTOFF, not its
-        # completion time. baseline_generated_at remains for continuity display.
         "candidate_observed_at": _utc_stamp(candidate_observed_at),
-        "baseline_observed_at": mode.get("baseline_at"),
-        "baseline_generated_at": prev_generated_at,
-        "baseline_kind": mode.get("baseline_kind") or baseline_kind,
-        "asof_reason": mode.get("asof_reason"),
-        "delta_mode": mode.get("mode"),
-        "delta_comprehensive": bool(mode.get("comprehensive")),
-        "discovery_floor": mode.get("discovery_floor"),
-        "quiet": quiet,
-        "counts": editor_meta.get("counts"),
-        "temporal_language_flags": validation_flags,
-        "editor_selection": editor_meta,
-        "continuity_titles": [
-            (s.get("title") or "")[:110] for s in (prev or {}).get("sources", [])[:8]
-        ] if prev else [],
-        "threads_used": [
-            {"title": t.get("title"), "first_seen": t.get("first_seen"),
-             "summary": t.get("summary")}
-            for t in (threads or []) if (t.get("status") or "active") == "active"
-        ],
+        "baseline_generated_at": previous_at,
+        # The freshness bar labels the baseline it compared against; for this
+        # product that is the previous briefing, not a candidate cutoff.
+        "baseline_observed_at": previous_at,
+        "baseline_kind": "headlines" if previous_titles else "none",
+        "asof_reason": None if previous_titles else "no_recent_previous",
+        "delta_mode": "since" if previous_titles else "asof",
+        "delta_comprehensive": bool(previous_titles),
+        "quiet": False,
+        # Legacy keys the template/freshness line still reads, mapped onto the
+        # server's labels so nothing in the UI has to change yet.
+        "counts": {"new": temporal_counts.get("broke", 0),
+                   "material": temporal_counts.get("material", 0),
+                   "continuing": temporal_counts.get("ongoing", 0)},
+        "temporal_counts": temporal_counts,
+        "flags": pmeta.get("flags") or [],
+        "problems": pmeta.get("problems") or [],
+        "salience_floor_dropped": pmeta.get("salience_floor_dropped", 0),
+        "stage": pmeta.get("stage") or {},
+        "prompts": result.get("prompts") or {},
+        "payload": result["payload"],
+        "editor_selection": {
+            "n_candidates": pmeta.get("n_candidates"),
+            "n_chosen": len(selected),
+            "fell_back": False,
+            "verdicts": verdicts,
+            "rejected": gate_rejected,
+            "counts": meta_counts(labels),
+        },
+        "continuity_titles": (previous_titles or [])[:8],
+        "threads_used": [],
         "briefing_chars": len(briefing),
-        "cache_ttl_s": NOW_FRESH_S,
+        "cache_ttl_s": now_ttl_s(view_id),
+        "elapsed_s": round(_time.time() - t0, 2),
     }
+    # Kept for replay/audit parity with the previous product.
+    meta["prompt"] = (meta["prompts"] or {}).get("writer")
+
     cache_key = now_cache_key(view_id)
+    sources_payload = _now_sources_payload(windowed, selected, evidence, window_start)
+    generated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     from models import get_user_db
     uc = get_user_db()
     uc.execute(
@@ -435,11 +464,18 @@ def _generate_now(view_id, trigger):
                             json.dumps(meta), generated_at, trigger=trigger,
                             product=PRODUCT_NOW)
     record_now_attempt(view_id, "ok", trigger=trigger)
-    # A quiet update says nothing new about storylines; running the thread
-    # updater on it would let "no changes" resolve or drop real threads.
-    if not quiet and should_update_threads(cache_key, trigger):
-        update_threads_async(cache_key, threads, briefing)
+    if should_update_threads(cache_key, trigger):
+        update_threads_async(cache_key, [], briefing)
     return briefing, sources_payload, generated_at, meta
+
+
+def meta_counts(labels):
+    """Section counts for the ⓘ panel, from the server's labels."""
+    out = {"new": 0, "material": 0, "continuing": 0}
+    for label in labels.values():
+        out[{"BROKE_IN_WINDOW": "new", "MATERIAL_UPDATE": "material",
+             "ONGOING": "continuing"}[label]] += 1
+    return out
 
 
 @bp.route("/api/now", methods=["GET", "POST"])
@@ -467,7 +503,7 @@ def api_now():
     stale = True
     if cached:
         age_s = _now_age_s(cached[2])
-        stale = age_s is None or age_s >= NOW_FRESH_S
+        stale = age_s is None or age_s >= now_ttl_s(view_id)
 
     if not is_worker:
         if not cached:
@@ -475,7 +511,7 @@ def api_now():
                 "product": PRODUCT_NOW, "briefing": None, "sources": [],
                 "error": "No Now briefing yet; the next scheduled update will write it",
                 "view": view_id or None, "cached": False, "stale": True,
-                **_now_freshness_fields(view_id, _next_now_run()),
+                **_now_freshness_fields(view_id, _next_now_run(view_id)),
             }
             if stream:
                 return _sse_now(payload)
@@ -489,6 +525,8 @@ def api_now():
     if cached and not refresh:
         if prewarm:
             from pipeline.prewarm_briefings import prewarm_due
+            # The scheduler decides WHEN to ask (slot parity); the server only
+            # decides whether the cached copy is too old to keep.
             needs = prewarm_due(cached[2], 3)
         else:
             needs = stale
@@ -533,7 +571,7 @@ def api_now():
             "sources": sources_payload,
             "article_count": len([s for s in sources_payload if s.get("chosen")]),
             "generated_at": generated_at,
-            "cache_ttl_s": NOW_FRESH_S,
+            "cache_ttl_s": now_ttl_s(view_id),
             "cached": False,
             "stale": False,
             "view": view_id or None,
@@ -546,7 +584,7 @@ def api_now():
             "delta_comprehensive": bool(meta.get("delta_comprehensive")),
             "quiet": bool(meta.get("quiet")),
             "counts": meta.get("counts"),
-            **_now_freshness_fields(view_id, _next_now_run()),
+            **_now_freshness_fields(view_id, _next_now_run(view_id, generated_at)),
         })
     finally:
         _finish_regen(cache_key)

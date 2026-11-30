@@ -191,6 +191,99 @@ def list_pending_notify() -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def weekly_digest(days: int = 7, con=None) -> dict:
+    """Aggregate the review workload into one readable block.
+
+    The per-item ask was answering the wrong question: candidates expire six
+    hours after queueing, so a DM that arrives overnight is worthless by the time
+    it is read. Fourteen days of data showed 123 escalations and 8 human
+    decisions. What actually changes a decision is the SHAPE of the block rate -
+    how much is the explainer falling back, how often the production gate is
+    stricter than the shadow approver - so that is what this returns.
+    """
+    owned = con is None
+    con = con or get_social_db()
+    since = f"-{int(days)} days"
+    try:
+        status = {r[0]: int(r[1]) for r in con.execute(
+            "SELECT status, count(*) FROM social_candidates "
+            "WHERE created_at >= datetime('now', ?) GROUP BY status", (since,))}
+
+        shadow = {r[0]: int(r[1]) for r in con.execute(
+            "SELECT COALESCE(s.decision,'(none)'), count(*) "
+            "FROM social_candidates c LEFT JOIN social_shadow s USING(cluster_id) "
+            "WHERE c.created_at >= datetime('now', ?) AND c.status='expired' "
+            "GROUP BY 1", (since,))}
+
+        kinds = {r[0]: int(r[1]) for r in con.execute(
+            "SELECT COALESCE(explanation_kind,'(none)'), count(*) "
+            "FROM social_candidates WHERE created_at >= datetime('now', ?) "
+            "AND status='expired' GROUP BY 1", (since,))}
+
+        topics = [(r[0], int(r[1])) for r in con.execute(
+            "SELECT COALESCE(topic_name,'?'), count(*) FROM social_candidates "
+            "WHERE created_at >= datetime('now', ?) AND status='expired' "
+            "GROUP BY 1 ORDER BY 2 DESC LIMIT 4", (since,))]
+
+        reviewed = {r[0]: int(r[1]) for r in con.execute(
+            "SELECT COALESCE(review_decision,'(none)'), count(*) FROM social_candidates "
+            "WHERE reviewed_at >= datetime('now', ?) GROUP BY 1", (since,))}
+
+        published = int(con.execute(
+            "SELECT count(*) FROM social_publications "
+            "WHERE published_at >= datetime('now', ?)", (since,)).fetchone()[0])
+
+        oldest = con.execute(
+            "SELECT count(*) FROM social_candidates WHERE status='pending'").fetchone()[0]
+        as_of = con.execute("SELECT datetime('now')").fetchone()[0]
+    finally:
+        if owned:
+            con.close()
+
+    blocked = status.get("expired", 0)
+    return {
+        "days": int(days),
+        "as_of": as_of,
+        "published": published,
+        "blocked": blocked,
+        "pending_now": int(oldest),
+        "approved_by_human": reviewed.get("approve", 0),
+        "rejected_by_human": reviewed.get("reject", 0),
+        "expired_unreviewed": status.get("expired", 0),
+        "blocked_reasons": {
+            "facts_fallback": kinds.get("facts", 0),
+            "shadow_said_stop": shadow.get("would_block", 0),
+            "other": max(0, blocked - kinds.get("facts", 0) - shadow.get("would_block", 0)),
+        },
+        "stricter_than_shadow": shadow.get("would_post", 0),
+        "top_topics": [{"topic": t, "blocked": n} for t, n in topics],
+    }
+
+
+def format_digest(summary: dict) -> str:
+    """One deterministic block. No model, so it cannot paraphrase a number."""
+    b = summary.get("blocked_reasons") or {}
+    topics = " \u00b7 ".join(f"{t['topic']} {t['blocked']}" for t in
+                              summary.get("top_topics") or []) or "none"
+    reviewed = (summary.get("approved_by_human", 0) + summary.get("rejected_by_human", 0))
+    lines = [
+        f"Last {summary.get('days', 7)} days to {str(summary.get('as_of'))[:16]} UTC",
+        f"Published {summary.get('published', 0)}   "
+        f"Blocked {summary.get('blocked', 0)}   "
+        f"Reviewed by you {reviewed}"
+        f" ({summary.get('approved_by_human', 0)} approved, "
+        f"{summary.get('rejected_by_human', 0)} rejected)",
+        f"Blocked because: explainer fell back to facts {b.get('facts_fallback', 0)} \u00b7 "
+        f"shadow said stop {b.get('shadow_said_stop', 0)} \u00b7 other {b.get('other', 0)}",
+        f"Gate refused {summary.get('stricter_than_shadow', 0)} items the shadow would have "
+        f"posted - that is the calibration number",
+        f"Most blocked topics: {topics}",
+        f"Waiting now: {summary.get('pending_now', 0)} \u00b7 "
+        f"https://gdeltmonitor.com/admin/social",
+    ]
+    return "\n".join(lines)
+
+
 def setting(key: str, default: str | None = None) -> str | None:
     con = get_social_db()
     row = con.execute("SELECT value FROM social_settings WHERE key=?", (key,)).fetchone()

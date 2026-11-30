@@ -17,6 +17,37 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-11-29 — Replace the per-candidate Bluesky ask with a weekly digest
+
+**What** — `GET /api/social/digest?days=N` (token-gated like `/api/social/pending`) returns an
+aggregate of the review workload plus a deterministic one-message rendering
+(`social_store.weekly_digest` / `format_digest`). The per-candidate notifier
+(`gdelt-social-notify.timer` on snambiar-linux) is disabled; a weekly
+`gdelt-social-digest.timer` posts one `system_alert`/`normal` inbox item, which beardy's triage lanes
+as "held" so it lands in the normal digest instead of paging.
+
+**Why** — Fourteen days of data: 82 published by auto mode, **123 candidates expired unreviewed**,
+and **8 human decisions**. The asks were 94% unanswered, and candidates expire six hours after
+queueing, so a DM that arrived overnight was worthless before it was read. Of the 123 blocks, 65 were
+the explainer falling back to the `facts` template (a formatting gate, not a safety one) and 25 the
+shadow approver also said stop — nothing to review. The one useful signal is that the production gate
+refused 85 items the shadow would have posted, which is a calibration question answered by a rate,
+not by approving an individual item. The digest answers that question once a week.
+
+**How it was verified** — `tests/test_social_digest.py` (5 deterministic tests, in-memory SQLite:
+window boundaries, reason split, topic ranking, publications in window, one-message length). Full
+suite 303 passed / 1 skipped / 0 failed. Live: `/api/social/digest?days=7` returns
+`published 50, blocked 68, stricter_than_shadow 47` and the endpoint refuses a request with no token
+(403). The digest service ran end-to-end and wrote inbox row 1013 with the rendered text intact.
+
+**Files** — `dashboard/social_store.py`, `dashboard/routes/social.py`,
+`tests/test_social_digest.py`, this file. On snambiar-linux: `beardy-core/scripts/gdelt_social_digest.py`
+and the `gdelt-social-digest.{service,timer}` units.
+
+**Notes** — Notifications stay available on demand via `/admin/social` and the `gdelt-social-review`
+skill; nothing about reviewing changed. The pipeline host must be reachable for the digest to fetch,
+and a failed fetch logs and exits without paging anyone — a weekly informational message should never
+become its own alert.
 ## 2026-11-29 — Put the article filter under the briefing; harden quiet feeds and writer failures
 
 **What** — The feed's time pills (3h/6h/24h/3d/7d/30d, plus English-only) moved from above the

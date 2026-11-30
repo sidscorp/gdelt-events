@@ -10,7 +10,7 @@ from flask_login import current_user, login_required
 from _paths import DATA_DIR
 from social_store import (
     init_social_db, list_candidates, list_pending_notify, list_shadow,
-    review_candidate, set_mode, status_summary,
+    format_digest, review_candidate, set_mode, status_summary, weekly_digest,
 )
 
 
@@ -104,6 +104,22 @@ def social_pending():
     # 5 min, and per-request schema DDL write txns collided with the
     # publisher's write bursts ("database is locked" at upsert, 2026-11-03).
     return jsonify({"candidates": list_pending_notify()})
+
+
+@bp.route("/api/social/digest")
+def social_digest():
+    """Weekly aggregate for the beardy digest timer. Same token auth as pending."""
+    token_file = DATA_DIR / ".social_notify_token"
+    expected = token_file.read_text(encoding="utf-8").strip() if token_file.exists() else ""
+    provided = request.headers.get("X-GDELT-Social-Token", "")
+    if not expected or not hmac.compare_digest(expected, provided):
+        return jsonify({"error": "forbidden"}), 403
+    try:
+        days = max(1, min(30, int(request.args.get("days", 7))))
+    except (TypeError, ValueError):
+        days = 7
+    summary = weekly_digest(days)
+    return jsonify({"summary": summary, "text": format_digest(summary)})
 
 
 @bp.route("/api/social/status")

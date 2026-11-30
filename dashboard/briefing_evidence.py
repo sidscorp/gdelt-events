@@ -57,6 +57,14 @@ _TIME_PHRASE = re.compile(
 MAX_BIG_PICTURE_PARAS = 3
 MAX_CANDIDATES = 40
 
+# How much of each story's own coverage the consolidation stage sees. This is
+# the evidence budget: the writer can only be as specific as the facts extracted
+# here, and a 2026-11-30 A/B measured what raising it does to detail.
+# Measured 2026-11-30 on three views: 4 x 300 -> 8 x 600 gave +15..55% length,
+# more stories and 50-65% more concrete figures, with zero validation problems.
+EVIDENCE_PER_STORY = 8
+EVIDENCE_DESC_CHARS = 600
+
 UNCERTAINTY_TEXT = {
     "corroborated": "agreed by more than one outlet",
     "single_source": "one outlet only - attribute it in plain English",
@@ -273,12 +281,12 @@ def consolidation_prompt(selected, previous, previous_at):
                 continue
             seen.add(url)
             idx += 1
-            if idx > 4:
+            if idx > EVIDENCE_PER_STORY:
                 break
             lines.append(
                 f"  COVERAGE {c['n']}.{idx} [{m.get('outlet') or 'source'}, "
                 f"crawled {_seen_age(m.get('crawled_at'), now) or '?'} ago] "
-                f"{m.get('title') or ''} — {(m.get('description') or '')[:300]}"
+                f"{m.get('title') or ''} — {(m.get('description') or '')[:EVIDENCE_DESC_CHARS]}"
             )
         blocks.append("\n".join(lines))
     return (
@@ -423,6 +431,19 @@ def filter_stale_sources(selected, evaluate):
     return kept, rejected
 
 
+def sort_by_salience(selected, evidence):
+    """Order stories by consequence, not by the editor's arrival order.
+
+    The editor's order is not salience order, and with more stories that showed:
+    an Asia briefing opened on a returning astronaut while a bus crash that killed
+    24 students sat fifth. Ordering here makes the writer's "lead with the most
+    consequential" rule actionable, and gives validation something to check.
+    """
+    return sorted(selected, key=lambda c: (-evidence[c["n"]]["salience"],
+                                           -int(c.get("n_sources") or 1),
+                                           c["n"]))
+
+
 # ---------------------------------------------------------------------------
 # Stage 4 - temporal, owned by the server
 # ---------------------------------------------------------------------------
@@ -444,7 +465,7 @@ TEMPORAL_TAG = {"BROKE_IN_WINDOW": "NEW", "MATERIAL_UPDATE": "MATERIAL UPDATE",
 # ---------------------------------------------------------------------------
 # Stage 5 - the writer
 # ---------------------------------------------------------------------------
-def _story_block(event, evidence, now, window_start):
+def _story_block(event, evidence, now, window_start, lead=False):
     facts = "\n".join(f"    - {f.get('text')} ({f.get('basis')})"
                       for f in evidence.get("facts") or [])
     claims = "\n".join(f"    - {c.get('who')} says: {c.get('claim')}"
@@ -454,7 +475,7 @@ def _story_block(event, evidence, now, window_start):
     first = _first_seen_dt(event)
     running = bool(first and first < window_start)
     return (
-        f"STORY {event['n']}\n"
+        f"STORY {event['n']}" + ("  [LEAD CANDIDATE: highest salience]" if lead else "") + "\n"
         f"  headline: {event.get('title')}\n"
         f"  first seen: {_seen_age(event.get('first_seen'), now) or 'unknown'}"
         f" ({'already running before the window' if running else 'broke inside the window'})\n"
@@ -473,7 +494,8 @@ def _story_block(event, evidence, now, window_start):
 def writer_prompt(selected, evidence, view_name, hours, previous, previous_at):
     now = datetime.utcnow()
     window_start = now - timedelta(hours=hours)
-    blocks = [_story_block(c, evidence[c["n"]], now, window_start) for c in selected]
+    blocks = [_story_block(c, evidence[c["n"]], now, window_start, lead=(i == 0))
+              for i, c in enumerate(selected)]
     compared = ("No previous briefing has been supplied for this run, so return an empty array."
                 if not previous else
                 "Compare against the previous briefing supplied below.")
@@ -531,8 +553,9 @@ def writer_prompt(selected, evidence, view_name, hours, previous, previous_at):
         "what_changed: only stories whose supplied material change is non-null. A story that "
         f"merely broke inside the window is not a change. {compared}\n"
         "cites: always the story's own id. Never cite a story that is not selected.\n"
-        "LEAD: the supplied salience score is the fact stage's consequence judgement. Lead with "
-        "the highest-salience story unless its evidence is materially weaker than another's.\n\n"
+        f"LEAD: open the briefing with STORY {selected[0]['n']} (marked LEAD CANDIDATE) unless its "
+        f"evidence is materially weaker than another's. The stories are supplied in descending "
+        f"salience order, and what_matters_now keeps that order.\n\n"
         + previous_block(previous, previous_at, now)
         + "STORIES:\n" + "\n\n".join(blocks)
     )
@@ -586,6 +609,15 @@ def validate(payload, selected, evidence, window_start):
         problems.append("no big_picture")
     if len(big) > MAX_BIG_PICTURE_PARAS:
         problems.append(f"big_picture has {len(big)} paragraphs, max {MAX_BIG_PICTURE_PARAS}")
+
+    # The lead must land on a story the fact stage judged most consequential.
+    ranked = [c["n"] for c in sorted(selected, key=lambda c: (
+        -evidence[c["n"]]["salience"], -int(c.get("n_sources") or 1), c["n"]))][:3]
+    if big and isinstance(big[0], dict):
+        lead_cites = set(big[0].get("cites") or [])
+        if lead_cites and not (lead_cites & set(ranked)):
+            problems.append(f"lead cites {sorted(lead_cites)} but must open on one of the three "
+                            f"most salient stories {ranked}")
 
     itemised = {i.get("id") for i in matters if isinstance(i, dict)}
     for para in big:
@@ -810,10 +842,11 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         if not selected:
             raise PipelineError("every selected story failed the source-freshness check")
 
-    # 3b - significance floor
+    # 3b - significance floor, then deterministic consequence order
     before = len(selected)
     selected = apply_salience_floor(selected, evidence)
     meta["salience_floor_dropped"] = before - len(selected)
+    selected = sort_by_salience(selected, evidence)
 
     # 4/5 - writer, with one bounded correction
     prompt_wri = writer_prompt(selected, evidence, view_name, hours, previous, previous_at)

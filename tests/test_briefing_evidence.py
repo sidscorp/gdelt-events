@@ -566,3 +566,55 @@ def test_an_empty_writer_answer_fails_without_spending_the_correction():
     else:
         raise AssertionError("an empty answer must fail closed")
     assert len(calls) == 3, "the correction call must not be spent"
+
+
+# --------------------------------------------------------------------------
+# consequence ordering and the lead
+# --------------------------------------------------------------------------
+def test_stories_are_ordered_by_salience_not_editor_order():
+    selected = [candidate(1), candidate(2), candidate(3)]
+    evidence = {1: {"salience": 3}, 2: {"salience": 5}, 3: {"salience": 3}}
+    ordered = be.sort_by_salience(selected, evidence)
+    assert [c["n"] for c in ordered] == [2, 1, 3]
+    assert be.sort_by_salience(selected, {1: {"salience": 3}, 2: {"salience": 3},
+                                         3: {"salience": 3}})[0]["n"] == 1
+
+
+def test_wider_coverage_breaks_a_salience_tie():
+    selected = [candidate(1, sources=1), candidate(2, sources=9)]
+    evidence = {1: {"salience": 4}, 2: {"salience": 4}}
+    assert [c["n"] for c in be.sort_by_salience(selected, evidence)] == [2, 1]
+
+
+def test_lead_must_open_on_one_of_the_most_salient_stories():
+    selected = [candidate(i) for i in range(1, 5)]
+    evidence = {1: {"salience": 5}, 2: {"salience": 4}, 3: {"salience": 4},
+                4: {"salience": 1}}
+    item = payload(big_picture=[{"text": "A minor thing leads.", "cites": [4]}],
+                   what_matters_now=[{"id": 4, "headline": "Minor",
+                                      "what_happened": "It happened.",
+                                      "why_it_matters": "It could matter.", "cites": [4]}])
+    problems, _ = be.validate(item, selected, evidence, WINDOW_START)
+    assert any("must open on one of the three most salient" in p for p in problems)
+
+    item["big_picture"][0]["cites"] = [1]
+    problems, _ = be.validate(item, selected, evidence, WINDOW_START)
+    assert not any("most salient" in p for p in problems)
+
+
+def test_generate_hands_the_writer_a_salience_ordered_list():
+    events = [candidate(1), candidate(2)]
+    responses = [
+        json.dumps([{"id": 1, "include": True, "priority": 1},
+                    {"id": 2, "include": True, "priority": 2}]),
+        json.dumps([ev(1, salience=3), ev(2, salience=5)]),
+        json.dumps(payload(big_picture=[{"text": "Lead.", "cites": [2]}],
+                           what_matters_now=[{"id": 2, "headline": "A story",
+                                              "what_happened": "It happened.",
+                                              "why_it_matters": "It could matter.",
+                                              "cites": [2]}])),
+    ]
+    chat, calls = scripted(responses)
+    result = be.generate(events, "Global News", "", 24, None, None, chat, now=NOW)
+    assert [c["n"] for c in result["selected"]] == [2, 1]
+    assert "[LEAD CANDIDATE: highest salience]" in calls[2]

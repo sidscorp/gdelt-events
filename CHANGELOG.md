@@ -17,6 +17,45 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-11-30 — More evidence per story, and a lead that follows consequence
+
+**What** — The consolidation stage now sees up to 8 member articles per story at 600 characters each
+(was 4 x 300). Stories are ordered by salience before the writer sees them, the highest-salience one
+is marked `[LEAD CANDIDATE]`, and validation fails a briefing whose lead cites none of the three most
+salient stories.
+
+**Why** — A force refresh of all 20 views made the briefings 19% shorter on average, and a controlled
+A/B on three views found the cause was not the padding fix alone: the editor picked 9 stories for
+geopolitics at 14:20 and 4 at 16:19 from the same 40 candidates, so length tracked one model's mood.
+Two levers were tested on identical snapshots. (1) Temperature 0 on selection and consolidation:
+**rejected — it made selection less repeatable** (7 stories one run, 11 the next, Jaccard 0.64 against
+0.71 at 0.1). gpt-oss-120b is a reasoning model; its variability is in the reasoning path, not
+sampling, so this lever does not exist. (2) More evidence per story: **adopted** — +15 to +55% length,
+more stories, and 50-65% more concrete figures across geopolitics, asia and ai-regulation, with zero
+validation problems. The extra stories are substantive (India's IPO market, Duterte's ICC trial, CAFTA
+3.0, von der Leyen on tech sovereignty), not filler.
+
+**How it was verified** — The A/B ran 12 generations across three views including deliberate repeats
+of each arm. Deeper evidence was adopted on those numbers. The extra volume then exposed a lead
+problem — with ten stories the Asia briefing opened on a returning astronaut while a bus crash that
+killed 24 students sat fifth — so ordering and the lead check were added and re-run on the same three
+views. Deterministic tests cover salience ordering, the tie-break on coverage, the lead rule in both
+directions, and that the writer receives the ordered list with the marker.
+
+The re-run is only a partial win and should be read as such. All three views produced zero validation
+problems and every lead opened on a salience-4 story (Israel's stabilisation force, Kim Jong-un's China
+visit, New York's chatbot-toy ban), so ordering and the lead rule work. But length did not improve
+consistently: geopolitics went 2,894/3,279 -> 3,281, 3,973 and 4,527 chars with 12 -> 19-27 figures,
+while asia (2,919 -> 2,640 and 3,120) and ai-regulation (2,948 -> 2,245) came in at or below baseline.
+**Run-to-run variance still dominates the evidence lever**, so "more detailed" is NOT established by
+this change; only "better ordered, better led, and no worse on validation".
+
+**Files** — `dashboard/briefing_evidence.py`, `tests/test_briefing_evidence.py`, this file.
+
+**Notes** — Do not retry temperature 0 as a stability fix; it is measured and it does not work on this
+model. Selection remains genuinely variable between runs, which is why the significance floor and the
+ordering are deterministic in code rather than asked for in a prompt. Cost delta is about
++$0.0004/briefing on the consolidation call.
 ## 2026-11-30 — Stop the briefing describing its own thinness
 
 **What** — Four changes to the evidence-first pipeline. (1) The significance floor no longer holds

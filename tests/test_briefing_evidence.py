@@ -532,3 +532,37 @@ def test_chat_retries_a_throttled_call(monkeypatch):
     assert text == "ok"
     assert calls["n"] == 2
     assert usage["completion_tokens"] == 1
+
+
+def test_an_editor_that_finds_nothing_still_produces_a_briefing():
+    """A quiet feed is not a failure. The pool is importance-ordered, so the top
+    candidate is the defensible one-story briefing instead of a permanent 503."""
+    events = [candidate(1), candidate(2)]
+    responses = [
+        json.dumps([{"id": 1, "include": False}, {"id": 2, "include": False}]),
+        json.dumps([ev(1)]),
+        json.dumps(payload()),
+    ]
+    chat, calls = scripted(responses)
+    result = be.generate(events, "Global News", "", 24, None, None, chat, now=NOW)
+    assert result["meta"]["editor_empty_fallback"] is True
+    assert [c["n"] for c in result["selected"]] == [1]
+    assert result["briefing"].startswith("## Global News — Now")
+
+
+def test_an_empty_writer_answer_fails_without_spending_the_correction():
+    events = [candidate(1)]
+    empty = {"big_picture": [], "what_matters_now": [], "what_changed": []}
+    responses = [
+        json.dumps([{"id": 1, "include": True, "priority": 1}]),
+        json.dumps([ev(1)]),
+        json.dumps(empty),
+    ]
+    chat, calls = scripted(responses)
+    try:
+        be.generate(events, "Global News", "", 24, None, None, chat, now=NOW)
+    except be.PipelineError as exc:
+        assert "nothing to substantiate" in str(exc)
+    else:
+        raise AssertionError("an empty answer must fail closed")
+    assert len(calls) == 3, "the correction call must not be spent"

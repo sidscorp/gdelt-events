@@ -761,7 +761,17 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
     selected, verdicts = parse_selection(
         _call("selection", prompt_sel, 3000, 0.1), events)
     if not selected:
-        raise PipelineError("editor selected no stories")
+        # The editor is allowed to find nothing worth covering, but that is a
+        # quiet feed, not a failure: take the top-ranked candidate (the pool is
+        # importance-ordered) and let the writer say what it can substantiate.
+        # Raising here made a narrow feed permanently unable to update.
+        fallback = dict(events[0])
+        fallback["_editor_fallback"] = True
+        selected = [fallback]
+        verdicts.append({"n": fallback["n"], "include": True, "priority": 1,
+                         "reason": "editor found nothing; top-ranked candidate",
+                         "title": (fallback.get("title") or "")[:110]})
+        meta["editor_empty_fallback"] = True
     meta["n_candidates"] = len(events)
     meta["verdicts"] = verdicts
 
@@ -816,6 +826,12 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         if not problems:
             meta["writer_attempts"] = attempt + 1
             break
+        if isinstance(payload, dict) and not (payload.get("what_matters_now")
+                                              or payload.get("big_picture")):
+            # The writer followed rule 9 and omitted every story. Re-sending the
+            # same prompt produces the same answer, so do not spend the one
+            # correction call on it: this feed has nothing substantiable now.
+            raise PipelineError("writer found nothing to substantiate")
         if attempt == 0:
             prompt_wri = (
                 prompt_wri

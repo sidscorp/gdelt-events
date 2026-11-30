@@ -42,9 +42,18 @@ from datetime import datetime, timedelta
 WINDOW_HOURS = 24            # what "what matters now" covers
 MAX_STORIES = 12             # hard cap; the editor is told not to hit it
 SALIENCE_FLOOR = 3           # 1-5, judged by consolidation
-FLOOR_MIN_KEPT = 6           # below this we keep low-salience stories rather
-                             # than ship a two-story briefing
 MAX_HEADLINE_CHARS = 110
+
+# The briefing describing its own thinness. Deliberately narrow: "police provided
+# no further details" is legitimate journalism about a source, "these stories
+# provided no verifiable factual details" is the product apologising for itself.
+_ABSENCE_META = re.compile(
+    r"no verifiable|not verifiable|no factual detail|provided no verifiable|"
+    r"lacked verifiable|without verifiable", re.I)
+
+# "in the last 24 hours" is our own window phrase, not a fact to verify.
+_TIME_PHRASE = re.compile(
+    r"\b\d+\s*(?:hours?|hrs?|days?|weeks?|months?|years?|minutes?|mins?)\b", re.I)
 MAX_BIG_PICTURE_PARAS = 3
 MAX_CANDIDATES = 40
 
@@ -157,9 +166,11 @@ def selection_prompt(candidates, view_name, view_desc, hours):
     rows = []
     for c in candidates:
         age = _seen_age(c.get("first_seen"), now) or "unknown"
+        desc = (c.get("description") or "").strip()
+        thin = "  [HEADLINE ONLY - no description]" if len(desc) < 40 else ""
         rows.append(
-            f"{c['n']}. [{c.get('n_sources') or 1} source(s), first seen {age}] "
-            f"{c.get('title')}\n   {(c.get('description') or '')[:200]}"
+            f"{c['n']}. [{c.get('n_sources') or 1} source(s), first seen {age}]{thin} "
+            f"{c.get('title')}\n   {desc[:200]}"
         )
     return (
         f"You are the editor of a news briefing covering the last {hours} hours. {topic}"
@@ -172,6 +183,9 @@ def selection_prompt(candidates, view_name, view_desc, hours):
         "historical reasons, not only policy or security reasons\n"
         "- clarity of the report: prefer stories whose central facts are stated plainly\n"
         "- advancing a situation the reader is following\n\n"
+        "Reject a [HEADLINE ONLY] candidate: if its entire content is a headline, there is "
+        "nothing to substantiate and writing about it produces a briefing that describes its "
+        "own thinness. The single exception is sole coverage of a clearly major event.\n\n"
         "Reject as not_news: section indexes, job ads, listicles, evergreen explainers, "
         "quote/profile pages, paywalls, routine police-blotter entries, lottery results, "
         "promotional or local-interest filler.\n\n"
@@ -347,20 +361,21 @@ def parse_evidence(raw, selected):
 # Stage 3b - the significance floor
 # ---------------------------------------------------------------------------
 def apply_salience_floor(selected, evidence):
-    """Drop low-salience stories, but never shrink the briefing to nothing.
+    """Keep the stories that clear the significance bar. Never pad to fill a shape.
 
-    The first iteration let the editor's free judgement swing between six and
-    nine stories for the same feed an hour apart. A fixed floor makes that
-    reproducible: keep salience >= 3 while at least FLOOR_MIN_KEPT remain,
-    then keep the best of what is left so the briefing is never a stub.
+    The floor exists to stop the editor's free judgement swinging between six and
+    nine stories for the same feed an hour apart. An earlier version also held a
+    minimum story count, which on a quiet feed re-admitted exactly the salience-1
+    headline-only items the floor had just rejected: one real story plus three
+    empty ones, and the writer then described the three empties as having "no
+    verifiable factual details". A one-story briefing is honest; six thin ones are
+    not, so the fallback keeps only the single best story.
     """
-    scored = []
-    for c in selected:
-        scored.append((evidence[c["n"]]["salience"], c))
-    keep = [c for s, c in scored if s >= SALIENCE_FLOOR]
-    if len(keep) < FLOOR_MIN_KEPT:
-        ordered = sorted(scored, key=lambda pair: -pair[0])
-        keep = [c for _s, c in ordered[:max(FLOOR_MIN_KEPT, len(keep))]]
+    keep = [c for c in selected if evidence[c["n"]]["salience"] >= SALIENCE_FLOOR]
+    if not keep:
+        ranked = sorted(selected, key=lambda c: (-evidence[c["n"]]["salience"],
+                                                 -int(c.get("n_sources") or 1)))
+        keep = ranked[:1]
     # preserve the editor's priority order
     order = {c["n"]: i for i, c in enumerate(selected)}
     keep = sorted(keep, key=lambda c: order[c["n"]])
@@ -488,7 +503,13 @@ def writer_prompt(selected, evidence, view_name, hours, previous, previous_at):
         "7. Attribute in plain English ('according to X', 'X said', 'officials reported'). Never "
         "print internal labels such as 'party claim source', 'single source' or 'corroborated' "
         "as if they were prose.\n"
-        "8. A number in a headline must be a number the story's facts support.\n\n"
+        "8. A number in a headline must be a number the story's facts support.\n"
+        "9. If a story's supplied facts do not let you write a substantive sentence, OMIT the "
+        "story. Never describe the absence of detail, and never write that a story 'provided no "
+        "verifiable factual details' or similar: that tells the reader about our inputs instead "
+        "of about the world. A shorter briefing is correct.\n"
+        "10. big_picture may cite only stories you also list in what_matters_now. Never append a "
+        "trailing sentence about other reports that did not make the list.\n\n"
         "Return ONLY this JSON object, no markdown, no code fence:\n"
         "{\n"
         '  "big_picture": [{"text": "<paragraph>", "cites": [<ids>]}, ...],\n'
@@ -524,7 +545,8 @@ def _entity_and_number_flags(text, corpus):
     flags = []
     corpus_norm = _norm(corpus)
     corpus_numbers = {n.replace(",", "") for n in re.findall(r"\d[\d,.]*", corpus)}
-    for number in set(re.findall(r"\b\d[\d,.]*[bmk]?\b", text or "")):
+    text = _TIME_PHRASE.sub(" ", text or "")
+    for number in set(re.findall(r"\b\d[\d,.]*[bmk]?\b", text)):
         base = number.rstrip("bmk").rstrip(".")
         if base in list("0123456789"):
             continue
@@ -565,6 +587,7 @@ def validate(payload, selected, evidence, window_start):
     if len(big) > MAX_BIG_PICTURE_PARAS:
         problems.append(f"big_picture has {len(big)} paragraphs, max {MAX_BIG_PICTURE_PARAS}")
 
+    itemised = {i.get("id") for i in matters if isinstance(i, dict)}
     for para in big:
         if not isinstance(para, dict):
             problems.append("big_picture entry is not an object")
@@ -572,6 +595,8 @@ def validate(payload, selected, evidence, window_start):
         for cite in para.get("cites") or []:
             if cite not in ids:
                 problems.append(f"big_picture cites unselected [{cite}]")
+            elif cite not in itemised:
+                problems.append(f"big_picture cites [{cite}], which what_matters_now omits")
         # The synthesis is where a manufactured connection or an invented actor
         # actually appears, so it gets the same source check as a story entry.
         cited = [ids[c] for c in para.get("cites") or [] if c in ids]
@@ -579,6 +604,14 @@ def validate(payload, selected, evidence, window_start):
             corpus = " \n ".join(story_corpus(c) for c in cited)
             flags += [f"big_picture: {flag}"
                       for flag in _entity_and_number_flags(para.get("text") or "", corpus)]
+
+    every_text = " ".join(str(p.get("text") or "") for p in big if isinstance(p, dict))
+    every_text += " " + " ".join(str(i.get(f) or "") for i in matters if isinstance(i, dict)
+                                 for f in ("headline", "what_happened", "why_it_matters"))
+    hit = _ABSENCE_META.search(every_text)
+    if hit:
+        problems.append(f"describes missing detail ('{hit.group(0)}') instead of omitting "
+                        "the story")
 
     seen = set()
     for item in matters:

@@ -157,11 +157,21 @@ def test_salience_floor_drops_low_salience_when_enough_remain():
     assert [c["n"] for c in kept] == list(range(1, 8))
 
 
-def test_salience_floor_never_shrinks_to_a_stub():
+def test_salience_floor_does_not_pad_a_quiet_briefing():
+    """One real story plus three empty ones is how the Europe briefing ended up
+    describing its own thinness; a short briefing is the honest answer."""
     selected = [candidate(i) for i in range(1, 5)]
-    evidence = {i: {"salience": 1} for i in range(1, 5)}
+    evidence = {1: {"salience": 4}, 2: {"salience": 1}, 3: {"salience": 1},
+                4: {"salience": 1}}
     kept = be.apply_salience_floor(selected, evidence)
-    assert len(kept) == 4
+    assert [c["n"] for c in kept] == [1]
+
+
+def test_salience_floor_falls_back_to_one_story_when_none_clear_the_bar():
+    selected = [candidate(1, sources=1), candidate(2, sources=9)]
+    evidence = {1: {"salience": 1}, 2: {"salience": 2}}
+    kept = be.apply_salience_floor(selected, evidence)
+    assert [c["n"] for c in kept] == [2], "highest salience, then widest coverage"
 
 
 def test_salience_floor_keeps_editor_order():
@@ -269,6 +279,44 @@ def test_validate_flags_an_invented_number_instead_of_blocking():
     problems, flags = be.validate(item, selected, {1: ev(1)}, WINDOW_START)
     assert problems == []
     assert any("headline number" in f for f in flags)
+
+
+def test_validate_rejects_a_lead_that_mentions_unlisted_stories():
+    """The Europe briefing appended 'other reports ... no verifiable details' about
+    three stories it had chosen not to itemise. The lead may only cite what it lists."""
+    selected = [candidate(1, title="Storm warning"), candidate(2, title="Lottery result")]
+    item = payload(big_picture=[{"text": "Other reports broke, without detail.",
+                                 "cites": [1, 2]}],
+                   what_matters_now=[payload()["what_matters_now"][0]])
+    problems, _ = be.validate(item, selected, {1: ev(1), 2: ev(2)}, WINDOW_START)
+    assert any("what_matters_now omits" in p for p in problems)
+
+
+def test_validate_rejects_a_briefing_that_describes_its_own_thinness():
+    selected = [candidate(1)]
+    item = payload()
+    item["big_picture"][0]["text"] = ("Other reports broke but provided no verifiable "
+                                      "factual details.")
+    problems, _ = be.validate(item, selected, {1: ev(1)}, WINDOW_START)
+    assert any("describes missing detail" in p for p in problems)
+
+
+def test_a_source_withholding_detail_is_not_flagged():
+    """Legitimate journalism about a source must stay allowed."""
+    selected = [candidate(1, title="Police statement")]
+    item = payload()
+    item["what_matters_now"][0]["what_happened"] = ("Police said the man was charged and "
+                                                    "provided no further details.")
+    problems, _ = be.validate(item, selected, {1: ev(1)}, WINDOW_START)
+    assert not any("describes missing detail" in p for p in problems)
+
+
+def test_the_window_phrase_is_not_treated_as_an_unsourced_number():
+    selected = [candidate(1)]
+    item = payload()
+    item["big_picture"][0]["text"] = "In the last 24 hours the storm warning was issued."
+    _problems, flags = be.validate(item, selected, {1: ev(1)}, WINDOW_START)
+    assert not any("24" in f for f in flags)
 
 
 def test_validate_flags_a_relationship_between_unrelated_stories():
@@ -444,3 +492,43 @@ def test_fresh_singleton_is_kept():
     selected = [candidate(1)]
     kept, rejected = be.filter_stale_sources(selected, _verdict(fresh=True, reason="current"))
     assert kept and not rejected
+
+
+# --------------------------------------------------------------------------
+# gateway throttling
+# --------------------------------------------------------------------------
+def test_chat_retries_a_throttled_call(monkeypatch):
+    """A 429 from the gateway used to surface as a 500 on the page."""
+    import io
+    import urllib.error
+    import urllib.request
+
+    import briefing
+
+    calls = {"n": 0}
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    body = json.dumps({"choices": [{"message": {"content": "ok"}}],
+                       "usage": {"prompt_tokens": 1, "completion_tokens": 1}}).encode()
+
+    def fake_urlopen(req, timeout=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise urllib.error.HTTPError(req.full_url, 429, "slow down", {}, None)
+        return Resp(body)
+
+    monkeypatch.setattr(briefing, "_get_openrouter_key", lambda: "k")
+    monkeypatch.setattr(briefing, "_briefing_gateway_url", lambda: "https://example.test/v1")
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(briefing.time, "sleep", lambda s: None)
+
+    text, usage = briefing._chat("prompt", max_tokens=10, temperature=0.2)
+    assert text == "ok"
+    assert calls["n"] == 2
+    assert usage["completion_tokens"] == 1

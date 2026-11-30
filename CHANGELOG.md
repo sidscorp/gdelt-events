@@ -17,6 +17,41 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-11-30 — Stop the briefing describing its own thinness
+
+**What** — Four changes to the evidence-first pipeline. (1) The significance floor no longer holds
+a minimum story count: it keeps stories at salience >= 3 and, if none clear the bar, exactly one. (2)
+The editor sees a `[HEADLINE ONLY - no description]` marker and is told to reject such candidates
+unless they are sole coverage of a major event. (3) The writer is told to omit any story whose facts
+do not support a substantive sentence, never to describe the absence of detail, and big_picture may
+cite only stories it also lists in what_matters_now. (4) `validate` fails a briefing that cites an
+off-list story in the lead or describes its own missing detail, and no longer treats "24 hours" as an
+unsourced number.
+
+**Why** — The Europe briefing read: "...claims of Russian air attacks on Ukrainian energy sites, a
+statement by President Trump to Poland, and a rise in European stocks ... but these stories provided
+no verifiable factual details." The cause was the floor's `FLOOR_MIN_KEPT = 6`: Europe had one real
+story at salience 4 and three salience-1 singletons with 62-125 character descriptions, so the floor
+re-admitted exactly the junk it had just rejected, and the writer — correctly refusing to assert
+anything — described the emptiness instead. That is the failure mode this redesign exists to prevent,
+reintroduced through a quota. One occurrence in the previous 85 briefings, so rare, but structurally
+reproducible on any quiet feed.
+
+**How it was verified** — New tests: floor does not pad (1 real + 3 empty -> 1), fallback picks one
+story not three, lead citing an unlisted story is rejected, self-describing thinness is rejected,
+"police provided no further details" stays allowed, and "24 hours" is not flagged as a number. Full
+suite 309 passed / 1 skipped / 0 failed. Live: Europe regenerated from 1,168 chars to 2,128 with four
+substantiated stories (Russian energy strikes with six regions and nine injured, Sarkozy conviction
+upheld, Kristersson's second term) and no meta-commentary.
+
+**Files** — `dashboard/briefing_evidence.py`, `tests/test_briefing_evidence.py`, this file.
+
+**Notes** — A short briefing is now the correct output for a quiet feed; do not "fix" that with a
+minimum count again. The same run also exposed a separate bug: a gateway 429 raised through
+`_chat` and became a 500 on the page, so `_chat` now retries 429/5xx three times honouring
+Retry-After, and `_generate_now` converts any remaining unexpected error into a recorded pipeline
+failure that keeps the previous briefing. That is in `dashboard/briefing.py`,
+`dashboard/routes/api_briefing.py` and `tests/test_briefing_evidence.py`.
 ## 2026-11-29 — Replace the per-candidate Bluesky ask with a weekly digest
 
 **What** — `GET /api/social/digest?days=N` (token-gated like `/api/social/pending`) returns an

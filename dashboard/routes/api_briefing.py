@@ -381,6 +381,14 @@ def _generate_now(view_id, trigger):
             now=candidate_observed_at)
     except briefing_evidence.PipelineError as exc:
         raise BriefingGenerationError("now_pipeline", str(exc)) from exc
+    except BriefingGenerationError:
+        raise
+    except Exception as exc:
+        # Anything that is not a pipeline verdict — a gateway failure that
+        # outlived its retries, a query error — must keep the previous briefing
+        # and be recorded. It became a 500 on the page for a throttled call.
+        raise BriefingGenerationError(
+            "now_pipeline", f"{type(exc).__name__}: {str(exc)[:200]}") from exc
 
     briefing = result["briefing"]
     selected = result["selected"]

@@ -353,10 +353,36 @@ def _chat(prompt: str, max_tokens: int, temperature: float,
         "Content-Type": "application/json",
         "Authorization": f"Bearer {key}",
     })
-    with urlopen(req, timeout=timeout) as resp:
-        body = json.loads(resp.read().decode("utf-8", "replace"))
+    # The gateway throttles per key, and a prewarm run plus a manual refresh can
+    # overlap. Without this, one 429 became a 500 on the page (2026-11-30).
+    import urllib.error
+
+    attempts = 3
+    for attempt in range(attempts):
+        try:
+            with urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8", "replace"))
+            break
+        except urllib.error.HTTPError as exc:
+            retryable = exc.code in (429, 500, 502, 503, 529)
+            if retryable and attempt + 1 < attempts:
+                wait = _retry_after_s(exc, default=2 * (attempt + 1) ** 2)
+                req_log.warning("gateway %s on briefing call, retrying in %ss",
+                                exc.code, wait)
+                time.sleep(wait)
+                continue
+            raise
     content = (body.get("choices") or [{}])[0].get("message", {}).get("content", "") or ""
     return content, (body.get("usage") or {})
+
+
+def _retry_after_s(exc, default: float) -> float:
+    """Seconds to wait from a Retry-After header, bounded so a run stays alive."""
+    try:
+        value = float((exc.headers or {}).get("Retry-After") or "")
+    except (TypeError, ValueError):
+        return default
+    return max(1.0, min(30.0, value))
 
 
 def _seen_age_label(value, now):

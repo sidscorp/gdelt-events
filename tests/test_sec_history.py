@@ -129,3 +129,49 @@ def test_busy_feed_preserves_financials(client):
     html = client.get("/sec-analysis?ticker=BIZ").text
     assert "Latest figures" in html
     assert "Recent coverage is temporarily unavailable" in html
+
+
+@pytest.mark.parametrize("warm_public_feed", [True, False])
+def test_unusable_matches_do_not_hide_linked_headlines(coverage, monkeypatch, warm_public_feed):
+    from flask import g
+    from routes import api_feed
+
+    connect = api_feed.get_db
+
+    def with_unusable_matches():
+        db = connect()
+        # More than the engine's two-page fetch buffer, all newer than the valid stories.
+        for i in range(12):
+            url, title = [
+                ("https://news.test/missing", None),
+                ("https://news.test/blank", "   "),
+                ("file:///news", "Unlinkable"),
+                ("https:///path", "Missing host"),
+            ][i % 4]
+            db.execute("""INSERT INTO gal_recent VALUES (?, ?, 'news.test', NULL, ?, NULL,
+                          'Northstar Labs', 'en')""", [url + str(i), 20261222150000 + i, title])
+        for i in range(5):
+            db.execute("""INSERT INTO gal_recent VALUES (?, ?, 'news.test', NULL, ?, NULL,
+                          'Northstar Labs', 'en')""",
+                       [f"https://news.test/story{i}", 20261222110000 + i, f"Earlier story {i}"])
+        return db
+
+    monkeypatch.setattr(api_feed, "get_db", with_unusable_matches)
+
+    def check_public_feed():
+        params = dict(q="Northstar Labs", hours=168, order="date", rollup=0, per_page=5)
+        with coverage.application.test_request_context("/api/articles", query_string=params):
+            g._req_phases = {}
+            data = api_feed.api_articles().get_json()
+            assert data["total"] == 18
+            assert data["articles"][0]["title"] == "Missing host"
+
+    if warm_public_feed:
+        check_public_feed()
+    with coverage.application.test_request_context("/sec-analysis"):
+        news = sec_analysis._news_for("Northstar Labs")
+    assert [a["title"] for a in news] == [
+        "Northstar Labs opens a new office", "Earlier story 4", "Earlier story 3",
+        "Earlier story 2", "Earlier story 1",
+    ]
+    check_public_feed()

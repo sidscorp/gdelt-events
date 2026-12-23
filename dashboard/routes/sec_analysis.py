@@ -347,7 +347,8 @@ def _news_for(company_name: str) -> list[dict] | None:
         query = name
     if not query or "%" in query or "_" in query:
         return []
-    params = dict(q=query, hours=NEWS_DAYS * 24, order="date", rollup=0, per_page=NEWS_LIMIT)
+    params = dict(q=query, hours=NEWS_DAYS * 24, order="date", rollup=0,
+                  per_page=NEWS_LIMIT, linked_headlines=1)
     with current_app.test_request_context("/api/articles", query_string=params):
         g.setdefault("_req_phases", {})  # Cache hits also record a phase.
         try:
@@ -357,8 +358,7 @@ def _news_for(company_name: str) -> list[dict] | None:
             return None
         if response.status_code != 200:
             return None
-        return [a for a in response.get_json()["articles"]
-                if a["url"].startswith(("https://", "http://")) and a.get("title")]
+        return response.get_json()["articles"]
 
 
 def _derive_rows(con, cik: int) -> dict:

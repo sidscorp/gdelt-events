@@ -2791,6 +2791,8 @@ def _build_daily_prompt(selected, view_name, view_desc, recap_date):
     """
     now = datetime.utcnow()
     period = daily_period_label(recap_date)
+    forecast_rule = (fulltext_fetch.SPECULATION_RULE + " "
+                     if any(s.get("bodies") for s in selected) else "")
     numbered = "\n".join(
         f"{s.get('n', i + 1)}. {_fmt_source(s, now=now)}"
         + (f"\n   (selected: {s['editor_reason']})" if s.get("editor_reason") else "")
@@ -2826,7 +2828,7 @@ def _build_daily_prompt(selected, view_name, view_desc, recap_date):
         f"TIME RULES: every date, weekday and time you write must be inside {recap_date} UTC or "
         f"explicitly marked as earlier context. Never write 'today', 'yesterday', 'this morning' "
         f"or 'last 24 hours' — the reader may open this archive weeks later. Use the concrete date.\n"
-        f"{_CERTAINTY_RULE}Use markdown.\n\n"
+        f"{_CERTAINTY_RULE}{forecast_rule}Use markdown.\n\n"
         f"Numbered sources:\n{numbered}"
     )
 

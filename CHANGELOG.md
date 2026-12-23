@@ -17,6 +17,21 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-23 — Cache-bust the dashboard security release
+
+**What** — Bump the service-worker shell cache (`gdelt-shell-v45`) and the script
+query versions for `dashboard.js` (v28), `markdown.js` (v36) and `portal.js` (v2).
+
+**Why** — Returning visitors must fetch the hardened scripts rather than the
+cached pre-release copies; the service worker serves static assets stale-while-
+revalidate and `portal.js` had no query version.
+
+**How it was verified** — Static inspection of the shipped templates and worker;
+the full offline suite passes with the new versions.
+
+**Files** — dashboard/static/sw.js, dashboard/templates/index.html,
+dashboard/templates/portal.html, CHANGELOG.md.
+
 ## 2026-12-23 — Look ahead to the next Now slot for each view (#75)
 
 **What** — The Now endpoint, prewarm plan and reader countdown use the next
@@ -35,21 +50,6 @@ tests/test_briefing_now_routes.py, tests/test_briefing_cadence.py,
 tests/cic/briefing-freshness.md, CHANGELOG.md.
 
 **Notes** — Measure maximum age by view, skip rate and cost over 24h after release.
-
-## 2026-12-23 — Cache-bust the dashboard security release
-
-**What** — Bump the service-worker shell cache (`gdelt-shell-v45`) and the script
-query versions for `dashboard.js` (v28), `markdown.js` (v36) and `portal.js` (v2).
-
-**Why** — Returning visitors must fetch the hardened scripts rather than the
-cached pre-release copies; the service worker serves static assets stale-while-
-revalidate and `portal.js` had no query version.
-
-**How it was verified** — Static inspection of the shipped templates and worker;
-the full offline suite passes with the new versions.
-
-**Files** — dashboard/static/sw.js, dashboard/templates/index.html,
-dashboard/templates/portal.html, CHANGELOG.md.
 
 ## 2026-12-23 — Validate briefing source-list links
 

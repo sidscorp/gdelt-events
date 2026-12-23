@@ -22,7 +22,7 @@ import briefing_evidence
 from briefing_evidence import temporal_label
 
 from db import get_db
-from pipeline.prewarm_briefings import cadence_hours, fresh_s, now_ttl_s
+from pipeline.prewarm_briefings import fresh_s, now_ttl_s, prewarm_due
 from briefing import (
     BRIEFING_MODEL,
     _build_daily_prompt, _chat,
@@ -547,10 +547,7 @@ def api_now():
     # ── scheduled generation ──
     if cached and not refresh:
         if prewarm:
-            from pipeline.prewarm_briefings import prewarm_due
-            # The scheduler decides WHEN to ask (slot parity); the server only
-            # decides whether the cached copy is too old to keep.
-            needs = prewarm_due(cached[2], 3)
+            needs = prewarm_due(cached[2], view=view_id)
         else:
             needs = stale
         if not needs:

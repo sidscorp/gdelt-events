@@ -8,6 +8,7 @@ countdown shown to the reader lands on a slot that will actually refresh.
 """
 from datetime import datetime, timedelta
 
+from pipeline import prewarm_briefings as prewarm
 from pipeline.prewarm_briefings import (
     CADENCE_HOURS, PRIORITY_VIEWS, SECONDARY_CADENCE_HOURS,
     cadence_hours, next_eligible_at, now_ttl_s, slot_runs,
@@ -40,11 +41,15 @@ def _eligible(view, generated):
     return nxt
 
 
-def test_countdown_for_a_secondary_view_waits_for_its_slot():
-    generated = datetime(2026, 11, 29, 9, 5)
+def test_countdown_for_a_secondary_view_waits_for_its_slot(monkeypatch):
+    monkeypatch.setattr(prewarm, "_local_utc_offset", lambda: timedelta(0))
+    generated = datetime(2026, 11, 29, 6, 5)
     nxt = _eligible("nih-news", generated)
-    # One slot before the TTL is up is the earliest the scheduler refreshes.
+    # A normal 06:05 generation must wait through the 09:00 priority slot.
     assert (nxt - generated) >= timedelta(hours=SECONDARY_CADENCE_HOURS - CADENCE_HOURS)
+    assert nxt == datetime(2026, 11, 29, 12)
+    # An off-slot 09:05 refresh expires at 15:05. Waiting until 18:00 is too late.
+    assert _eligible("nih-news", datetime(2026, 11, 29, 9, 5)) == nxt
 
 
 def test_countdown_for_a_priority_view_is_the_next_slot():

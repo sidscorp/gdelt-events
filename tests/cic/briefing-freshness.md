@@ -1,49 +1,26 @@
-# 071 — The briefing freshness line reports observations, not promises
+# Now briefing freshness (#71, #75)
 
-Issue: #71 — Freshness: honest briefing labels, recorded attempt outcomes, 3h prewarm cadence
+Use a populated fixture instance at `http://localhost:8016`. Read only.
 
-Target: `http://localhost:8016` (prod: `https://gdeltmonitor.com`)
-
-Baseline before this shipped: a 3h briefing that was 3h–6h old rendered
-`Generated 5h ago · Next update in any moment` — a promise the 5-runs-a-day schedule
-could not keep (8-hour overnight gap, 3-hour TTL). This script goes green only when the
-line reports what was observed instead.
-
-Read-only. Nothing here writes, submits or changes state beyond ordinary page loads.
-
-1. Load `{TARGET}/?hours=3` and wait for the briefing panel to appear.
-   EXPECT: the line under the briefing begins `Updated <age> ago` (e.g. `Updated 12m ago`),
-   followed by either `next ~HH:MM` (a 24-hour clock time in your local zone) or
-   `update overdue` or `last attempt <age> ago failed (<code>)`.
-
-2. Read that same line character by character for the word "moment".
-   EXPECT: the word does not appear. `any moment`, `in any moment` and
-   `Next update in any moment` are all failures.
-
-3. Load `{TARGET}/?view=nih-news&hours=3` (a niche view whose cache is usually hours or
-   days old; if this view has no cached briefing at all and the panel is hidden, use any
-   view whose briefing is visibly older than its window).
-   EXPECT: an age in hours or days, and either `update overdue` or
-   `last attempt … failed (<code>)` naming a short code such as `provider_unavailable`,
-   `timeout`, `busy` or `insufficient_articles`. No countdown, no promise.
-
-4. Open `{TARGET}/api/briefing?hours=3` in a new tab.
-   EXPECT: JSON containing `last_attempt_at`, `last_attempt_outcome`,
-   `consecutive_failures` and `next_eligible_at`. `last_attempt_outcome` is one of
-   `ok`, `skipped_fresh`, or a string starting `failed:`. On an instance that has never
-   run a generation (a fresh dev slice) all four may be `null` / `0` — that is the
-   "no observation yet" case, and step 1 must then show only the age.
-
-5. Open `{TARGET}/api/briefing?hours=24`. If `"stale": false`, return to the page.
-   EXPECT: `next_eligible_at` is a UTC timestamp later than `generated_at`, and the bar on
-   step 1 for that same view shows `next ~` followed by that stamp converted to your local
-   clock — not a countdown in minutes.
-
-6. Wait 60–90 seconds on the page from step 1 without reloading.
-   EXPECT: the age figure advances (e.g. `Updated 12m ago` → `Updated 13m ago`) and the
-   line never changes into a promise. The 15-second ticker updates the age only.
-
-FAIL if: the word "moment" appears in the line at any point; the line shows a countdown
-(`Next update in ~3h`) instead of a clock time or a stated reason; a combo past its TTL
-shows anything other than an age plus `update overdue` / `last attempt … failed (…)`; or
-the API lacks any of the four fields.
+1. Open `/` and `/?view=nih-news`. Compare the Now line on each page to
+   `/api/now` and `/api/now?view=nih-news`, respectively. Expect `Generated`
+   with the local generation time and either `Changes since` or the as-of label.
+   Reject relative promises such as “any moment” or “Next update in ~3h”.
+2. Check `last_attempt_at`, `last_attempt_outcome`, `consecutive_failures`,
+   `cache_ttl_s` and `next_eligible_at`. A fresh briefing shows `next ~HH:MM`
+   in the browser's time zone. Convert the UTC stamp before comparing.
+   The stamp must be strictly later than the time of the request.
+   - Global, US, Geopolitics & Conflict and AI use every trigger (3h, 10800s).
+   - Other curated views, including NIH, use every second trigger (6h, 21600s).
+   - With a UTC scheduler at exactly 12:00, expect 15:00 for global and
+     18:00 for NIH. A 09:10 global copy is due at noon. A skip is valid
+     only if the copy will still be fresh at the following eligible trigger.
+3. Across all curated Now views with successful scheduled attempts, check
+   that none reads `update overdue`. Record the view, generated time, last
+   attempt and next slot for any exception. Check again after the next run.
+4. On an expired fixture expect `update overdue` or `last attempt … failed (code)`
+   for a recorded failure. Wait 60–90 seconds across expiry and confirm
+   the ticker removes the next-time label without a reload.
+5. The old 3h, 6h, 24h, 72h, 168h and 720h windows are read-only.
+   For cached `/api/briefing?hours=24` expect a null `next_eligible_at`.
+   Apply the cadence checks to Now only. Daily Recap covers a completed UTC day.

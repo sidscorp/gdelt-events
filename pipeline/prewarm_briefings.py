@@ -6,7 +6,7 @@ from GDELT_BRIEFING_WORKER_TOKEN or data/.briefing_worker_token (host-local).
 Since the 2026-11-25 redesign there are exactly two products and no
 window-based combinations:
 
-  * **Now** — one per global/curated view, regenerated on the ~3h cadence. Its
+  * **Now** — one per view, every 3h for priority views and 6h for the rest. Its
     question is "what has changed since the previous successful Now briefing
     for this view?". The server owns the freshness decision (prewarm=1).
   * **Daily Recap** — one canonical recap per view per completed UTC day. The
@@ -14,7 +14,7 @@ window-based combinations:
     DAILY_LAG_S in the past, so ingestion lag is absorbed. The server's
     daily_recap_state row makes a repeat run a read, never a second model call.
 
-6h, 72h, 168h and 720h briefings are no longer generated. Their old cache rows
+3h, 6h, 24h, 72h, 168h and 720h windows are retired. Their old cache rows
 and history remain readable through GET /api/briefing.
 
 Combos are warmed on a small bounded thread pool - one worker per generation
@@ -38,7 +38,6 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
 from pathlib import Path
 
 # Products. A window briefing is 'window' (legacy, read-only), so these names
@@ -107,29 +106,15 @@ def slot_runs(view, at=None) -> bool:
 
 
 def next_eligible_at(view, generated_at=None, after=None):
-    """First slot at which this view may refresh again, as naive UTC."""
-    after = after or datetime.utcnow()
+    """First strictly future slot for this Now tier, as naive UTC.
+
+    Each tier's TTL equals its interval. Even a cache generated just now
+    expires by the slot after this one, so generated_at cannot defer it.
+    """
     slot = next_run_at(CADENCE_HOURS, after)
-    if slot is None:
-        return None
-    # prewarm_due() refreshes when the text would expire before the FOLLOWING
-    # run, so a briefing is eligible one slot before its TTL is up. Mirroring
-    # that here keeps the countdown from promising a slot the scheduler skips.
-    ttl_s = max(0, now_ttl_s(view) - CADENCE_HOURS * 3600)
-    generated = None
-    if generated_at:
-        try:
-            generated = datetime.strptime(generated_at, "%Y-%m-%d %H:%M:%S")
-        except (TypeError, ValueError):
-            generated = None
-    for _ in range(8):
-        if slot_runs(view, slot) and (generated is None
-                                      or (slot - generated).total_seconds() >= ttl_s):
-            return slot
-        # Advance explicitly: next_run_at() with an already-aligned slot returns
-        # that same slot, which would spin the loop instead of moving on.
-        slot = slot + timedelta(hours=CADENCE_HOURS)
-    return None
+    if not slot_runs(view, slot):
+        slot += timedelta(hours=CADENCE_HOURS)
+    return slot
 
 
 def fresh_s(hours) -> int:
@@ -444,27 +429,26 @@ def run_products(tasks, *, workers=None, stagger=STAGGER_S, busy_retries=1,
     return report
 
 
+def _local_utc_offset():
+    # Use one DST-aware sample. Subtracting two clock reads can put an
+    # exact trigger just before the minute that the reader should see.
+    return datetime.now().astimezone().utcoffset() or timedelta()
+
+
 def next_run_at(hours=None, after=None):
     """The next cadence slot that may refresh a Now briefing, as naive UTC.
 
-    The reader's freshness line counts down to the schedule, not to the TTL: a
-    run that lands before the TTL expires would skip the combo and leave the
-    text older than the line promised. Now runs on every slot (``hours`` is
-    kept for call-site compatibility with the retired window planner).
+    At a trigger boundary the current run is already in progress. Always
+    look ahead to the following trigger. next_eligible_at applies view parity.
+    ``hours`` is retained for callers of the legacy window planner.
 
     ``after`` is naive UTC, the convention used by briefing_cache.generated_at.
     """
-    # Exact local<->UTC offset for right now (whole minutes; DST-aware). Reading
-    # utcnow() and now() as two clock samples instead rounds to 11:59:59.999999
-    # at a minute boundary, which the bar then prints as "next ~11:59" for a
-    # 12:00 run.
-    tz_offset = datetime.now().astimezone().utcoffset() or timedelta()
+    tz_offset = _local_utc_offset()
     after_local = (after or datetime.utcnow()) + tz_offset
     slot = after_local.replace(minute=0, second=0, microsecond=0)
     slot -= timedelta(hours=slot.hour % CADENCE_HOURS)
-    if slot < after_local:
-        slot += timedelta(hours=CADENCE_HOURS)
-    return slot - tz_offset
+    return slot + timedelta(hours=CADENCE_HOURS) - tz_offset
 
 
 def daily_target_date(now=None, lag_s=DAILY_LAG_S):
@@ -489,27 +473,26 @@ def daily_combos(now=None):
     return [(view, date) for view in CURATED_VIEWS]
 
 
-def prewarm_due(generated_at, hours, now=None):
+def prewarm_due(generated_at, hours=None, now=None, *, view=None):
     """Whether this run must refresh, including expiry before the next run.
 
     ``generated_at`` and ``now`` are naive UTC, matching briefing_cache. A
     skipped combo is guaranteed to remain fresh until the next run that can
-    warm this window; an unreadable timestamp fails open to regeneration.
+    warm this view. Now callers supply a view (empty string for global).
+    Hours alone select the legacy window rules.
     """
-    from datetime import datetime
     now = now or datetime.utcnow()
     try:
         generated = datetime.strptime(generated_at, "%Y-%m-%d %H:%M:%S")
     except (TypeError, ValueError):
         return True
-    age_s = (now - generated).total_seconds()
-    ttl_s = fresh_s(hours)
-    if age_s >= ttl_s:
-        return True
-    next_run = next_run_at(hours, now)
-    if next_run is None:
-        return False
-    return age_s + (next_run - now).total_seconds() >= ttl_s
+    if view is None:
+        ttl_s = fresh_s(hours)
+        next_run = next_run_at(hours, now)
+    else:
+        ttl_s = now_ttl_s(view)
+        next_run = next_eligible_at(view, after=now)
+    return (next_run - generated).total_seconds() >= ttl_s
 
 
 def now_combos():
@@ -550,12 +533,12 @@ def cache_plan(now=None):
     for row in now_combos():
         generated_at = caches.get(row["key"])
         fresh = _fresh(generated_at, now_ttl_s(row["view"]))
-        if fresh:
-            action = "skip"
-        elif not slot_runs(row["view"], now_naive):
+        if not slot_runs(row["view"], now_naive):
             action = "off-slot"
-        else:
+        elif prewarm_due(generated_at, now=now_naive, view=row["view"]):
             action = "generate"
+        else:
+            action = "skip"
         plan.append({"product": PRODUCT_NOW, "key": row["key"], "view": row["view"],
                      "fresh": fresh, "action": action,
                      "cadence_h": cadence_hours(row["view"]),
@@ -595,8 +578,8 @@ def main():
     if args.plan:
         for row in plan:
             print(f"{row['action'].upper():8s} {row['key']}")
-        print(f"{len(plan)} product keys: {sum(r['fresh'] for r in plan)} fresh, "
-              f"{sum(not r['fresh'] for r in plan)} due")
+        print(f"{len(plan)} product keys: {sum(r['fresh'] for r in plan)} fresh now, "
+              f"{sum(r['action'] == 'generate' for r in plan)} due this run")
         return
 
     cap = regen_cap()

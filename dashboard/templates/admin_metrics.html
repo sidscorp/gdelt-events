@@ -41,10 +41,9 @@
     <h2>Readers</h2>
     {% if m.readers.ok %}{% set r = m.readers.data %}
     <div class="tiles">
-      <div><span>Visitors · 24h</span><strong>{{ r.d1.visitors }}</strong><small>{{ r.d1.views }} views</small></div>
-      <div><span>Visitors · 7d</span><strong>{{ r.d7.visitors }}</strong><small>{{ r.d7.views }} views</small></div>
-      <div><span>Visitors · 30d</span><strong>{{ r.d30.visitors }}</strong><small>{{ r.d30.views }} views</small></div>
-      <div><span>Returning · 30d</span><strong>{{ r.returning_30d }}</strong><small>seen on 2+ days</small></div>
+      <div><span>Visitor-days · 24h</span><strong>{{ r.d1.visitor_days }}</strong><small>{{ r.d1.views }} views</small></div>
+      <div><span>Visitor-days · 7d</span><strong>{{ r.d7.visitor_days }}</strong><small>{{ r.d7.views }} views</small></div>
+      <div><span>Visitor-days · 30d</span><strong>{{ r.d30.visitor_days }}</strong><small>{{ r.d30.views }} views</small></div>
       <div><span>Feed opened · 7d</span><strong>{% if r.feed_expand_7d.rate is not none %}{{ (r.feed_expand_7d.rate * 100)|round|int }}%{% else %}—{% endif %}</strong><small>{{ r.feed_expand_7d.expands }} of {{ r.feed_expand_7d.home_views }} home views</small></div>
     </div>
     {% set peak = [r.series|map(attribute='views')|max, 1]|max %}
@@ -61,7 +60,7 @@
       <div><h3>Came from</h3><ol>{% for k, n in r.sources %}<li>{{ k }} <em>{{ n }}</em></li>{% endfor %}</ol></div>
       <div><h3>Countries</h3><ol>{% for k, n in r.countries %}<li>{{ k }} <em>{{ n }}</em></li>{% endfor %}</ol></div>
     </div>
-    <p class="note">Source: pageview_log (30 days, pageview events only). Only the home dashboard sends this beacon, so event pages and /sec-analysis are not counted here (Cloudflare analytics covers them). Visitors = distinct hashed IPs. {{ r.bot_rows_30d }} bot/crawler rows excluded.</p>
+    <p class="note">Only the home dashboard sends this beacon. Each distinct hashed address counts once per UTC day, so one reader can contribute multiple visitor-days. Counts cover pageviews over the past 30 days. {{ r.bot_rows_30d }} bot/crawler rows excluded.</p>
     {% else %}{{ failed(m.readers) }}{% endif %}
   </section>
 

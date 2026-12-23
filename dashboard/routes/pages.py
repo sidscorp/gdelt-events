@@ -230,7 +230,7 @@ def _feed_groups(cards, hours, zone):
     """Keep first-seen group order and rank within groups, like renderFeed."""
     groups = {}
     local_zone = ZoneInfo(zone)
-    for card in cards:
+    for rank, card in enumerate(cards):
         try:
             # The feed serializes UTC crawl times as naive ISO strings.
             stamp = datetime.fromisoformat(card.get("timestamp") or "")
@@ -242,7 +242,7 @@ def _feed_groups(cards, hours, zone):
             if hours <= 24:
                 offset = local.strftime("%z")
                 label += f" {local:%H}:00 UTC{offset[:3]}:{offset[3:]}"
-        groups.setdefault(label, []).append(card)
+        groups.setdefault(label, []).append(dict(card, feed_rank=rank))
     return groups.items()
 
 
@@ -294,7 +294,7 @@ def index():
         og_image=f"{CANON_BASE}/static/og-card.png",
         ssr_articles=(feed or {}).get("articles"),
         ssr_total=(feed or {}).get("total"),
-        ssr_snap_key=f"snap2:feed:{view_id}|{hours}|1|importance|coverage|{zone}" if feed else None,
+        ssr_snap_key=f"snap2:feed:{view_id}|{hours}|1|importance|coverage|groups" if feed else None,
         ssr_briefing=briefing,
         ssr_briefing_key=f"{view_id}|now",
         ssr_briefing_generated_at=briefing_generated_at,

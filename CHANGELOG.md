@@ -69,7 +69,7 @@ tests/test_daily_bounds.py, tests/cic/event-card-canonical.md, CHANGELOG.md.
 
 **Why** — Repeated relative crawl stamps obscured time boundaries in batched feeds.
 
-**How it was verified** — Four failing SSR and Node parity cases now pass, including the repeated New York hour and a half-hour offset. 50 focused tests passed.
+**How it was verified** — Four failing SSR and Node parity cases now pass, including the repeated New York hour and a half-hour offset. 51 focused tests passed, including local regrouping with the network offline.
 
 **Files** — dashboard/routes/pages.py, dashboard/static/css/dashboard.css, dashboard/static/js/dashboard.js, dashboard/static/sw.js, dashboard/templates/index.html, requirements.txt, tests/e2e_smoke.mjs, tests/test_ssr_server.py, CHANGELOG.md.
 

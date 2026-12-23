@@ -565,7 +565,7 @@ function hoursLabel(h) {
   return { 3:'3h', 6:'6h', 24:'24h', 72:'3 days', 168:'7 days', 720:'30 days' }[h] || (h + 'h');
 }
 
-function renderArticle(a) {
+function renderArticle(a, rank = 0) {
   const reason = esc(a.importance?.explanation);
   const rankHtml = reason ? `<details class="rank-why">
     <summary title="${reason}">Why this rank?</summary>${reason}
@@ -620,7 +620,7 @@ function renderArticle(a) {
   }
 
   return `<li class="article">
-    <div class="article-row">
+    <div class="article-row" data-rank="${rank}" data-timestamp="${esc(a.timestamp)}">
       ${thumbHtml}
       <div class="article-body">
         <div class="article-header">
@@ -638,7 +638,7 @@ function renderArticle(a) {
 
 // Preserve the first occurrence of each group and the feed order within it.
 // Include UTC offsets to distinguish the two local hours when clocks go back.
-function renderFeed(cards, hours, timeZone) {
+function groupedMarkup(cards, hours, timeZone) {
   const hourly = Number(hours) > 0 && Number(hours) <= 24;
   const formatter = new Intl.DateTimeFormat('en-GB', {
     timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
@@ -655,11 +655,30 @@ function renderFeed(cards, hours, timeZone) {
       if (hourly) label += ` ${parts.hour}:00 UTC${offset}`;
     }
     if (!groups.has(label)) groups.set(label, []);
-    groups.get(label).push(renderArticle(card));
+    groups.get(label).push(card.html);
   }
   return Array.from(groups, ([label, rows]) =>
     `<li class="feed-group"><h3 class="feed-time">${esc(label)}</h3>
       <ul class="article-list">${rows.join('')}</ul></li>`).join('');
+}
+
+function renderFeed(cards, hours, timeZone) {
+  return groupedMarkup(cards.map((card, rank) => ({
+    timestamp: card.timestamp, html: renderArticle(card, rank),
+  })), hours, timeZone);
+}
+
+// The clock changes presentation only. Restore the original feed order before
+// merging or splitting groups, even when the only available copy is offline.
+function regroupFeed(list) {
+  const rows = Array.from(list.querySelectorAll('.article-row[data-rank]'));
+  if (!rows.length) return;
+  rows.sort((a, b) => Number(a.dataset.rank) - Number(b.dataset.rank));
+  const notice = list.querySelector('.feed-notice');
+  const cards = rows.map(row => ({
+    timestamp: row.dataset.timestamp, html: row.parentElement.outerHTML,
+  }));
+  list.innerHTML = (notice ? notice.outerHTML : '') + groupedMarkup(cards, state.hours, state.feedZone);
 }
 
 function renderPagination(data) {
@@ -699,7 +718,7 @@ function _feedSnapKey(overrides) {
     state.theme || state.domain || state.outlet || state.date_from || state.date_to || state.page > 1;
   if (hasFilters) return null;
   const ord = state.order === 'date' ? 'everything-' + state.sort : 'importance';
-  return `${SNAP_PREFIX}feed:${view}|${hours}|${state.en_only ? 1 : 0}|${ord}|coverage|${state.feedZone || 'UTC'}`;
+  return `${SNAP_PREFIX}feed:${view}|${hours}|${state.en_only ? 1 : 0}|${ord}|coverage|groups`;
 }
 
 // Now is view-scoped and product-scoped. No hours, ever.
@@ -754,6 +773,7 @@ function restoreFeedSnapshot() {
     if (!s.feed || Date.now() - s.ts > 6 * 3600 * 1000) return false; // skip if stale (>6h)
     const list = document.getElementById('articleList');
     list.innerHTML = s.feed;
+    regroupFeed(list);
     list.classList.remove('is-stale');
     list.dataset.snapKey = k;
     return true;
@@ -1818,7 +1838,7 @@ async function createPill() {
   tzSel.addEventListener('change', () => {
     localStorage.setItem('dashClockTz', tzSel.value);
     syncZone();
-    fetchArticles();
+    regroupFeed(document.getElementById('articleList'));
     tick();
   });
 })();
@@ -1833,6 +1853,8 @@ async function createPill() {
 restoreFeedUrl();
 if (document.getElementById('articleList').dataset.ssr !== '1') {
   restoreFeedSnapshot();
+} else if (document.getElementById('articleList').dataset.zone !== state.feedZone) {
+  regroupFeed(document.getElementById('articleList'));
 }
 initDailyRecapDrawer();
 // renderMatchProfile uses the FDA helpers from the next classic script.

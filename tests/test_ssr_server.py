@@ -204,3 +204,32 @@ def test_local_feed_groups_agree_in_ssr_and_browser(client, monkeypatch, hours, 
         assert 'class="article-time"' not in html
         assert re.findall(r'Server rendered story (\d)', html) == (
             ["1", "3", "2"] if len(labels) == 2 else ["1", "2", "3"])
+
+
+def test_zone_change_regroups_visible_articles_offline():
+    import subprocess
+
+    js = (_DASH / "static/js/dashboard.js").read_text()
+    script = js[js.index("function esc("):js.index("function renderPagination(")]
+    script += """
+      const assert = require('node:assert/strict');
+      const state = {hours: '72', feedZone: 'UTC'};
+      const rows = [0, 2, 1].map(i => ({
+        dataset: {rank: String(i), timestamp: '2026-11-01T0' + i + ':00:00'},
+        parentElement: {outerHTML: '<li>Story ' + i + '</li>'}
+      }));
+      const list = {dataset: {}, querySelectorAll: () => rows, querySelector: () => null};
+      const select = {value: 'UTC', addEventListener: (_, callback) => select.change = callback};
+      const document = {getElementById: id => id === 'clockTz' ? select : list};
+      const localStorage = {getItem() {}, setItem() {}};
+      function setInterval() {}
+      function fetchArticles() { throw new Error('offline'); }
+    """
+    script += js[js.index("(function initClock"):js.index("// Source tabs removed", js.index("(function initClock"))]
+    script += """
+      select.value = 'America/Los_Angeles';
+      select.change();
+      assert.match(list.innerHTML, /2026-10-31/);
+      assert.match(list.innerHTML, /Story 0.*Story 1.*Story 2/);
+    """
+    subprocess.run(["node", "-e", script], check=True)

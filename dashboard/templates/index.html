@@ -3,6 +3,10 @@
 {% block meta %}
 <meta name="description" content="{{ meta_desc }}">
 <link rel="canonical" href="{{ canonical }}">
+<link rel="alternate" type="application/rss+xml" href="/rss.xml" title="GDELT Monitor — All topics">
+{% if ssr_view and not ssr_view.startswith("custom-") %}
+<link rel="alternate" type="application/rss+xml" href="/rss/{{ ssr_view }}.xml" title="{{ page_title }}">
+{% endif %}
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="GDELT Monitor">
 <meta property="og:title" content="{{ page_title }}">

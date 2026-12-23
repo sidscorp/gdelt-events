@@ -76,6 +76,21 @@ tests/test_backfill_range.py, CHANGELOG.md.
 
 **Notes** — Rollback is confined to argument handling.
 
+## 2026-12-23 — Remove unused SEC rules from About styles (#37)
+
+**What** — Remove 45 .sec-* rules and their comments from about.css.
+
+**Why** — SEC financials loads its own stylesheet. About, Methodology
+and both Daily templates still loaded 4,476 bytes of unused CSS.
+
+**How it was verified** — The dead-selector test failed before removal.
+All 48 focused tests passed afterward. Compared the surviving CSS against
+main byte for byte, including the note form and td.up and td.down rules.
+
+**Files** — dashboard/static/css/about.css, tests/test_about_css.py, CHANGELOG.md.
+
+**Notes** — Visual checks on /about and /methodology are pending.
+
 ## 2026-12-23 — Explain Top stories and offer the full article feed (#12)
 
 **What** — Show the existing coverage, velocity and recency contributions on

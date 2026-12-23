@@ -19,15 +19,29 @@ MAX_FETCH_SECONDS = 5
 MAX_EXTRACTION_SECONDS = 60
 MAX_BODY_CHARS = 24000
 PROMPT_CHARS = 6000
-# Require reading or article access. Publishers also gate comments and rewards.
-PAYWALL = re.compile(
+
+ACCESS_REQUEST = (
     r"\b(?:subscribe|sign in|log in|register) (?:now )?to "
     r"(?:continue(?: reading)?|keep reading|read|unlock|access|view)"
-    # Short prompts must end here. Otherwise require an article-specific object.
-    r"(?:(?: (?:the rest|more|on))?(?=[.!…?:]|$)"
-    r"| (?:the rest of )?(?:(?:the|this) )?(?:full )?"
-    r"(?:article|story|report|content|analysis|post|piece)\b)"
-    r"|\bsubscribers? only|only available to subscribers|unlock this article", re.I | re.M)
+)
+PAYWALL = re.compile(
+    ACCESS_REQUEST + r" (?:the rest of )?(?:(?:the|this) )?(?:full )?"
+    r"(?:article|story|report|content|analysis|post|piece)\b"
+    r"|\bsubscribers? only|only available to subscribers|unlock this article", re.I)
+SHORT_REQUEST = re.compile(ACCESS_REQUEST + r"(?: (?:the rest|more|on))?(?=[.!…?:]|$)", re.I | re.M)
+DISCUSSION = re.compile(r"\b(?:comments?|discussion|conversation|replies|forum)\b", re.I)
+
+
+def _gates_article(block):
+    # An explicit article gate takes precedence. Interpret a bare heading
+    # such as "Sign in to continue" in the context of its own panel.
+    lines = "\n".join(line.strip() for line in " ".join(block).splitlines())
+    panel = lines.replace("\n", " ")
+    if PAYWALL.search(panel):
+        return True
+    if DISCUSSION.search(panel):
+        return False
+    return bool(SHORT_REQUEST.search(lines) or SHORT_REQUEST.search(panel))
 
 
 def enabled():
@@ -145,13 +159,8 @@ def extract(html):
     paragraphs = parser.paragraphs["article"] or parser.paragraphs["main"]
     text = "\n".join(dict.fromkeys(paragraphs))
     # Subscription controls often follow a substantial preview outside its paragraphs.
-    if PAYWALL.search(text):
+    if PAYWALL.search(text) or any(_gates_article(block) for block in parser.visible):
         return {"error": "paywall"}
-    for block in parser.visible:
-        # Check standalone headings as well as notices split across siblings.
-        segments = " ".join(block).replace(" \n", "\n").replace("\n ", "\n")
-        if PAYWALL.search(segments) or PAYWALL.search(" ".join(segments.split())):
-            return {"error": "paywall"}
     words = text.casefold().split()
     if len(words) < 80 or len(set(words)) < 35:
         return {"error": "too_short" if text else "no_article"}

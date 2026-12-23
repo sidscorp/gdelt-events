@@ -83,6 +83,7 @@ def test_do_not_join_multiple_teasers_or_use_hidden_text():
     "<button>Subscribe to unlock the rest of this story.</button>",
     "<button>Subscribe to read the rest of the article.</button>",
     "<section><h2>Subscribe to continue</h2><p>Already a subscriber? Sign in.</p></section>",
+    "<section><h2>Sign in to read this story</h2><p>Join the discussion below.</p></section>",
     "<section><h2>Subscribe to</h2><p>continue reading</p></section>",
 ])
 def test_paywall_outside_preview_paragraphs(notice):
@@ -96,6 +97,8 @@ def test_paywall_outside_preview_paragraphs(notice):
     "<button>Sign in to read more comments.</button>",
     "<button>Sign in to continue reading the comments.</button>",
     "<button>Sign in to unlock the rest of the comments.</button>",
+    "<section><h2>Sign in to continue</h2><p>Join the discussion below.</p></section>",
+    "<section><p>Sign in to continue</p><p>Read the comments below.</p></section>",
     "<footer hidden>Subscribe to continue reading</footer>",
     '<button aria-hidden="true">Sign in to read this story</button>',
     "<nav>Sign in to unlock rewards</nav>",

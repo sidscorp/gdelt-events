@@ -342,9 +342,10 @@ def test_fulltext_now_persists_editor_picks_only(users_db, client, monkeypatch):
     monkeypatch.setattr(route, "_fetch_now_events", lambda view: (events, "Global News", ""))
     pages = {events[0]["link"]: page("article"), events[1]["link"]: page("article"),
              "https://local.test/second": page("second"), "https://local.test/paywall": page("paywall")}
-    fetch = Mock(side_effect=pages.__getitem__)
-    monkeypatch.setattr(route.fulltext_fetch, "_download", fetch)
+    fetch = Mock(side_effect=lambda url, **kw: pages[url])
+    monkeypatch.setattr(route.fulltext_fetch, "_bounded_download", fetch)
     expected = pipeline_result(events)
+    expected["evidence"]["1"]["facts"][0]["text"] = "The Oak Street bridge reopens Monday."
     replies = [
         [{"id": 1, "include": True}, {"id": 2, "include": True}, {"id": 3, "include": False}],
         [dict(expected["evidence"]["1"], id=1)],
@@ -370,8 +371,11 @@ def test_fulltext_now_persists_editor_picks_only(users_db, client, monkeypatch):
             assert prompt == chat.call_args_list[1].args[0]
             assert "Oak Street" in prompt and "Mill Creek" in prompt
             assert "STORY 2 " not in prompt
+            assert "Oak Street" in meta["prompt"] == meta["prompts"]["writer"]
     monkeypatch.delenv("GDELT_BRIEFING_FULLTEXT")
     public = client.get("/api/briefing_meta?product=now")
     assert public.json["meta"]["fulltext"]["2"] == {"status": "insufficient_bodies", "usable": 1}
+    assert "prompt" not in public.json["meta"]
+    assert set(public.json["meta"]["prompts"]) == {"selection"}
     assert b"Oak Street" not in public.data and b"Mill Creek" not in public.data
     assert fetch.call_count == 4

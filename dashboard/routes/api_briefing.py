@@ -861,8 +861,8 @@ def api_daily_archive():
 
 @bp.route("/api/briefing_meta")
 def api_briefing_meta():
-    """Transparency: the exact inputs of the currently-cached briefing —
-    model, verbatim prompt, ranked sources, temporal classification. Public.
+    """Public briefing metadata. Full-text runs omit prompts containing
+    publisher text or derived evidence.
 
     ``product`` selects Now (default hours ignored), Daily (date required) or a
     legacy window. Read-only.

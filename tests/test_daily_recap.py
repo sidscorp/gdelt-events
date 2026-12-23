@@ -445,7 +445,7 @@ def test_daily_fulltext_uses_only_selected_in_day_reports(users_db, client, monk
     ) AS t(cluster_id, article_url, added_at)""")
     monkeypatch.setattr(briefing, "get_db", lambda: db)
     pages = {"https://paper.test/2": page("article"), "https://second.test/": page("second")}
-    monkeypatch.setattr(route.fulltext_fetch, "_download", pages.__getitem__)
+    monkeypatch.setattr(route.fulltext_fetch, "_bounded_download", lambda url, **kw: pages[url])
     prompts = []
 
     def write(selected, *args, prompt):
@@ -465,6 +465,7 @@ def test_daily_fulltext_uses_only_selected_in_day_reports(users_db, client, monk
             assert [b["url"] for b in meta["fulltext"]["2"]["bodies"]] == list(pages)
     public = client.get(f"/api/briefing_meta?product=daily&date={COMPLETED}")
     assert public.json["meta"]["fulltext"]["2"] == {"status": "ok", "usable": 2}
+    assert "prompt" not in public.json["meta"]
     assert b"Oak Street" not in public.data and b"Mill Creek" not in public.data
 
 

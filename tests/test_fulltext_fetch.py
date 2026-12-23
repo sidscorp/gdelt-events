@@ -36,7 +36,7 @@ def test_default_off(monkeypatch):
 def test_distinct_bodies_and_bounded_retries(monkeypatch):
     urls = [f"https://paper.test/{i}" for i in range(5)]
     fetch = MagicMock(side_effect=[page("article"), page("article"), TimeoutError(), page("second")])
-    monkeypatch.setattr(ft, "_download", fetch)
+    monkeypatch.setattr(ft, "_bounded_download", fetch)
     event = {"n": 3, "url": urls[0], "new_coverage": [{"url": u} for u in urls]}
     selected, meta = ft.enrich([event, event])
     assert [call.args[0] for call in fetch.call_args_list] == urls[:4]
@@ -73,3 +73,63 @@ def test_do_not_join_multiple_teasers_or_use_hidden_text():
     snippets = page("article").split("<p>Crews")[0] + "</article></main>"
     assert ft.extract(snippets * 3) == {"error": "multiple_articles"}
     assert "text" not in ft.extract(page("article").replace("<article>", "<article hidden>"))
+
+
+@pytest.mark.parametrize("notice", [
+    "<button>Subscribe to continue reading</button>",
+    "<aside>Subscribe to continue reading</aside>",
+    "<div>Sign in <strong>to keep reading</strong></div>",
+])
+def test_paywall_outside_preview_paragraphs(notice):
+    preview = page("article").replace("</article>", f"{notice}</article>")
+    assert ft.extract(preview) == {"error": "paywall"}
+
+
+def test_implicit_paragraph_end_keeps_all_prose():
+    article = page("article")
+    assert ft.extract(article.replace("</p>", "")) == ft.extract(article)
+
+
+def test_declared_publisher_charset(monkeypatch):
+    pool = MagicMock()
+    monkeypatch.setattr(ft.urllib3, "HTTPSConnectionPool", pool)
+    monkeypatch.setattr(ft.socket, "getaddrinfo", lambda *a, **kw: [(0, 0, 0, "", ("8.8.8.8", 0))])
+    response = pool.return_value.urlopen.return_value.__enter__.return_value
+    response.status = 200
+    response.headers = {"Content-Type": 'text/html; Charset="windows-1252"'}
+    html = page("article").replace("The city", "The city’s transit agency")
+    response.read.return_value = html.encode("cp1252")
+    assert ft._download("https://paper.test/encoded") == html
+
+
+def test_same_prompt_excerpt_with_different_credits_needs_another_body(monkeypatch):
+    common = page("article").replace("</article>", "<p>" + "prose " * 1100 + "</p></article>")
+    reports = [common.replace("</article>", f"<p>Credit {i}</p></article>") for i in (1, 2)]
+    fetch = MagicMock(side_effect=[*reports, page("second")])
+    monkeypatch.setattr(ft, "_bounded_download", fetch)
+    urls = [f"https://paper.test/{i}" for i in range(3)]
+    event = {"n": 1, "url": urls[0], "latest_coverage": [{"url": u} for u in urls[1:]]}
+    selected, records = ft.enrich([event])
+    assert [b["url"] for b in selected[0]["bodies"]] == [urls[0], urls[2]]
+    assert records["1"]["failures"] == [{"url": urls[1], "error": "duplicate_body"}]
+    assert "Mill Creek" in ft.prompt_block(selected[0])
+
+
+def test_overall_budget_stops_later_requests(monkeypatch):
+    fetch = MagicMock(return_value=page("article"))
+    monkeypatch.setattr(ft, "_bounded_download", fetch)
+    monkeypatch.setattr(ft, "MAX_EXTRACTION_SECONDS", 0)
+    event = {"n": 1, "url": "https://first.test", "latest_coverage": [{"url": "https://second.test"}]}
+    selected, records = ft.enrich([event])
+    fetch.assert_not_called()
+    assert not selected
+    assert records["1"]["failures"][0]["error"] == "deadline_exceeded"
+
+
+def test_wall_clock_deadline_stops_a_slow_worker(tmp_path, monkeypatch):
+    # Simulate a response which keeps making progress past the deadline.
+    worker = tmp_path / "slow.py"
+    worker.write_text("import time\nfor _ in range(50):\n    print('chunk', flush=True)\n    time.sleep(0.05)\n")
+    monkeypatch.setattr(ft, "__file__", str(worker))
+    with pytest.raises(TimeoutError):
+        ft._bounded_download("https://paper.test", timeout=0.3)

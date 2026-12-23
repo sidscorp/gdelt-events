@@ -18,8 +18,7 @@ import re
 import sqlite3
 from datetime import date, timedelta
 
-import duckdb
-from flask import Blueprint, current_app, g, render_template, request
+from flask import Blueprint, render_template, request
 
 from _paths import DATA_DIR
 from sec_explain import bars_takeaway, line_takeaway, observations
@@ -334,6 +333,9 @@ NEWS_DAYS = 7  # Stays within the indexed gal_recent window.
 
 def _news_for(company_name: str) -> list[dict] | None:
     """Search the resolved SEC name. None means the local feed was unavailable."""
+    import duckdb
+    from flask import current_app, g
+
     from routes.api_feed import api_articles
 
     # Headlines commonly omit the legal suffix. Keep a short or ambiguous

@@ -87,3 +87,13 @@ def test_topic_estimate_uses_complete_snapshot_and_respects_day_bounds():
         topic = {"cluster_id": "event", "variant_count": 3}
         articles._snapshot_reports(db, [topic])
         assert topic["report_label"] == "3 outlets · ~1 original report"
+
+
+@pytest.mark.parametrize("titles", [
+    (TITLE, TITLE + " today", TITLE + " Monday"),
+    (TITLE + " today", TITLE + " Monday", TITLE),
+])
+def test_inconsistent_matches_fall_back_regardless_of_url_order(titles):
+    event = card([member(i, title) for i, title in enumerate(titles)])
+    assert event.get("original_reports") is None
+    assert articles.compute_importance([event])[0]["importance"]["source_count"] == 3

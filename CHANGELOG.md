@@ -120,7 +120,7 @@ main byte for byte, including the note form and td.up and td.down rules.
 
 **Why** — A wire story repeated across twelve outlets could outrank three separate reports.
 
-**How it was verified** — Seven new cases failed before the change. All 94 focused tests passed. Twelve wire copies counted as one, three write-ups counted as three, and similar summaries remained separate. Both renderers showed the same counts.
+**How it was verified** — Seven new cases failed before the change. A non-transitive match also exposed URL-order dependence. All 96 focused tests passed, including both ambiguous orders. Twelve wire copies counted as one, three write-ups counted as three, and similar summaries remained separate. Both renderers showed the same counts.
 
 **Files** — dashboard/{articles,importance,wire_fingerprint,briefing,routes/api_briefing}.py, dashboard/static/js/dashboard.js, dashboard/templates/{index,methodology}.html, tests/test_{wire_fingerprint,importance,briefing_now_routes}.py, tests/cic/independent-reports.md, CHANGELOG.md.
 

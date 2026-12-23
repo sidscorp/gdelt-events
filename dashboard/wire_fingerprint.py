@@ -60,12 +60,18 @@ def count_reports(by_url, domain_for):
         fingerprint = _fingerprint(domain_for(member), member)
         if fingerprint is None:
             return None
-        matches = [group for group in reports
-                   if all(_same_report(fingerprint, other) for other in group)]
-        if len(matches) > 1:
-            return None  # ambiguous assignment: retain the existing score
-        if matches:
-            matches[0].add(fingerprint)
-        else:
+        match = None
+        for group in reports:
+            agreements = [_same_report(fingerprint, other) for other in group]
+            if not any(agreements):
+                continue
+            # A partial match or two possible groups are both ambiguous,
+            # regardless of which member of a near-copy chain arrived last.
+            if not all(agreements) or match is not None:
+                return None
+            match = group
+        if match is None:
             reports.append({fingerprint})
+        else:
+            match.add(fingerprint)
     return len(reports)

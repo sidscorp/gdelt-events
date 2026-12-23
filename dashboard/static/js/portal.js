@@ -44,7 +44,10 @@ async function createPillFromPortal() {
 
     const resp = await fetch('/api/pills', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || '',
+      },
       body: JSON.stringify(body),
     });
     const data = await resp.json();
@@ -74,6 +77,9 @@ async function createPillFromPortal() {
 
 async function deletePill(id, name) {
   if (!confirm('Delete "' + name + '"? This removes all matched articles.')) return;
-  await fetch('/api/pills/' + id, { method: 'DELETE' });
+  await fetch('/api/pills/' + id, {
+    method: 'DELETE',
+    headers: {'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || ''},
+  });
   document.getElementById('pill-' + id)?.remove();
 }

@@ -5,6 +5,7 @@ from pathlib import Path
 from flask import Blueprint, request, jsonify
 from flask_login import login_required, current_user
 
+from auth import csrf_required
 from db import get_db
 from models import (
     get_user_pills, create_pill, create_semantic_pill,
@@ -23,11 +24,19 @@ def api_pills_list():
 
 @bp.route("/api/pills", methods=["POST"])
 @login_required
+@csrf_required
 def api_pills_create():
-    data = request.get_json(silent=True) or {}
-    name = (data.get("name") or "").strip()
-    pill_type = data.get("pill_type", "keyword")
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "JSON object required"}), 400
 
+    name = data.get("name", "")
+    pill_type = data.get("pill_type", "keyword")
+    description = data.get("description", "")
+
+    if not all(isinstance(value, str) for value in (name, pill_type, description)):
+        return jsonify({"error": "Name, pill type and description must be strings"}), 400
+    name = name.strip()
     if not name or len(name) > 100:
         return jsonify({"error": "Name required (max 100 chars)"}), 400
 
@@ -37,7 +46,7 @@ def api_pills_create():
         return jsonify({"error": "Pill limit reached (10 per user) — delete one first"}), 400
 
     if pill_type == "semantic":
-        description = (data.get("description") or "").strip()
+        description = description.strip()
         if not description or len(description) < 10:
             return jsonify({"error": "Description must be at least 10 characters"}), 400
         if len(description) > 2000:
@@ -51,7 +60,7 @@ def api_pills_create():
         scan_days = data.get("scan_days", 60)
         try:
             scan_days = max(1, min(60, int(scan_days)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             scan_days = 60
 
         # Embed the description via Ollama
@@ -63,8 +72,8 @@ def api_pills_create():
             from embedder import embed_query
             vec = embed_query(description)
             embedding_blob = struct.pack(f"{len(vec)}f", *vec)
-        except Exception as e:
-            return jsonify({"error": f"Embedding service error: {e}"}), 503
+        except Exception:
+            return jsonify({"error": "Embedding service unavailable"}), 503
 
         pill_id = create_semantic_pill(
             current_user.id, name, description, embedding_blob, threshold,
@@ -74,7 +83,10 @@ def api_pills_create():
 
     # Keyword pill (default)
     keywords_raw = data.get("keywords", "")
-    scan_desc = data.get("scan_description", True)
+    try:
+        scan_desc = int(data.get("scan_description", True))
+    except (TypeError, ValueError, OverflowError):
+        return jsonify({"error": "Invalid scan_description"}), 400
 
     if isinstance(keywords_raw, str):
         keywords = [k.strip().lower() for k in keywords_raw.split(",") if k.strip()]
@@ -113,6 +125,7 @@ def api_pill_status(pill_id):
 
 @bp.route("/api/pills/<pill_id>", methods=["DELETE"])
 @login_required
+@csrf_required
 def api_pills_delete(pill_id):
     pill = get_pill(pill_id)
     if not pill:

@@ -119,18 +119,29 @@ function renderMd(text, opts) {
   return out.join('');
 }
 
+function _safeCitationLink(link) {
+  if (typeof link !== 'string' || !link ||
+      /[\x00-\x20\x7f-\x9f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"'<>\\]/.test(link)) return false;
+  return (link.startsWith('/') && !link.startsWith('//')) ||
+    /^https?:\/\/(?:[^/?#@]*@)?(?:\[[0-9a-f:.]+\]|[^:/?#@\[\]]+)(?::[0-9]*)?(?:[/?#]|$)/i.test(link);
+}
+
+function _mdAttr(s) {
+  return _mdEscape(s).replace(/"/g, '&quot;').replace(/'/g, '&#x27;');
+}
+
 // Turn [N] citation markers into clickable superscripts linking to the source's
 // event page (or article). The model only emits indices, so links can't be
 // hallucinated; out-of-range markers are left as plain text.
 function linkifyCitations(html, sources) {
-  if (!sources || !sources.length) return html;
+  if (!Array.isArray(sources) || !sources.length) return html;
   return html.replace(/\[(\d+)\]/g, (m, num) => {
     const s = sources[parseInt(num, 10) - 1];
-    if (!s || !s.link) return m;
-    const cnt = (s.n_sources && s.n_sources > 1) ? ` · ${s.n_sources} sources` : '';
-    const tip = ((s.outlet || 'source') + cnt + (s.title ? ' — ' + s.title : ''))
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
-    return `<sup class="cite"><a href="${s.link}" target="_blank" rel="noopener" title="${tip}">${num}</a></sup>`;
+    if (!s || typeof s !== 'object' || Array.isArray(s) || !_safeCitationLink(s.link)) return m;
+    const cnt = Number.isSafeInteger(s.n_sources) && s.n_sources > 1 ? ` · ${s.n_sources} sources` : '';
+    const outlet = typeof s.outlet === 'string' && s.outlet ? s.outlet : 'source';
+    const title = typeof s.title === 'string' && s.title ? ' — ' + s.title : '';
+    return `<sup class="cite"><a href="${_mdAttr(s.link)}" target="_blank" rel="noopener" title="${_mdAttr(outlet + cnt + title)}">${num}</a></sup>`;
   });
 }
 

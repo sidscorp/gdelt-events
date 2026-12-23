@@ -29,12 +29,14 @@
       <td>
         {% if not u.is_approved %}
         <form method="post" action="/admin/users/{{ u.id }}/approve">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button type="submit">Approve</button>
         </form>
         {% endif %}
         {% if not u.is_admin %}
         <form method="post" action="/admin/users/{{ u.id }}/reject"
               onsubmit="return confirm('Delete this user?')">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button type="submit" class="btn-reject">Remove</button>
         </form>
         {% endif %}

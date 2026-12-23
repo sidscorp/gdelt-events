@@ -6,6 +6,7 @@ import os
 
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
+from auth import csrf_required
 
 from _paths import DATA_DIR
 from social_store import (
@@ -65,6 +66,7 @@ def social_admin():
 
 @bp.route("/admin/social/<cluster_id>/review", methods=["POST"])
 @login_required
+@csrf_required
 def social_review(cluster_id):
     if not _admin_only():
         return jsonify({"error": "forbidden"}), 403
@@ -80,6 +82,7 @@ def social_review(cluster_id):
 
 @bp.route("/admin/social/mode", methods=["POST"])
 @login_required
+@csrf_required
 def social_mode():
     if not _admin_only():
         return jsonify({"error": "forbidden"}), 403

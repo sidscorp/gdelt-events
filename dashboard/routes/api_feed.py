@@ -291,12 +291,13 @@ def api_articles():
     """
     from flask import Response
     now = time.time()
-    key = _feed_cache_key()
+    custom_view = request.args.get("view", "").strip().startswith("custom-")
+    key = None if custom_view else _feed_cache_key()
     # warm=1 (used by pipeline/warm_feed.py) forces a recompute + re-store so the
     # cache stays warm; it does NOT affect the cache key (not in _FEED_KEYS), so
     # the page's normal request hits the freshly-stored entry.
     warming = request.args.get("warm") == "1"
-    hit = _feed_cache.get(key)
+    hit = _feed_cache.get(key) if key is not None else None
     if hit and hit[0] > now and not warming:
         g._req_phases["feed_cache"] = 0.0  # mark a cache hit in the log
         return Response(hit[1], mimetype="application/json")
@@ -311,7 +312,7 @@ def api_articles():
     cancel_timeout = _arm_statement_timeout(con)
     try:
         resp = _api_articles_inner(con)
-        if getattr(resp, "status_code", 200) == 200:
+        if key is not None and getattr(resp, "status_code", 200) == 200:
             _feed_cache[key] = (now + _FEED_TTL_S, resp.get_data())
             if len(_feed_cache) > _FEED_CACHE_MAX:
                 _feed_cache.pop(min(_feed_cache, key=lambda k: _feed_cache[k][0]), None)

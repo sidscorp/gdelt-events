@@ -96,7 +96,18 @@ _MD_BOLD = re.compile(r"\*\*([^*]+)\*\*")
 _MD_ITAL = re.compile(r"\*([^*\n]+)\*")
 _MD_LI = re.compile(r"^(?:[-*•‣▪–]|\d+[.)])\s+(.*)$")
 _MD_H = re.compile(r"^#{1,4}\s+(.*)$")
-_MD_CITE = re.compile(r"\[(\d+)\]")
+_MD_CITE = re.compile(r"\[([0-9]+)\]")
+_CITE_FORBIDDEN = re.compile(r"""[\x00-\x20\x7f-\x9f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"'<>\\]""")
+_CITE_ABSOLUTE = re.compile(
+    r"https?://(?:[^/?#@]*@)?(?:\[[0-9a-f:.]+\]|[^:/?#@\[\]]+)(?::[0-9]*)?(?:[/?#]|$)",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def _safe_citation_link(link):
+    if not isinstance(link, str) or not link or _CITE_FORBIDDEN.search(link):
+        return False
+    return (link.startswith("/") and not link.startswith("//")) or bool(_CITE_ABSOLUTE.match(link))
 
 
 def _md_inline(s, sources):
@@ -109,14 +120,25 @@ def _md_inline(s, sources):
     s = _MD_ITAL.sub(r"<em>\1</em>", s)
 
     def cite(m):
-        idx = int(m.group(1)) - 1
-        src = sources[idx] if 0 <= idx < len(sources) else None
-        if not src or not src.get("link"):
+        if not isinstance(sources, list):
             return m.group(0)
-        cnt = f" · {src['n_sources']} sources" if (src.get("n_sources") or 0) > 1 else ""
+        digits = m.group(1).lstrip("0")
+        if not digits or len(digits) > len(str(len(sources))):
+            return m.group(0)
+        idx = int(digits) - 1
+        src = sources[idx] if idx < len(sources) else None
+        if not isinstance(src, dict) or not _safe_citation_link(src.get("link")):
+            return m.group(0)
+        count = src.get("n_sources")
+        cnt = (
+            f" · {int(count)} sources"
+            if type(count) in (int, float) and 1 < count <= 2**53 - 1 and count == int(count)
+            else ""
+        )
+        outlet, title = src.get("outlet"), src.get("title")
         tip = html.escape(
-            (src.get("outlet") or "source") + cnt
-            + (f" — {src['title']}" if src.get("title") else ""),
+            (outlet if isinstance(outlet, str) and outlet else "source") + cnt
+            + (f" — {title}" if isinstance(title, str) and title else ""),
             quote=True,
         )
         link = html.escape(src["link"], quote=True)

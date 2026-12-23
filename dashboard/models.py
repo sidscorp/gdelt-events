@@ -34,6 +34,7 @@ def init_user_db():
             password_hash TEXT NOT NULL,
             is_approved INTEGER DEFAULT 0,
             is_admin INTEGER DEFAULT 0,
+            auth_version INTEGER NOT NULL DEFAULT 1,
             created_at TEXT DEFAULT (datetime('now'))
         );
 
@@ -97,6 +98,8 @@ def init_user_db():
             ON briefing_history (view_id, hours, generated_at DESC);
     """)
     # Migrate: add columns if missing (idempotent)
+    if "auth_version" not in {row["name"] for row in con.execute("PRAGMA table_info(users)")}:
+        con.execute("ALTER TABLE users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 1")
     _migrate_semantic_columns(con)
     _migrate_briefing_columns(con)
     _migrate_perf_table(con)
@@ -226,20 +229,35 @@ def _migrate_perf_table(con):
 # ---------------------------------------------------------------------------
 
 def create_user(email: str, display_name: str, password: str) -> int:
-    con = get_user_db()
-    is_first = con.execute("SELECT count(*) FROM users").fetchone()[0] == 0
-    cur = con.execute(
-        "INSERT INTO users (email, display_name, password_hash, is_approved, is_admin) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (email.lower().strip(), display_name.strip(),
-         generate_password_hash(password),
-         1 if is_first else 0,
-         1 if is_first else 0),
+    return _insert_user(email, display_name, password)
+
+
+def register_user(email: str, display_name: str, password: str) -> dict | None:
+    bootstrap_email = os.environ.get("GDELT_BOOTSTRAP_ADMIN_EMAIL", "").strip().lower()
+    uid = _insert_user(
+        email, display_name, password,
+        bootstrap=bool(bootstrap_email and email.strip().lower() == bootstrap_email),
+        ignore_duplicate=True,
     )
-    con.commit()
-    uid = cur.lastrowid
-    con.close()
-    return uid
+    return get_user_by_id(uid) if uid is not None else None
+
+
+def _insert_user(email, display_name, password, *, bootstrap=False, ignore_duplicate=False):
+    password_hash = generate_password_hash(password)
+    con = get_user_db()
+    try:
+        duplicate_clause = " ON CONFLICT(email) DO NOTHING" if ignore_duplicate else ""
+        cur = con.execute(
+            "INSERT INTO users (email, display_name, password_hash, is_approved, is_admin) "
+            "SELECT ?, ?, ?, grant_admin, grant_admin FROM "
+            "(SELECT ? AND NOT EXISTS (SELECT 1 FROM users) AS grant_admin) WHERE 1"
+            + duplicate_clause,
+            (email.lower().strip(), display_name.strip(), password_hash, bootstrap),
+        )
+        con.commit()
+        return cur.lastrowid if cur.rowcount else None
+    finally:
+        con.close()
 
 
 def authenticate(email: str, password: str) -> dict | None:
@@ -282,15 +300,6 @@ def reject_user(user_id: int):
     con.execute("DELETE FROM users WHERE id = ? AND is_admin = 0", (user_id,))
     con.commit()
     con.close()
-
-
-def email_exists(email: str) -> bool:
-    con = get_user_db()
-    row = con.execute(
-        "SELECT 1 FROM users WHERE email = ?", (email.lower().strip(),)
-    ).fetchone()
-    con.close()
-    return row is not None
 
 
 # ---------------------------------------------------------------------------

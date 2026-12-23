@@ -16,6 +16,7 @@
 
 <h2>Display Name</h2>
 <form method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <input type="hidden" name="action" value="change_name">
   <label>Name</label>
   <input type="text" name="display_name" value="{{ current_user.display_name }}" required>
@@ -24,6 +25,7 @@
 
 <h2>Change Password</h2>
 <form method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <input type="hidden" name="action" value="change_password">
   <label>Current password</label>
   <input type="password" name="current_password" required>
@@ -33,6 +35,10 @@
 </form>
 
 <div class="links">
-  <a href="/">Dashboard</a> · <a href="/portal">My Pills</a> · <a href="/logout">Logout</a>
+  <a href="/">Dashboard</a> · <a href="/portal">My Pills</a> ·
+  <form method="post" action="/logout" style="display:inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit">Logout</button>
+  </form>
 </div>
 {% endblock %}

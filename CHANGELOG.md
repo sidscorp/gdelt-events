@@ -17,6 +17,81 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-23 — Cache-bust the dashboard security release
+
+**What** — Bump the service-worker shell cache (`gdelt-shell-v45`) and the script
+query versions for `dashboard.js` (v28), `markdown.js` (v36) and `portal.js` (v2).
+
+**Why** — Returning visitors must fetch the hardened scripts rather than the
+cached pre-release copies; the service worker serves static assets stale-while-
+revalidate and `portal.js` had no query version.
+
+**How it was verified** — Static inspection of the shipped templates and worker;
+the full offline suite passes with the new versions.
+
+**Files** — dashboard/static/sw.js, dashboard/templates/index.html,
+dashboard/templates/portal.html, CHANGELOG.md.
+
+## 2026-12-23 — Validate briefing source-list links
+
+**What** — Reuse the inline citation URL allowlist and href escaping for
+coverage popovers and editorial candidate rows.
+
+**Why** — Invalid destinations should display as plain source text.
+
+**How it was verified** — Offline source-list contracts using the shipped
+dashboard scripts, plus citation, SSR and briefing regression tests.
+
+**Files** — dashboard/static/js/dashboard.js, tests/js/source_links.mjs,
+tests/test_source_links.py.
+
+## 2026-12-23 — Validate briefing citation destinations
+
+**What** — Apply the same URL allowlist and attribute escaping to server- and
+client-rendered inline citations. Pin Werkzeug to 3.1.9.
+
+**Why** — Invalid destinations should leave a plain citation marker, not become
+clickable links. The Werkzeug update addresses GHSA-g6x2-hccm-hh4m.
+
+**How it was verified** — Offline citation parity checks against the shipped
+JavaScript and server renderer, plus existing SSR and briefing regressions.
+
+**Files** — dashboard/routes/pages.py, dashboard/static/js/markdown.js,
+tests/test_citation_links.py, tests/js/citation_links.mjs, requirements.txt.
+
+## 2026-12-23 — Harden dashboard identity and browser writes
+
+**What** — Require CSRF tokens for signed-in writes, make logout POST-only, bound
+failed-login attempts, version login credentials, and require explicit admin bootstrap.
+
+**Why** — An active browser session should not authorize unsolicited writes, old
+credentials should not survive a password change, and public registration should
+not grant operator privileges by default.
+
+**How it was verified** — Offline auth and pill route contracts with synthetic users.
+
+**Files** — Dashboard auth/models, account/admin/social/pill routes and browser
+controls; auth and pill route tests.
+
+**Notes** — Existing unversioned sign-ins must log in again. Set
+`GDELT_COOKIE_SECURE=0` only for local HTTP development; HTTPS is the default.
+Login and registration forms remain outside the CSRF check.
+
+## 2026-12-23 — Isolate custom-pill feeds and validate pill creation
+
+**What** — Custom-pill feeds bypass the shared cache. Pill creation rejects malformed
+input and returns a generic response when embedding is unavailable.
+
+**Why** — Custom feeds depend on the current user's ownership, and API errors should
+not expose backend diagnostics.
+
+**How it was verified** — Offline route tests with synthetic SQLite users, a stubbed
+feed query, and a stubbed embedder.
+
+**Files** — `dashboard/routes/api_feed.py`, `dashboard/routes/api_pills.py`,
+`tests/test_pill_isolation.py`, `CHANGELOG.md`.
+
+**Notes** — Curated-view caching and its warm refresh are unchanged.
 ## 2026-11-30 — More evidence per story, and a lead that follows consequence
 
 **What** — The consolidation stage now sees up to 8 member articles per story at 600 characters each

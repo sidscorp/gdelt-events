@@ -33,20 +33,37 @@ function openSourceArticles() {
   }
 }
 
+function briefingSourceRows(sources) {
+  return Array.isArray(sources)
+    ? sources.map(s => s && typeof s === 'object' && !Array.isArray(s) ? s : {})
+    : [];
+}
+
+function briefingSourceTitle(source, fallback = '') {
+  return (typeof source.title === 'string' && source.title) ||
+    (typeof source.link === 'string' && source.link) || fallback;
+}
+
+function renderBriefingSource(source, fallback) {
+  const title = esc(briefingSourceTitle(source, fallback));
+  if (typeof _safeCitationLink !== 'function' || typeof _mdAttr !== 'function' ||
+      !_safeCitationLink(source.link)) return title;
+  return `<a href="${_mdAttr(source.link)}" target="_blank" rel="noopener">${title}</a>`;
+}
+
 // A briefing is deliberately concise, but the reader should be able to inspect
 // its editorial breadth without leaving the page.  Sources arrive with the
 // briefing SSE payload; `chosen` is persisted by the editor pass.
 function setBriefingCoverage(sources, quiet) {
   const host = document.getElementById('briefingCoverage');
   if (!host) return;
-  const candidates = Array.isArray(sources) ? sources : [];
+  const candidates = briefingSourceRows(sources);
   if (!candidates.length) { host.innerHTML = ''; return; }
   const selected = candidates.filter(s => s.chosen);
   const eventList = rows => rows.map(s => {
-    const title = esc(s.title || s.link || 'Untitled event');
-    const outlet = esc(s.outlet || 'source');
-    const sourcesLabel = s.n_sources > 1 ? ` · ${s.n_sources} sources` : '';
-    const link = s.link ? `<a href="${esc(s.link)}" target="_blank" rel="noopener">${title}</a>` : title;
+    const outlet = esc(typeof s.outlet === 'string' && s.outlet || 'source');
+    const sourcesLabel = s.n_sources > 1 ? ` · ${esc(String(s.n_sources))} sources` : '';
+    const link = renderBriefingSource(s, 'Untitled event');
     const latest = Array.isArray(s.latest_coverage) ? s.latest_coverage : [];
     const evidence = latest.length
       ? `<details class="coverage-latest"><summary>Latest coverage (${latest.length})</summary><ul>` +
@@ -914,12 +931,13 @@ async function showBriefingInfo() {
   }
   const m = data.meta || {};
   const age = data.age_s != null ? (data.age_s < 90 ? `${data.age_s}s ago` : `${Math.round(data.age_s / 60)}m ago`) : '?';
-  const srcRows = (data.sources || []).map(s =>
-    `<tr><td style="text-align:right;color:var(--text-tertiary);padding-right:.5rem;">${s.n}</td>` +
-    `<td style="padding-right:.5rem;white-space:nowrap;color:var(--accent-brand);">${s.n_sources || 1}&times;</td>` +
-    `<td style="padding-right:.5rem;white-space:nowrap;color:var(--text-tertiary);">${esc(s.discovery || '')}` +
-    (s.new_coverage_count ? ` +${s.new_coverage_count}` : '') + `</td>` +
-    `<td><a href="${esc(s.link)}" target="_blank" rel="noopener">${esc(s.title || s.link)}</a></td></tr>`
+  const sources = briefingSourceRows(data.sources);
+  const srcRows = sources.map(s =>
+    `<tr><td style="text-align:right;color:var(--text-tertiary);padding-right:.5rem;">${esc(String(s.n ?? ''))}</td>` +
+    `<td style="padding-right:.5rem;white-space:nowrap;color:var(--accent-brand);">${esc(String(s.n_sources || 1))}&times;</td>` +
+    `<td style="padding-right:.5rem;white-space:nowrap;color:var(--text-tertiary);">${esc(String(s.discovery || ''))}` +
+    (s.new_coverage_count ? ` +${esc(String(s.new_coverage_count))}` : '') + `</td>` +
+    `<td>${renderBriefingSource(s)}</td></tr>`
   ).join('');
   const cont = (m.continuity_titles || []).map(t => `<li>${esc(t)}</li>`).join('');
   const threads = (m.threads_used || []).map(t =>
@@ -930,8 +948,8 @@ async function showBriefingInfo() {
   // only place a reader can see the judgement rather than just its result.
   const ed = m.editor_selection || null;
   const titleOf = n => {
-    const s = (data.sources || []).find(x => x.n === n);
-    return s ? (s.title || s.link || '') : `#${n}`;
+    const s = sources.find(x => x.n === n);
+    return s ? briefingSourceTitle(s) : `#${n}`;
   };
   const vd = (ed && ed.verdicts) || [];
   const PICKED = ['new', 'material', 'continuing'];
@@ -949,8 +967,9 @@ async function showBriefingInfo() {
     (v.reason ? `<br><span style="color:var(--text-tertiary);">not a news article &mdash; ${esc(v.reason)}</span>` : '') +
     `</li>`).join('');
   const judgedNs = new Set(vd.map(v => v.n));
-  const passedRows = (data.sources || []).filter(s => !s.chosen && !judgedNs.has(s.n)).map(s =>
-    `<li><strong>[${s.n}]</strong> ${esc(s.title || s.link || '')}</li>`).join('');
+  const passed = sources.filter(s => !s.chosen && !judgedNs.has(s.n));
+  const passedRows = passed.map(s =>
+    `<li><strong>[${esc(String(s.n ?? ''))}]</strong> ${esc(briefingSourceTitle(s))}</li>`).join('');
   const editorBlock = !ed ? '' : (
     ed.fell_back
       ? `<p style="color:var(--text-tertiary);">The editor call failed, so only deterministically newly-discovered stories were used; no older story could enter “newly discovered” or “material developments”.</p>`
@@ -958,7 +977,7 @@ async function showBriefingInfo() {
         (chosenRows ? `<details open><summary style="cursor:pointer;">Chosen, and which section (${vd.filter(v => PICKED.includes(v.verdict)).length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${chosenRows}</ul></details>` : '') +
         (rejectedByGate ? `<details><summary style="cursor:pointer;">Temporal gates blocked (${((ed && ed.rejected) || []).length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${rejectedByGate}</ul></details>` : '') +
         (rejectedRows ? `<details><summary style="cursor:pointer;">Rejected as not news (${vd.filter(v => v.verdict === 'not_news').length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${rejectedRows}</ul></details>` : '') +
-        (passedRows ? `<details><summary style="cursor:pointer;">Considered but not selected (${(data.sources || []).filter(s => !s.chosen && !judgedNs.has(s.n)).length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${passedRows}</ul></details>` : '')
+        (passedRows ? `<details><summary style="cursor:pointer;">Considered but not selected (${passed.length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${passedRows}</ul></details>` : '')
   );
 
   const modal = document.createElement('div');
@@ -984,7 +1003,7 @@ async function showBriefingInfo() {
         ${editorBlock}
         ${cont ? `<details><summary style="cursor:pointer;">Continuity: stories the previous briefing covered (${(m.continuity_titles || []).length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${cont}</ul></details>` : ''}
         ${threads ? `<details><summary style="cursor:pointer;">Ongoing story threads it was tracking (${(m.threads_used || []).length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${threads}</ul></details>` : ''}
-        <details><summary style="cursor:pointer;">All ${(data.sources || []).length} candidate events (citation numbering)</summary>
+        <details><summary style="cursor:pointer;">All ${sources.length} candidate events (citation numbering)</summary>
           <div style="max-height:220px;overflow-y:auto;margin:.4rem 0;"><table style="font-size:0.78rem;border-collapse:collapse;">${srcRows}</table></div>
         </details>
         ${m.prompt ? `<details><summary style="cursor:pointer;"><strong>The verbatim prompt</strong> (exactly what the model received)</summary>
@@ -1397,7 +1416,10 @@ async function fetchViews() {
         delBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
           if (!confirm(`Delete "${v.name}"? This removes all matched articles.`)) return;
-          await fetch(`/api/pills/${v.pill_id}`, {method: 'DELETE'});
+          await fetch(`/api/pills/${v.pill_id}`, {
+            method: 'DELETE',
+            headers: {'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || ''},
+          });
           fetchViews();
           if (state.view === v.id) {
             state.view = '';
@@ -1443,7 +1465,11 @@ async function fetchViews() {
         `<a href="/portal" style="color:var(--text-secondary);text-decoration:none;">My Pills</a>` +
         ` <a href="/account" style="color:var(--text-secondary);text-decoration:none;">Account</a>` +
         (data.user.is_admin ? ` <a href="/admin/users" style="color:var(--text-secondary);text-decoration:none;">Admin</a>` : '') +
-        ` <a href="/logout" style="color:var(--text-tertiary);text-decoration:none;">Logout (${data.user.display_name})</a>`;
+        '<form method="post" action="/logout" style="display:inline">' +
+        '<input type="hidden" name="csrf_token"><button type="submit">Logout</button></form>';
+      navAuth.querySelector('[name="csrf_token"]').value =
+        document.querySelector('meta[name="csrf-token"]')?.content || '';
+      navAuth.querySelector('button').textContent = `Logout (${data.user.display_name})`;
     } else {
       navAuth.innerHTML = '';
     }
@@ -1598,7 +1624,10 @@ async function createPill() {
   try {
     const resp = await fetch('/api/pills', {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'},
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || '',
+      },
       body: JSON.stringify(body),
     });
     const data = await resp.json();

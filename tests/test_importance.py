@@ -147,3 +147,15 @@ def test_feed_explains_the_whole_window_before_pagination(monkeypatch):
     assert date_params["order"] == "date" and date_params["rollup"] == "0"
     assert date_params["sort"] == "oldest"
     assert "order" not in top_params and "rollup" not in top_params
+
+
+def test_original_reports_drive_both_volume_signals_with_legacy_fallback():
+    wire = {"id": "wire", "n_sources": 12, "original_reports": 1}
+    distinct = {"id": "local", "n_sources": 3, "original_reports": 3}
+    assert compute_importance([wire, distinct])[0] is distinct
+    assert wire["importance"]["per_hour"] == 2
+    assert wire["importance"]["coverage"] == wire["importance"]["velocity"] == 0
+    assert distinct["_imp"] == 0.7
+    old = compute_importance([{"n_sources": 12}, {"n_sources": 3}])
+    fallback = compute_importance([{"n_sources": 12, "original_reports": None}, {"n_sources": 3}])
+    assert [e["importance"] for e in fallback] == [e["importance"] for e in old]

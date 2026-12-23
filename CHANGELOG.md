@@ -114,6 +114,18 @@ main byte for byte, including the note form and td.up and td.down rules.
 
 **Notes** — Visual checks on /about and /methodology are pending.
 
+## 2026-12-23 — Estimate independent reports for event ranking (#53)
+
+**What** — Show distinct outlets and estimated original reports on event cards and in briefing coverage. Use estimated reports for coverage (50%) and velocity (20%). Recency stays at 30%.
+
+**Why** — A wire story repeated across twelve outlets could outrank three separate reports.
+
+**How it was verified** — Seven new cases failed before the change. All 94 focused tests passed. Twelve wire copies counted as one, three write-ups counted as three, and similar summaries remained separate. Both renderers showed the same counts.
+
+**Files** — dashboard/{articles,importance,wire_fingerprint,briefing,routes/api_briefing}.py, dashboard/static/js/dashboard.js, dashboard/templates/{index,methodology}.html, tests/test_{wire_fingerprint,importance,briefing_now_routes}.py, tests/cic/independent-reports.md, CHANGELOG.md.
+
+**Notes** — Estimates use headlines and GAL descriptions capped at 300 characters. Exact titles can mask distinct reporting and edits can hide copies. Short headlines, ambiguous assignments and incomplete snapshots retain legacy article-count scoring. Selected-event bodies from #55 could refine those events later, after feed ranking.
+
 ## 2026-12-23 — Explain Top stories and offer the full article feed (#12)
 
 **What** — Show the existing coverage, velocity and recency contributions on

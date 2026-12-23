@@ -22,7 +22,14 @@
   <li>Velocity — sources per hour since first appearance. Weight {{ w_velocity or 0.2 }}.</li>
 </ul>
 <p>"Newest" and "Oldest" bypass the score and order by crawl time. Every visitor sees the same ranking: there is no personalization and no engagement-based ordering. The same score ranks the candidate pool the briefings draw from, but a briefing is not a summary of the feed's selected time window.</p>
-<p>Why not count articles: GDELT indexes syndication. A wire story reprinted by 300 regional outlets produces 300 rows; a story covered by six major papers produces six. Article counts track how cheap a story is to reprint. Logging the source count damps this (5 → 50 outlets matters; 200 → 245 does not), and velocity catches stories still breaking. Remaining bias: coverage measures editorial attention, which skews toward English-language and trending material. The score measures what the press covers; deciding what matters is left to the reader.</p>
+<p>Coverage and velocity use estimated original reports. We count distinct outlet domains separately.
+A matching normalized headline needs at least six words and four distinct words.
+For different headlines we require at least 80% shared headline vocabulary, summaries with at least 16 words,
+and 94% overlap across four-word sequences in the headline and summary (90% within a publisher).
+Only www aliases and the BBC's UK and international domains share a publisher identity.
+Each copy must match every member of its group.</p>
+<p>These estimates use short summaries. Identical headlines can hide separate reporting and rewrites may count twice.
+When the snapshot is incomplete, a headline is too short or a match is ambiguous, both signals use the original article count.</p>
 
 <h2>4. Topic pills</h2>
 <p>Each curated pill selects in two stages:</p>

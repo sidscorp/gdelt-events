@@ -24,6 +24,7 @@ from models import get_pill
 from webutil import _phase, usable_title
 from importance import explain_importance
 from importance import compute_importance
+from wire_fingerprint import count_reports
 from pipeline.source_policy import AGGREGATORS, authority
 # Cluster helpers live in briefing.py; importing them here (not the other way)
 # keeps the dependency acyclic — briefing.py imports _window_events lazily.
@@ -873,7 +874,9 @@ def _card_from_cluster(cid, rep_url, title, image, size, first_seen, latest_seen
     best = _pick_rep_member(members) if isinstance(members, list) else None
     if not best:
         return None
-    return _cluster_card(cid, best, size, first_seen, latest_seen, BRIEFING_DESC_CHARS)
+    card = _cluster_card(cid, best, size, first_seen, latest_seen, BRIEFING_DESC_CHARS)
+    _estimate_reports(card, members)
+    return card
 
 
 def _cluster_card(cid, member, size, first_seen, latest_seen, desc_limit=400):
@@ -1052,7 +1055,9 @@ def _inday_cluster_card(con, row, start, end):
         return None
 
     times = [m["crawled_at"] for m in members if m.get("crawled_at")]
-    return _cluster_card(cid, best, len(members), min(times), max(times))
+    card = _cluster_card(cid, best, len(members), min(times), max(times))
+    _estimate_reports(card, members)
+    return card
 
 
 def _cards_from_gal_rows(con, rows, bounds=None):
@@ -1134,7 +1139,47 @@ def _cards_from_gal_rows(con, rows, bounds=None):
                 "title": art.get("title"),
                 "time_ago": art.get("time_ago"),
             })
+    _snapshot_reports(con, cards, bounds)
     return cards
+
+
+def _estimate_reports(card, members):
+    # A partial snapshot could make a large event look like one wire copy.
+    if not isinstance(members, list) or len(members) < 2:
+        return
+    by_url = {m["url"]: m for m in members
+              if isinstance(m, dict) and isinstance(m.get("url"), str) and m["url"]}
+    if len(by_url) != card["variant_count"]:
+        return
+    reports = count_reports(by_url, _member_domain)
+    if reports is None:
+        return
+    outlets = len({_member_domain(m) for m in by_url.values()})
+    card["original_reports"] = reports
+    card["report_label"] = (f"{outlets} outlet{'s' if outlets != 1 else ''} · "
+                            f"~{reports} original report{'s' if reports != 1 else ''}")
+
+
+def _snapshot_reports(con, cards, bounds=None):
+    """One batch for topic or date cards whose GAL rows omit other outlets."""
+    events = {c["cluster_id"]: c for c in cards
+              if c.get("cluster_id") and (c.get("variant_count") or 0) > 1}
+    if not events:
+        return
+    placeholders = ",".join("?" for _ in events)
+    try:
+        rows = con.execute(
+            f"SELECT cluster_id, members_json FROM clusters WHERE cluster_id IN ({placeholders})",
+            list(events),
+        ).fetchall()
+    except (duckdb.CatalogException, duckdb.BinderException):
+        return  # older snapshots have no text
+    for cid, data in rows:
+        try:
+            members = _inday_members_from_json(data, *bounds) if bounds else json.loads(data or "[]")
+        except (TypeError, ValueError, AttributeError):
+            continue
+        _estimate_reports(events[cid], members)
 
 
 def _global_day_events(con, start, end, en_only=True):
@@ -1255,8 +1300,7 @@ def _window_events(con, view, cutoff, en_only=True, end=None):
     coherent. Cards carry both rich feed fields (image/description/time_ago/
     variants/rollup) and the scoring inputs (n_sources/first_seen/latest_seen).
 
-    ``end`` closes the interval for the Daily Recap. It defaults to None, so
-    every feed path issues exactly the SQL it did before.
+    ``end`` closes the interval for the Daily Recap, including its report estimates.
     """
     kind = (view or {}).get("kind")
     if view is None:
@@ -1481,6 +1525,7 @@ def _api_articles_inner(con):
     for a in articles:
         a.pop("sort_key", None)
 
+    _snapshot_reports(con, articles)
     _attach_coverage(con, articles)
     _attach_inclusion_reason(con, request, articles)
 

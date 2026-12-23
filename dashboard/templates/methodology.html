@@ -125,7 +125,9 @@ the writer. A page visit is a cache read and can never start a model call; gener
 authorized local worker, limited to the curated view allow-list. Citations such as [3] are stitched to the
 numbered stories by index, so a citation cannot point to a story the model was not given. The ⓘ control
 shows the model, all candidates, the editor's section assignments and blocked promotions, the temporal
-classification, the continuity context, and the verbatim prompt. The results are cached; a stale entry
+classification, the continuity context, and the prompt. When optional full-text extraction is enabled,
+each editor pick needs two usable report bodies. The public metadata shows extraction status and omits
+prompts containing publisher text. The results are cached; a stale entry
 keeps being served with its real age until the next successful scheduled update.</p>
 <p>Run-to-run formatting varies between the same model, so text is normalized before storage and again
 before display (citation markers become superscript links). Content is never rewritten in this step.</p>

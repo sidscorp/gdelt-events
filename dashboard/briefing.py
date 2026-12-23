@@ -15,6 +15,7 @@ import unicodedata
 from datetime import datetime, timedelta
 from urllib.parse import quote
 
+import fulltext_fetch
 from db import get_db, _hours_cutoff
 from views import find_view
 from webutil import usable_title
@@ -444,6 +445,7 @@ def _time_label(hours):
 def _select_events(candidates: list[dict], view_name: str, view_desc: str,
                    hours: int, threads: list[dict] | None = None, *,
                    target: int = BRIEFING_SELECT_TARGET, fill: bool = True,
+                   require_editor: bool = False,
                    period_label: str | None = None) -> tuple[list[dict], list[dict]]:
     """Editor pass: choose which candidates the briefing should cover.
 
@@ -457,10 +459,11 @@ def _select_events(candidates: list[dict], view_name: str, view_desc: str,
     replaces the rolling-window phrase for a product bounded by explicit UTC
     dates. The legacy window route is the only caller that keeps fill=True.
     """
-    fallback = candidates[:target]
+    # Full text requires a real editor verdict, even on a small Daily pool.
+    fallback = [] if require_editor else candidates[:target]
     for i, s in enumerate(fallback):
         s.setdefault("n", i + 1)
-    if len(candidates) <= target:
+    if not require_editor and len(candidates) <= target:
         return fallback, []
 
     for i, s in enumerate(candidates):
@@ -520,7 +523,7 @@ def _select_events(candidates: list[dict], view_name: str, view_desc: str,
                            reasoning_effort="low")
         verdicts = _json_array(raw)
     except Exception as e:
-        req_log.warning("briefing editor failed (%s) — falling back to importance order", e)
+        req_log.warning("briefing editor failed (%s)", e)
         return fallback, []
     _trace_generation("gdelt-briefing-editor", prompt, raw, usage,
                       {"view": view_name, "hours": hours, "n_candidates": len(candidates),
@@ -551,7 +554,7 @@ def _select_events(candidates: list[dict], view_name: str, view_desc: str,
             chosen.append(src)
 
     if not chosen:
-        req_log.warning("briefing editor selected nothing — falling back to importance order")
+        req_log.warning("briefing editor selected nothing")
         return fallback, clean
 
     # A readable briefing needs a stable breadth promise. Models sometimes
@@ -2755,6 +2758,30 @@ def _fetch_daily_events(view_id, recap_date):
     return events, view_name, view_desc
 
 
+def _daily_fulltext(selected, recap_date):
+    """Look up only picked clusters and close DuckDB before any network I/O."""
+    start, end, _, _ = daily_bounds(recap_date)
+    picks = [dict(event) for event in selected]
+    if any(event.get("cluster_id") for event in picks):
+        con = get_db()
+        if con is None:
+            raise BriefingGenerationError("db_busy", "no database connection available")
+        try:
+            for event in picks:
+                if event.get("cluster_id"):
+                    rows = con.execute(
+                        "SELECT article_url FROM cluster_members WHERE cluster_id = ? "
+                        "AND added_at BETWEEN ? AND ? ORDER BY added_at DESC, article_url LIMIT ?",
+                        [event["cluster_id"], start, end, fulltext_fetch.MAX_URLS],
+                    ).fetchall()
+                    event["latest_coverage"] = [{"url": row[0]} for row in rows]
+        except Exception as exc:
+            raise BriefingGenerationError("event_query_failed", "daily coverage unavailable") from exc
+        finally:
+            con.close()
+    return fulltext_fetch.enrich(picks)
+
+
 def _build_daily_prompt(selected, view_name, view_desc, recap_date):
     """Writer prompt for the canonical Daily Recap.
 
@@ -2767,6 +2794,7 @@ def _build_daily_prompt(selected, view_name, view_desc, recap_date):
     numbered = "\n".join(
         f"{s.get('n', i + 1)}. {_fmt_source(s, now=now)}"
         + (f"\n   (selected: {s['editor_reason']})" if s.get("editor_reason") else "")
+        + fulltext_fetch.prompt_block(s)
         for i, s in enumerate(selected)
     )
     topic = (f'This feed monitors "{view_name}" — {view_desc}. ' if view_name and view_name != "Global News"

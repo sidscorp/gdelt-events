@@ -317,3 +317,67 @@ def test_quiet_feed_widens_once_instead_of_failing(users_db, client, monkeypatch
     assert resp.status_code == 200
     assert seen["hours"] == route.NOW_WIDENED_H
     assert seen["n"] == 2
+
+
+def test_insufficient_fulltext_preserves_previous_briefing(users_db, client, monkeypatch):
+    monkeypatch.setenv("GDELT_BRIEFING_FULLTEXT", "1")
+    seed(users_db, "now:_all", "", "2020-01-01 00:00:00")
+    events = [event(1), event(2)]
+    monkeypatch.setattr(route, "_fetch_now_events", lambda view: (events, "Global News", ""))
+    chat = Mock(return_value=(json.dumps([{"id": 1, "include": True},
+                                          {"id": 2, "include": True}]), {}))
+    monkeypatch.setattr(route, "_evidence_chat", chat)
+    resp = client.post("/api/now?prewarm=1", headers=worker_headers(monkeypatch))
+    assert resp.status_code == 200
+    assert "old text" in resp.json["briefing"]
+    assert resp.json["last_attempt_detail"] == "insufficient full text (usable/2): 1=0, 2=0"
+    assert chat.call_count == 1
+
+
+def test_fulltext_now_persists_editor_picks_only(users_db, client, monkeypatch):
+    from test_fulltext_fetch import page
+
+    monkeypatch.setenv("GDELT_BRIEFING_FULLTEXT", "1")
+    events = [event(1), event(2), event(3)]
+    events[0]["new_coverage"] = [{"url": "https://local.test/second"}]
+    events[1]["new_coverage"] = [{"url": "https://local.test/paywall"}]
+    monkeypatch.setattr(route, "_fetch_now_events", lambda view: (events, "Global News", ""))
+    pages = {events[0]["link"]: page("article"), events[1]["link"]: page("article"),
+             "https://local.test/second": page("second"), "https://local.test/paywall": page("paywall")}
+    fetch = Mock(side_effect=lambda url, **kw: pages[url])
+    monkeypatch.setattr(route.fulltext_fetch, "_bounded_download", fetch)
+    expected = pipeline_result(events)
+    expected["evidence"]["1"]["facts"][0]["text"] = "The Oak Street bridge reopens Monday."
+    replies = [
+        [{"id": 1, "include": True}, {"id": 2, "include": True}, {"id": 3, "include": False}],
+        [dict(expected["evidence"]["1"], id=1)],
+        expected["payload"],
+    ]
+    chat = Mock(side_effect=[(json.dumps(value), {}) for value in replies])
+    monkeypatch.setattr(route, "_evidence_chat", chat)
+    resp = client.post("/api/now?prewarm=1", headers=worker_headers(monkeypatch))
+    assert resp.status_code == 200, resp.json
+    assert [s["chosen"] for s in resp.json["sources"]] == [True, False, False]
+    assert {call.args[0] for call in fetch.call_args_list} == set(pages)
+    assert "Oak Street" not in chat.call_args_list[0].args[0]
+    with sqlite3.connect(users_db) as con:
+        for table in ("briefing_cache", "briefing_history"):
+            meta = json.loads(con.execute(f"SELECT meta_json FROM {table}").fetchone()[0])
+            assert set(meta["fulltext"]) == {"1", "2"}
+            assert meta["fulltext"]["2"]["status"] == "insufficient_bodies"
+            assert meta["fulltext"]["2"]["failures"][0]["error"] == "paywall"
+            assert meta["editor_selection"]["rejected"][0]["why"] == "insufficient full text"
+            bodies = meta["fulltext"]["1"]["bodies"]
+            assert "Oak Street" in bodies[0]["text"] and "Mill Creek" in bodies[1]["text"]
+            prompt = meta["prompts"]["consolidation"]
+            assert prompt == chat.call_args_list[1].args[0]
+            assert "Oak Street" in prompt and "Mill Creek" in prompt
+            assert "STORY 2 " not in prompt
+            assert "Oak Street" in meta["prompt"] == meta["prompts"]["writer"]
+    monkeypatch.delenv("GDELT_BRIEFING_FULLTEXT")
+    public = client.get("/api/briefing_meta?product=now")
+    assert public.json["meta"]["fulltext"]["2"] == {"status": "insufficient_bodies", "usable": 1}
+    assert "prompt" not in public.json["meta"]
+    assert set(public.json["meta"]["prompts"]) == {"selection"}
+    assert b"Oak Street" not in public.data and b"Mill Creek" not in public.data
+    assert fetch.call_count == 4

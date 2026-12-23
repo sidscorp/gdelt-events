@@ -36,6 +36,8 @@ import re
 import time
 from datetime import datetime, timedelta
 
+import fulltext_fetch
+
 # ---------------------------------------------------------------------------
 # Product shape
 # ---------------------------------------------------------------------------
@@ -208,7 +210,7 @@ def selection_prompt(candidates, view_name, view_desc, hours):
     )
 
 
-def parse_selection(raw, candidates):
+def parse_selection(raw, candidates, *, strict=False):
     """(ordered selected events, verdict rows) from the editor's reply."""
     by_n = {c["n"]: c for c in candidates}
     picks, verdicts = [], []
@@ -221,7 +223,7 @@ def parse_selection(raw, candidates):
             continue
         if n not in by_n:
             continue
-        include = bool(item.get("include"))
+        include = item.get("include") is True if strict else bool(item.get("include"))
         try:
             priority = int(item.get("priority") or 99)
         except (TypeError, ValueError):
@@ -273,6 +275,9 @@ def consolidation_prompt(selected, previous, previous_at):
             f"first seen {_seen_age(c.get('first_seen'), now) or 'unknown'}]",
             f"  REPRESENTATIVE: {c.get('title')} — {(c.get('description') or '')[:400]}",
         ]
+        if c.get("bodies"):
+            blocks.append("\n".join(lines) + fulltext_fetch.prompt_block(c))
+            continue
         seen = set()
         idx = 0
         for m in (c.get("new_coverage") or []) + (c.get("latest_coverage") or []):
@@ -790,9 +795,16 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
 
     # 2 - editorial selection
     prompt_sel = selection_prompt(events, view_name, view_desc, hours)
+    use_fulltext = fulltext_fetch.enabled()
     selected, verdicts = parse_selection(
-        _call("selection", prompt_sel, 3000, 0.1), events)
-    if not selected:
+        _call("selection", prompt_sel, 3000, 0.1), events, strict=use_fulltext)
+    if use_fulltext:
+        if not selected:
+            raise PipelineError("full text requires selection: no editor picks")
+        selected, meta["fulltext"] = fulltext_fetch.enrich(selected)
+        if not selected:
+            raise PipelineError(fulltext_fetch.failure_detail(meta["fulltext"]))
+    elif not selected:
         # The editor is allowed to find nothing worth covering, but that is a
         # quiet feed, not a failure: take the top-ranked candidate (the pool is
         # importance-ordered) and let the writer say what it can substantiate.

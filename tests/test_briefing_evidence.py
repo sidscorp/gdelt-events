@@ -15,6 +15,8 @@ import os
 import sys
 from datetime import datetime, timedelta
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                 "dashboard"))
 
@@ -618,3 +620,12 @@ def test_generate_hands_the_writer_a_salience_ordered_list():
     result = be.generate(events, "Global News", "", 24, None, None, chat, now=NOW)
     assert [c["n"] for c in result["selected"]] == [2, 1]
     assert "[LEAD CANDIDATE: highest salience]" in calls[2]
+
+
+@pytest.mark.parametrize("reply", ["[]", '[{"id":1,"include":"false"}]'])
+def test_fulltext_requires_actual_editor_picks(monkeypatch, reply):
+    monkeypatch.setenv("GDELT_BRIEFING_FULLTEXT", "1")
+    chat, calls = scripted([reply, json.dumps([ev(1)]), json.dumps(payload())])
+    with pytest.raises(be.PipelineError, match="no editor picks"):
+        be.generate([candidate(1)], "Global News", "", 24, None, None, chat, now=NOW)
+    assert len(calls) == 1

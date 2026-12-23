@@ -413,3 +413,63 @@ def test_per_view_archive_api_returns_only_that_view(users_db, client):
     every = client.get("/api/daily_archive").json
     assert {r["view"] for r in every["recaps"]} == {"", "europe", "asia"}
     assert every["dates"] == 1
+
+
+def test_fulltext_daily_does_not_use_ranked_fallback(monkeypatch):
+    monkeypatch.setenv("GDELT_BRIEFING_FULLTEXT", "1")
+    events = [{"n": n, "link": f"/event/{n}", "title": "Story"} for n in (1, 2)]
+    monkeypatch.setattr(route, "_fetch_daily_events", lambda *a: (events, "Global News", ""))
+    monkeypatch.setattr(briefing, "_chat", lambda *a, **k: ("[]", {}))
+    monkeypatch.setattr(briefing, "_trace_generation", lambda *a: None)
+    monkeypatch.setattr(route, "_generate_briefing", lambda *a, **kw: pytest.fail("writer called"))
+    with pytest.raises(briefing.BriefingGenerationError) as error:
+        route._generate_daily("", COMPLETED)
+    assert "editor selected nothing" in error.value.detail
+
+
+def test_daily_fulltext_uses_only_selected_in_day_reports(users_db, client, monkeypatch):
+    import duckdb
+    from test_fulltext_fetch import page
+
+    monkeypatch.setenv("GDELT_BRIEFING_FULLTEXT", "1")
+    events = [{"title": f"Story {n}", "link": f"/event/{n}", "url": f"https://paper.test/{n}",
+               "cluster_id": str(n)} for n in (1, 2)]
+    monkeypatch.setattr(route, "_fetch_daily_events", lambda *a: (events, "Global News", ""))
+    monkeypatch.setattr(briefing, "_chat", lambda *a, **kw: ('[{"n":2,"verdict":"chosen"}]', {}))
+    monkeypatch.setattr(briefing, "_trace_generation", lambda *a: None)
+    db = duckdb.connect(":memory:")
+    db.execute("""CREATE TABLE cluster_members AS SELECT * FROM (VALUES
+        ('1', 'https://unused.test/', 20261120120000),
+        ('2', 'https://late.test/', 20261121000000),
+        ('2', 'https://second.test/', 20261120235959)
+    ) AS t(cluster_id, article_url, added_at)""")
+    monkeypatch.setattr(briefing, "get_db", lambda: db)
+    pages = {"https://paper.test/2": page("article"), "https://second.test/": page("second")}
+    monkeypatch.setattr(route.fulltext_fetch, "_download", pages.__getitem__)
+    prompts = []
+
+    def write(selected, *args, prompt):
+        assert [e["n"] for e in selected] == [2]
+        prompts.append(prompt)
+        return "Rail service resumed. [2]"
+
+    monkeypatch.setattr(route, "_generate_briefing", write)
+    response = client.post(f"/api/daily?date={COMPLETED}&prewarm=1",
+                           headers={"X-GDELT-Briefing-Token": TOKEN})
+    assert response.status_code == 200, response.json
+    with sqlite3.connect(users_db) as con:
+        for table in ("briefing_cache", "briefing_history"):
+            meta = json.loads(con.execute(f"SELECT meta_json FROM {table}").fetchone()[0])
+            assert meta["prompt"] == prompts[0]
+            assert "Oak Street" in meta["prompt"] and "Mill Creek" in meta["prompt"]
+            assert [b["url"] for b in meta["fulltext"]["2"]["bodies"]] == list(pages)
+    public = client.get(f"/api/briefing_meta?product=daily&date={COMPLETED}")
+    assert public.json["meta"]["fulltext"]["2"] == {"status": "ok", "usable": 2}
+    assert b"Oak Street" not in public.data and b"Mill Creek" not in public.data
+
+
+def test_fulltext_daily_db_busy_has_a_recorded_outcome(monkeypatch):
+    monkeypatch.setattr(briefing, "get_db", lambda: None)
+    with pytest.raises(briefing.BriefingGenerationError) as error:
+        briefing._daily_fulltext([{"n": 1, "cluster_id": "1"}], COMPLETED)
+    assert error.value.code == "db_busy"

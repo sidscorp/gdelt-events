@@ -133,6 +133,18 @@ tests/cic/008-importance-why.md, CHANGELOG.md.
 **Notes** — Coverage uses cluster size. The score is relative to the candidate
 window. Search and article filters use date order.
 
+## 2026-12-23 — Capture full text for editor-selected briefing events (#55)
+
+**What** — With GDELT_BRIEFING_FULLTEXT=1, Now consolidation and the Daily writer require two distinct usable article bodies per editor pick. Store the bodies, URLs, per-event results and prompts in cache and history metadata. Hide publisher copies and prompts containing them from public metadata.
+
+**Why** — Headlines and short descriptions omit names and facts that the writer needs to support a briefing.
+
+**How it was verified** — Three initial regressions reproduced ranked fallbacks and missing failure details. All 112 focused tests passed offline. Fixtures covered article prose, paywall and script-only stubs, a one-body rejection, two successful bodies, UTC day boundaries and replay from both SQLite records. A failed refresh kept the prior briefing.
+
+**Files** — dashboard/{fulltext_fetch,briefing,briefing_evidence,routes/api_briefing}.py, dashboard/templates/methodology.html, requirements.txt, tests/test_{fulltext_fetch,briefing_evidence,briefing_now_routes,daily_recap}.py, tests/fixtures/fulltext/, CHANGELOG.md.
+
+**Notes** — Off by default. Unset the flag and restart to roll back. Each event tries at most four URLs. Static HTML extraction accepts 80+ words with 35 distinct words and at most 24,000 characters, with the first 6,000 characters per body used in prompts. Identical bodies count once. Rewritten wire copies can still pass. Live extraction rates, latency and model costs are unmeasured.
+
 ## 2026-12-23 — Cache-bust the dashboard security release
 
 **What** — Bump the service-worker shell cache (`gdelt-shell-v45`) and the script

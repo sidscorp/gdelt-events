@@ -18,13 +18,14 @@ from briefing_access import parse_key, worker_authorized
 import time as _time
 
 import briefing_evidence
+import fulltext_fetch
 from briefing_evidence import temporal_label
 
 from db import get_db
 from pipeline.prewarm_briefings import fresh_s, now_ttl_s, prewarm_due
 from briefing import (
     BRIEFING_MODEL,
-    _build_daily_prompt, _chat,
+    _build_daily_prompt, _chat, _daily_fulltext,
     _fetch_daily_events, _fetch_now_events, _ts_dt,
     _normalize_daily,
     _select_events, previous_now, _utc_stamp,
@@ -415,9 +416,12 @@ def _generate_now(view_id, trigger):
     gate_rejected = list(pmeta.get("freshness_rejected") or [])
     for v in pmeta.get("verdicts") or []:
         if v.get("include") and v["n"] not in chosen:
+            status = pmeta.get("fulltext", {}).get(str(v["n"]), {}).get("status")
+            reason = ("insufficient full text" if status == "insufficient_bodies"
+                      else "significance floor (salience below 3)")
             gate_rejected.append({"n": v["n"], "title": v.get("title"),
                                   "wanted": "included",
-                                  "why": "significance floor (salience below 3)"})
+                                  "why": reason})
 
     temporal_counts = pmeta.get("counts") or {}
     meta = {
@@ -464,6 +468,8 @@ def _generate_now(view_id, trigger):
         "cache_ttl_s": now_ttl_s(view_id),
         "elapsed_s": round(_time.time() - t0, 2),
     }
+    if "fulltext" in pmeta:
+        meta["fulltext"] = pmeta["fulltext"]
     # Kept for replay/audit parity with the previous product.
     meta["prompt"] = (meta["prompts"] or {}).get("writer")
 
@@ -650,12 +656,18 @@ def _generate_daily(view_id, recap_date):
         raise BriefingGenerationError("insufficient_articles",
                                       f"{len(events)} candidate articles in the day")
     period = daily_period_label(recap_date)
+    use_fulltext = fulltext_fetch.enabled()
     selected, verdicts = _select_events(
         events, view_name, view_desc, 24, None,
-        target=DAILY_MAX_ITEMS, fill=False, period_label=period)
+        target=DAILY_MAX_ITEMS, fill=False, period_label=period, require_editor=use_fulltext)
     if not selected:
         raise BriefingGenerationError("insufficient_articles",
                                       "editor selected nothing for this day")
+
+    if use_fulltext:
+        selected, records = _daily_fulltext(selected, recap_date)
+        if not selected:
+            raise BriefingGenerationError("fulltext", fulltext_fetch.failure_detail(records))
 
     prompt = _build_daily_prompt(selected, view_name, view_desc, recap_date)
     t0 = _time.time()
@@ -695,6 +707,8 @@ def _generate_daily(view_id, recap_date):
         "elapsed_s": round(_time.time() - t0, 2),
         "briefing_chars": len(briefing),
     }
+    if use_fulltext:
+        meta["fulltext"] = records
     from models import get_user_db
     uc = get_user_db()
     uc.execute(
@@ -881,7 +895,7 @@ def api_briefing_meta():
         "age_s": _now_age_s(generated_at),
         "article_count": article_count,
         "sources": sources,
-        "meta": meta,
+        "meta": fulltext_fetch.public_meta(meta),
         "methodology": "/methodology",
     })
 

@@ -52,6 +52,18 @@ tests/test_{pageview_privacy,admin_metrics}.py, CHANGELOG.md.
 
 **Notes** — Existing rows age out. The local tunnel is the trusted peer.
 
+## 2026-12-23 — Publish SEC derivations atomically (#39)
+
+**What** — Stage derived and sector data in SQLite TEMP tables. Commit their contents, search rebuild and timestamp together.
+
+**Why** — A second connection saw 2,000 of 2,001 rows before percentiles. A later failure left changes published.
+
+**How it was verified** — Both regressions now pass with all 48 SEC tests. A synthetic comparison found zero differences across 20,000 derived, 560 sector and 1,000 search rows (0.81s baseline, 0.60s staged, one run each).
+
+**Files** — pipeline/sec_derive.py, tests/test_sec_derive_atomic.py, CHANGELOG.md.
+
+**Notes** — Avoid WAL sidecars for single-file snapshot copies. Final bulk publication can briefly block readers and needs scratch and journal space.
+
 ## 2026-12-23 — Keep event card fields with the linked article (#54)
 
 **What** — Choose one usable member by non-aggregator status, authority and

@@ -316,6 +316,23 @@
 </dl>
 {% endif %}
 {% endif %}
+
+<section aria-labelledby="recent-news">
+  <h2 id="recent-news">Recent news</h2>
+  <p class="sec-note">Rolling coverage from the last {{ news_days }} days. Articles match the company name and may cover events outside the filing period.</p>
+  {% if news is none %}
+  <p>Recent coverage is temporarily unavailable.</p>
+  {% elif news %}
+  <ul class="sec-filings">
+    {% for article in news %}
+    <li><a href="{{ article.url }}" target="_blank" rel="noopener">{{ article.title }}</a>
+      · {{ article.source }}{% if article.timestamp %} · {{ article.timestamp[:10] }}{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p>No recent articles matched this company.</p>
+  {% endif %}
+</section>
 {% endif %}
 
 <footer>

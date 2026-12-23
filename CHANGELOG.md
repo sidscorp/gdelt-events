@@ -119,6 +119,18 @@ e2e_smoke.mjs,cic/004-deep-links.md}, CHANGELOG.md.
 
 **Notes** — Reader CiC pending. The older sort=recent link selects newest.
 
+## 2026-12-23 — Publish global and topic RSS (#16)
+
+**What** — Serve ranked public feeds with XML escaping, topic discovery synchronized with navigation, stable event GUIDs, five-minute caching and conditional requests.
+
+**Why** — Following one topic required loading the dashboard.
+
+**How it was verified** — Three new tests returned 404 before implementation. All 38 RSS, SSR and source-link tests passed, including 2 global items, 1 topic item, empty, unknown and busy responses. Two review regressions failed before the fix and now cover representative changes and client-side topic selection, history and private pills.
+
+**Files** — dashboard/app.py, dashboard/static/js/dashboard.js, dashboard/static/sw.js, dashboard/templates/index.html, dashboard/routes/rss.py, tests/test_rss.py, CHANGELOG.md.
+
+**Notes** — Live W3C validation and browser checks pending.
+
 ## 2026-12-23 — Resolve backfill ranges in UTC (#46)
 
 **What** — Both backfill CLIs sample UTC once for relative defaults and document

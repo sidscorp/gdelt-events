@@ -293,6 +293,7 @@ function restoreFeedUrl() {
   const view = (p.get('view') || '').trim();
   const initialView = document.getElementById('articleList').dataset.initialView;
   state.view = (viewsById[view] || view === initialView) ? view : '';
+  syncTopicRss();
   state.page = 1;
   readMatchTypes(p);
   state.en_only = p.get('en_only') !== '0';
@@ -337,6 +338,7 @@ window.addEventListener('popstate', () => {
 });
 
 function updateUrl(replace = false) {
+  syncTopicRss();
   if (!replace) window.__widenFrom = null;
   const url = new URL(location.href);
   const p = url.searchParams;
@@ -360,6 +362,24 @@ function updateUrl(replace = false) {
   if (url.href === location.href) return;
   if (replace) history.replaceState(null, '', url);
   else history.pushState(null, '', url);
+}
+
+function syncTopicRss() {
+  const link = document.querySelector('head link#topicRss');
+  const view = viewsById[state.view];
+  // Preserve the server-rendered deep link while /api/views is loading.
+  if (state.view && !view && state.view === document.getElementById('articleList').dataset.initialView) return;
+  if (!view || view.custom || state.view.startsWith('custom-')) {
+    link?.remove();
+    return;
+  }
+  const topic = link || document.createElement('link');
+  topic.id = 'topicRss';
+  topic.rel = 'alternate';
+  topic.type = 'application/rss+xml';
+  topic.href = `/rss/${encodeURIComponent(view.id)}.xml`;
+  topic.title = `${view.name} — GDELT Monitor`;
+  if (!link) document.head.appendChild(topic);
 }
 
 // Render the match-profile segmented control for the currently active
@@ -1578,6 +1598,7 @@ async function fetchViews() {
       if (typeof fetchBriefing === 'function') fetchBriefing();
     }
 
+    syncTopicRss();
     // After the pills are in the DOM, render the profile toggle for
     // whichever view is currently active (from URL/localStorage restore).
     renderMatchProfile();

@@ -364,7 +364,7 @@ function updateUrl(replace = false) {
 }
 
 function syncTopicRss() {
-  const link = document.getElementById('topicRss');
+  const link = document.querySelector('head link#topicRss');
   const view = viewsById[state.view];
   // Preserve the server-rendered deep link while /api/views is loading.
   if (state.view && !view && state.view === document.getElementById('articleList').dataset.initialView) return;

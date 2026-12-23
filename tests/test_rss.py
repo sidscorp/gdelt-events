@@ -109,7 +109,8 @@ def test_topic_discovery_follows_selection_and_history():
       const document = {
         head: {appendChild(link) { topic = link; }},
         createElement: () => ({remove() { topic = null; }}),
-        getElementById: id => id === 'topicRss' ? topic : {dataset: {}},
+        getElementById: () => ({dataset: {}}),
+        querySelector: selector => selector === 'head link#topicRss' ? topic : null,
         querySelectorAll: () => [],
       };
       const window = {addEventListener(name, callback) { this[name] = callback; }};

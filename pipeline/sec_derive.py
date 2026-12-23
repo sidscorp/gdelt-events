@@ -29,6 +29,7 @@ log = logging.getLogger("sec_derive")
 # retail to Q2 retail is noise, not signal.
 GROWTH_WINDOW = 8          # quarters considered for "fastest in N"
 MIN_SECTOR_PEERS = 5       # below this a percentile is not worth stating
+PREVIOUS_QUARTER = {"Q1": "Q4", "Q2": "Q1", "Q3": "Q2", "Q4": "Q3"}
 
 
 def _pct_change(now, then):
@@ -69,9 +70,15 @@ def compute_for_company(rows: list[dict]) -> list[dict]:
         if g is not None:
             growth_hist.append((r["period_end"], g))
 
-    for idx, r in enumerate(ordered):
+    for r in ordered:
         prior_y = by_key.get((r["fp"], (r["fy"] or 0) - 1))
-        prev_q = ordered[idx - 1] if idx else None
+        # FY can share Q4's end date. Only an adjacent fiscal quarter qualifies.
+        prev_q = None
+        if r["fp"] in PREVIOUS_QUARTER and r["fy"]:
+            prev_fy = r["fy"] - 1 if r["fp"] == "Q1" else r["fy"]
+            prev_q = by_key.get((PREVIOUS_QUARTER[r["fp"]], prev_fy))
+            if prev_q and prev_q["period_end"] >= r["period_end"]:
+                prev_q = None
         rev, ni, oi = r.get("revenue"), r.get("net_income"), r.get("operating_income")
         gp, cl, ca = r.get("gross_profit"), r.get("current_liabilities"), r.get("current_assets")
 

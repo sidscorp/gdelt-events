@@ -5,6 +5,7 @@ import html
 import json
 import re
 import time
+import uuid
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -110,6 +111,24 @@ def _safe_citation_link(link):
     return (link.startswith("/") and not link.startswith("//")) or bool(_CITE_ABSOLUTE.match(link))
 
 
+def _passage_cite(number, passages):
+    links = []
+    for passage in passages:
+        if not isinstance(passage, dict) or not _safe_citation_link(passage.get("url")):
+            continue
+        text = passage.get("text")
+        if isinstance(text, str) and text.strip():
+            url = html.escape(passage["url"], quote=True)
+            links.append(f'<span>{html.escape(text)} <a href="{url}" target="_blank" '
+                         'rel="noopener">Read report</a></span>')
+    if not links:
+        return ""
+    target = "passage-" + uuid.uuid4().hex
+    return (f'<sup class="cite"><button popovertarget="{target}" '
+            f'aria-label="Evidence for source {number}">{number}</button></sup>'
+            f'<span class="citation-passage" id="{target}" popover>{"".join(links)}</span>')
+
+
 def _md_inline(s, sources):
     """Inline markdown + [N] citations. Mirrors _mdInline/linkifyCitations in
     static/js/markdown.js — the SSR paint and the client re-render must be the
@@ -122,11 +141,15 @@ def _md_inline(s, sources):
     def cite(m):
         if not isinstance(sources, list):
             return m.group(0)
+        gated = bool(sources and isinstance(sources[0], dict) and "passages" in sources[0])
         digits = m.group(1).lstrip("0")
         if not digits or len(digits) > len(str(len(sources))):
-            return m.group(0)
+            return "" if gated else m.group(0)
         idx = int(digits) - 1
         src = sources[idx] if idx < len(sources) else None
+        if gated:
+            passages = src.get("passages") if isinstance(src, dict) else None
+            return _passage_cite(digits, passages) if isinstance(passages, list) else ""
         if not isinstance(src, dict) or not _safe_citation_link(src.get("link")):
             return m.group(0)
         count = src.get("n_sources")

@@ -10,7 +10,7 @@ const SHELL = [
 ];
 
 // Version RSS discovery independently of the shell layout.
-const SHELL_CACHE = CACHE + '-rss1';
+const SHELL_CACHE = CACHE + '-rss1-citations1';
 
 self.addEventListener('install', (e) => {
   e.waitUntil(

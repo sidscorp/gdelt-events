@@ -553,27 +553,16 @@ function renderArticle(a) {
   }
 
   let rollupHtml = '';
-  if (a.variant_count && a.variant_count > 1) {
-    const vid = 'var_' + (a.cluster_id || Math.random().toString(36).slice(2));
-    const shown = (a.variants || []);
-    const items = shown.map(v =>
-      `<li style="padding:0.3rem 0; border-top:1px solid var(--border);">
-         <span style="color:var(--accent-brand,#d8a657); font-size:0.78rem;">${esc(v.outlet_name || 'source')}</span>
-         <span style="color:var(--text-tertiary); font-size:0.72rem; margin-left:0.4rem;">${v.time_ago || ''}</span>
-         <a href="${v.url}" target="_blank" rel="noopener" style="display:block; font-size:0.82rem;">${esc(v.title || v.url)}</a>
-       </li>`
-    ).join('');
-    const moreCount = a.variant_count - shown.length;
-    const moreItem = moreCount > 0
-      ? `<li style="padding:0.4rem 0; border-top:1px solid var(--border);"><a href="${a.event_url}">+ ${moreCount} more on the event page &rarr;</a></li>`
-      : '';
+  if (a.size > 1 && a.source_domains?.length && a.event_url) {
+    const label = a.source_count === 1 ? '1 source' : `${a.source_count} sources`;
+    const domains = a.source_domains.map(domain => `<li>${esc(domain)}</li>`).join('');
     rollupHtml = `
-      <div class="rollup" style="margin-top:0.4rem; font-size:0.8rem;">
-        <button onclick="toggleVariants('${vid}')" style="background:none; border:1px solid var(--border); color:var(--text-tertiary); border-radius:3px; padding:0.1rem 0.5rem; cursor:pointer; font-family:inherit; font-size:0.74rem;">
-          &#9636; covered by ${a.variant_count} sources
-        </button>
-        <a href="${a.event_url}" style="margin-left:0.5rem; font-size:0.74rem;">view event &rarr;</a>
-        <ul id="${vid}" style="display:none; list-style:none; margin:0.5rem 0 0; padding:0;">${items}${moreItem}</ul>
+      <div class="rollup">
+        <details>
+          <summary>${a.coverage_partial ? 'At least ' : ''}${label}</summary>
+          <ul>${domains}</ul>
+        </details>
+        <a href="${esc(a.event_url)}">View event &rarr;</a>
       </div>`;
   }
 
@@ -593,11 +582,6 @@ function renderArticle(a) {
       </div>
     </div>
   </li>`;
-}
-
-function toggleVariants(id) {
-  const el = document.getElementById(id);
-  if (el) el.style.display = (el.style.display === 'none') ? 'block' : 'none';
 }
 
 function renderPagination(data) {
@@ -637,7 +621,7 @@ function _feedSnapKey(overrides) {
     state.theme || state.domain || state.outlet || state.date_from || state.date_to || state.page > 1;
   if (hasFilters) return null;
   const ord = state.order === 'date' ? 'everything-' + state.sort : 'importance';
-  return `${SNAP_PREFIX}feed:${view}|${hours}|${state.en_only ? 1 : 0}|${ord}`;
+  return `${SNAP_PREFIX}feed:${view}|${hours}|${state.en_only ? 1 : 0}|${ord}|coverage`;
 }
 
 // Now is view-scoped and product-scoped. No hours, ever.

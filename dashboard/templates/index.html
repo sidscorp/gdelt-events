@@ -14,7 +14,7 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=26">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=27">{% endblock %}
 {% block content %}
 <div id="topProgress"></div>
 
@@ -206,9 +206,13 @@
         </div>
         <div class="article-title"><a href="{{ a.url }}" target="_blank" rel="noopener">{{ a.title or a.url }}</a></div>
         {% if a.description %}<div class="article-desc">{{ a.description }}</div>{% endif %}
-        {% if a.variant_count and a.variant_count > 1 and a.event_url %}
-        <div class="rollup" style="margin-top:0.4rem; font-size:0.8rem;">
-          <a href="{{ a.event_url }}" style="font-size:0.74rem;">&#9636; covered by {{ a.variant_count }} sources &rarr;</a>
+        {% if a.size and a.size > 1 and a.source_domains and a.event_url %}
+        <div class="rollup">
+          <details>
+            <summary>{% if a.coverage_partial %}At least {% endif %}{{ a.source_count }} source{% if a.source_count != 1 %}s{% endif %}</summary>
+            <ul>{% for domain in a.source_domains %}<li>{{ domain }}</li>{% endfor %}</ul>
+          </details>
+          <a href="{{ a.event_url }}">View event &rarr;</a>
         </div>
         {% endif %}
       </div>
@@ -246,6 +250,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=29"></script>
+<script src="/static/js/dashboard.js?v=30"></script>
 <script src="/static/js/markdown.js?v=36"></script>
 {% endblock %}

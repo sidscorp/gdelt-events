@@ -67,6 +67,26 @@ the full offline suite passes with the new versions.
 **Files** — dashboard/static/sw.js, dashboard/templates/index.html,
 dashboard/templates/portal.html, CHANGELOG.md.
 
+## 2026-12-23 — Expand distinct publisher domains on feed cards (#10)
+
+**What** — Multi-article events show a count, an inline list of distinct
+domains and a link to the event. Normalize case and leading www.
+
+**Why** — Cluster size counts articles, so repeated coverage by a single
+publisher inflated the label. Some cards expanded to an empty list.
+
+**How it was verified** — All five new fixture cases failed before the fix.
+36 focused cases pass, including DuckDB rollups, truncated snapshots,
+singleton rendering and both server and client markup.
+
+**Files** — dashboard/articles.py, dashboard/routes/pages.py,
+dashboard/templates/index.html, dashboard/static/css/dashboard.css,
+dashboard/static/js/dashboard.js, dashboard/static/sw.js,
+tests/test_cluster_coverage.py, tests/cic/007-cluster-coverage.md, CHANGELOG.md.
+
+**Notes** — Live golden query and browser CiC pending. An incomplete
+member snapshot yields a lower bound when the URL index is unavailable.
+
 ## 2026-12-23 — Look ahead to the next Now slot for each view (#75)
 
 **What** — The Now endpoint, prewarm plan and reader countdown use the next

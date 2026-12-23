@@ -9,16 +9,19 @@ const SHELL = [
   '/static/js/rum.js', '/static/js/dashboard.js', '/static/js/markdown.js',
 ];
 
+// Version RSS discovery independently of the shell layout.
+const SHELL_CACHE = CACHE + '-rss1';
+
 self.addEventListener('install', (e) => {
   e.waitUntil(
-    caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())
+    caches.open(SHELL_CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k !== SHELL_CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -43,7 +46,7 @@ self.addEventListener('fetch', (e) => {
   if (req.mode === 'navigate') {
     if (url.pathname === '/') {
       e.respondWith((async () => {
-        const cache = await caches.open(CACHE);
+        const cache = await caches.open(SHELL_CACHE);
         const network = fetch(req).then((res) => {
           if (res && res.status === 200) cache.put('/', res.clone());
           return res;
@@ -65,7 +68,7 @@ self.addEventListener('fetch', (e) => {
 
   // Static assets: stale-while-revalidate.
   e.respondWith(
-    caches.open(CACHE).then(async (cache) => {
+    caches.open(SHELL_CACHE).then(async (cache) => {
       const cached = await cache.match(req);
       const network = fetch(req)
         .then((res) => { if (res && res.status === 200 && res.type === 'basic') cache.put(req, res.clone()); return res; })

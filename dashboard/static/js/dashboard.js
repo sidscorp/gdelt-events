@@ -104,15 +104,14 @@ function setBriefingCoverage(sources, quiet) {
 state.source = 'all';
 
 // Resolve initial match_types from URL, then localStorage, then default.
-(function initMatchTypes() {
-  const p = new URLSearchParams(location.search);
+function readMatchTypes(p) {
   const urlMT = (p.get('match_types') || '').toLowerCase();
   const lsMT = (localStorage.getItem('dashMatchTypes') || '').toLowerCase();
   const raw = urlMT || lsMT || 'legal';
   const parts = raw.split(',').map(s => s.trim()).filter(Boolean);
   const valid = parts.filter(t => ['legal','stripped','contextual'].includes(t));
   state.match_types = valid.length ? valid : ['legal'];
-})();
+}
 
 // Restore more-filters drawer state from localStorage
 (function initMoreFilters() {
@@ -128,7 +127,7 @@ state.source = 'all';
 const dataWindow = { earliest: null, latest: null };
 
 // Loaded preset views, keyed by id
-const viewsById = {};
+const viewsById = Object.create(null);
 
 let debounceTimer = null;
 
@@ -139,29 +138,6 @@ let currentFetchController = null;
 let currentFetchGen = 0;
 let currentFetchTimer = null; // elapsed counter setInterval id
 
-// Initialize state.view from URL param if present
-const _urlParams = new URLSearchParams(window.location.search);
-if (_urlParams.get('view')) {
-  state.view = _urlParams.get('view');
-}
-// ?hours= drives the initial window (and its chip) — required for the
-// server-rendered first paint to describe the same combo the client fetches.
-if (_urlParams.get('hours')) {
-  const _h = _urlParams.get('hours');
-  if (['3', '6', '24', '72', '168', '720'].includes(_h)) {
-    state.hours = _h;
-    document.querySelectorAll('.time-pill').forEach(p =>
-      p.classList.toggle('active', p.dataset.hours === _h));
-  }
-}
-if (_urlParams.get('en_only') === '0') {
-  state.en_only = false;
-}
-if (_urlParams.get('order') === 'date') {
-  state.order = 'date';
-  const _s = _urlParams.get('sort');
-  if (_s === 'oldest' || _s === 'newest') state.sort = _s;
-}
 function syncFeedMode() {
   const filtered = requiresDateOrder(state);
   const order = filtered ? 'date' : state.order;
@@ -188,6 +164,7 @@ document.getElementById('timePills').addEventListener('click', (e) => {
   document.getElementById('dateFrom').value = '';
   document.getElementById('dateTo').value = '';
   window.scrollTo({ top: 0 }); // make the transition visible
+  updateUrl();
   fetchArticles();
 });
 
@@ -210,7 +187,7 @@ _enBtn.addEventListener('click', () => {
   state.en_only = !state.en_only;
   state.page = 1;
   syncEnBtn();
-  if (typeof updateUrl === 'function') updateUrl();
+  updateUrl();
   fetchArticles();
 });
 
@@ -253,34 +230,39 @@ Object.entries(FILTER_INPUT_MAP).forEach(([id, field]) => {
   el.addEventListener('input', (e) => {
     const val = e.target.value;
     openSourceArticles();
-    // Free-text search hits an ILIKE scan server-side — a 1-2 char prefix is
-    // never useful and just burns a ~2s query on every keystroke. Wait for a
-    // real prefix (or a full clear) and give it a bit longer to settle.
-    if (field === 'q' && val.trim().length > 0 && val.trim().length < 3) {
-      clearTimeout(debounceTimer);
-      state[field] = val;
-      updateMoreFiltersDot();
-      return; // don't fetch yet — wait for >=3 chars or a clear
-    }
     state[field] = val;
     state.page = 1;
     updateMoreFiltersDot();
     clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(fetchArticles, field === 'q' ? 450 : 300);
+    syncFeedMode();
+    // Free-text search hits an ILIKE scan server-side — a 1-2 char prefix is
+    // never useful and just burns a ~2s query on every keystroke. Wait for a
+    // real prefix (or a full clear) and give it a bit longer to settle.
+    if (field === 'q' && val.trim().length > 0 && val.trim().length < 3) {
+      debounceTimer = setTimeout(updateUrl, 450);
+      return; // don't fetch yet — wait for >=3 chars or a clear
+    }
+    debounceTimer = setTimeout(() => {
+      updateUrl();
+      fetchArticles();
+    }, field === 'q' ? 450 : 300);
   });
 });
 document.getElementById('languageSelect').addEventListener('change', (e) => {
   openSourceArticles();
   state.language = e.target.value;
   state.page = 1;
+  updateUrl();
   fetchArticles();
 });
 document.getElementById('feedMode').addEventListener('click', (e) => {
   if (!e.target.dataset.order) return;
   state.order = e.target.dataset.order;
+  if (state.order === 'importance') state.sort = 'newest';
   changeOrder();
 });
 document.getElementById('sortSelect').addEventListener('change', (e) => {
+  state.order = 'date';
   state.sort = e.target.value;
   changeOrder();
 });
@@ -301,10 +283,66 @@ function clearFields(stateKeys, domIds) {
   domIds.forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
 }
 
-function updateUrl() {
+// Load and history traversal use the same defaults. Never carry a filter
+// forward just because the destination URL omits it.
+function restoreFeedUrl() {
+  clearTimeout(debounceTimer);
+  window.__widenFrom = null;
   const p = new URLSearchParams(location.search);
+  const view = (p.get('view') || '').trim();
+  const initialView = document.getElementById('articleList').dataset.initialView;
+  state.view = (viewsById[view] || view === initialView) ? view : '';
+  state.page = 1;
+  readMatchTypes(p);
+  state.en_only = p.get('en_only') !== '0';
+  const sort = p.get('sort');
+  state.sort = sort === 'oldest' ? 'oldest' : 'newest';
+  state.order = p.get('order') === 'date' || ['oldest', 'newest', 'recent'].includes(sort)
+    ? 'date' : 'importance';
+  for (const [id, field] of Object.entries(FILTER_INPUT_MAP)) {
+    const value = p.get(field) || '';
+    state[field] = /[\u0000-\u001f\ufffd]/.test(value) ? '' : value;
+    document.getElementById(id).value = state[field];
+  }
+  state.language = p.get('language') || '';
+  document.getElementById('languageSelect').value = state.language;
+  for (const [id, field] of [['dateFrom', 'date_from'], ['dateTo', 'date_to']]) {
+    const input = document.getElementById(id);
+    input.value = p.get(field) || '';
+    state[field] = input.value;
+  }
+  const hours = p.get('hours');
+  state.hours = TIME_LADDER.some(h => String(h) === hours) ? hours : '24';
+  if (state.date_from || state.date_to) state.hours = '';
+  document.querySelectorAll('.time-pill').forEach(pill =>
+    pill.classList.toggle('active', pill.dataset.hours === state.hours));
+  document.querySelectorAll('.view-pill').forEach(pill =>
+    pill.classList.toggle('active', pill.dataset.viewId === state.view));
+  syncEnBtn();
+  syncFeedMode();
+  updateMoreFiltersDot();
+  if (state.q || state.order === 'date') openSourceArticles();
+}
+
+window.addEventListener('popstate', () => {
+  const oldView = state.view;
+  restoreFeedUrl();
+  renderMatchProfile();
+  if (oldView !== state.view) {
+    resetDailyRecapDrawer();
+    if (typeof fetchBriefing === 'function') fetchBriefing();
+  }
+  fetchArticles();
+});
+
+function updateUrl(replace = false) {
+  if (!replace) window.__widenFrom = null;
+  const url = new URL(location.href);
+  const p = url.searchParams;
   p.delete('source');  // unified feed
-  if (state.view) p.set('view', state.view); else p.delete('view');
+  for (const key of ['view', 'hours', ...Object.values(FILTER_INPUT_MAP), 'language', 'date_from', 'date_to']) {
+    if (state[key]) p.set(key, state[key]); else p.delete(key);
+  }
   if (state.match_types && state.match_types.length && state.view) {
     p.set('match_types', state.match_types.join(','));
   } else {
@@ -314,11 +352,13 @@ function updateUrl() {
   // Importance is the default → keep the URL clean; persist only explicit date order.
   if (state.order === 'date') {
     p.set('order', 'date');
-    if (state.sort && state.sort !== 'newest') p.set('sort', state.sort); else p.delete('sort');
+    p.set('sort', state.sort);
   } else {
     p.delete('order'); p.delete('sort');
   }
-  history.replaceState(null, '', location.pathname + '?' + p.toString());
+  if (url.href === location.href) return;
+  if (replace) history.replaceState(null, '', url);
+  else history.pushState(null, '', url);
 }
 
 // Render the match-profile segmented control for the currently active
@@ -376,13 +416,22 @@ function renderMatchProfile() {
     if (state.date_from || state.date_to) {
       state.hours = '';
       document.querySelectorAll('.time-pill').forEach(p => p.classList.remove('active'));
+    } else {
+      state.hours = '24';
+      document.querySelector('.time-pill[data-hours="24"]').classList.add('active');
     }
     updateMoreFiltersDot();
+    updateUrl();
     fetchArticles();
   });
 });
 
 function clearFilters() {
+  clearTimeout(debounceTimer);
+  if (!state.hours) {
+    state.hours = '24';
+    document.querySelector('.time-pill[data-hours="24"]').classList.add('active');
+  }
   state.q = '';
   state.person = ''; state.org = ''; state.location = ''; state.theme = '';
   state.domain = ''; state.outlet = ''; state.language = '';
@@ -396,6 +445,8 @@ function clearFilters() {
   const ls = document.getElementById('languageSelect');
   if (ls) ls.value = '';
   document.querySelectorAll('.view-pill').forEach(p => p.classList.remove('active'));
+  renderMatchProfile();
+  if (typeof fetchBriefing === 'function') fetchBriefing();
   updateMoreFiltersDot();
   updateUrl();
   fetchArticles();
@@ -441,6 +492,7 @@ function applyFilter(type, value) {
     state[stateKey] = value;
     document.getElementById(inputId).value = value;
     state.page = 1;
+    updateUrl();
     fetchArticles();
   }
 }
@@ -490,13 +542,14 @@ function renderActiveFilters() {
   });
 
   el.innerHTML = filters.map((f, i) =>
-    `<span class="active-filter" data-idx="${i}">${f.label} &times;</span>`
+    `<span class="active-filter" data-idx="${i}">${esc(f.label)} &times;</span>`
   ).join('');
 
   el.querySelectorAll('.active-filter').forEach((tag, i) => {
     tag.addEventListener('click', () => {
       filters[i].clear();
       state.page = 1;
+      updateUrl();
       fetchArticles();
     });
   });
@@ -1202,15 +1255,16 @@ async function fetchArticles() {
 
     if (data.articles.length === 0) {
       openSourceArticles();
-      // Auto-widen: an empty time window (with no custom date range) steps out to
-      // the next wider window until articles appear — covers the default + sparse pills.
+      // Only widen an implicit window. A shared or selected window is exact.
       const curH = parseInt(state.hours, 10);
       const li = TIME_LADDER.indexOf(curH);
-      if (data.total === 0 && !state.date_from && !state.date_to && li > -1 && li < TIME_LADDER.length - 1) {
+      const implicitWindow = !new URLSearchParams(location.search).has('hours') || window.__widenFrom != null;
+      if (implicitWindow && !requiresDateOrder(state) && data.total === 0 &&
+          !state.date_from && !state.date_to && li > -1 && li < TIME_LADDER.length - 1) {
         if (window.__widenFrom == null) window.__widenFrom = curH;
         state.hours = String(TIME_LADDER[li + 1]);
         document.querySelectorAll('.time-pill').forEach(p => p.classList.toggle('active', p.dataset.hours === state.hours));
-        if (typeof updateUrl === 'function') updateUrl();
+        updateUrl(true);
         finishLoading();
         fetchArticles();
         return;
@@ -1432,6 +1486,7 @@ async function fetchViews() {
           fetchViews();
           if (state.view === v.id) {
             state.view = '';
+            updateUrl();
             resetDailyRecapDrawer();
             fetchArticles();
             if (typeof fetchBriefing === 'function') fetchBriefing();
@@ -1461,6 +1516,18 @@ async function fetchViews() {
       nw.appendChild(newBtn);
       newRow.appendChild(nw);
       bar.appendChild(newRow);
+    }
+
+    // A cached shell may describe another URL. Resolve the requested pill
+    // against the current reader's views as soon as they are available.
+    const requested = (new URLSearchParams(location.search).get('view') || '').trim();
+    if (!state.view && viewsById[requested]) {
+      state.view = requested;
+      document.querySelectorAll('.view-pill').forEach(pill =>
+        pill.classList.toggle('active', pill.dataset.viewId === state.view));
+      resetDailyRecapDrawer();
+      fetchArticles();
+      if (typeof fetchBriefing === 'function') fetchBriefing();
     }
 
     // After the pills are in the DOM, render the profile toggle for
@@ -1665,6 +1732,7 @@ async function createPill() {
   }
 
   // Sticky chips drive the real time pills so every side effect stays in one place.
+  window.addEventListener('popstate', sync);
   chips.forEach(c => c.addEventListener('click', () => {
     const real = document.querySelector(`.time-pill[data-hours="${c.dataset.hours}"]`);
     if (real) real.click();
@@ -1726,11 +1794,13 @@ async function createPill() {
 // it comes from the 15-min feed cache, always fresher than a <=6h-old local
 // snapshot. fetchArticles sees the matching data-snap-key and treats it as
 // current content: no skeletons, replaced in place when live data lands.
+restoreFeedUrl();
 if (document.getElementById('articleList').dataset.ssr !== '1') {
   restoreFeedSnapshot();
 }
 initDailyRecapDrawer();
-fetchViews().catch(e => console.error("fetchViews:", e));
+// renderMatchProfile uses the FDA helpers from the next classic script.
+document.addEventListener('DOMContentLoaded', fetchViews);
 fetchStats();
 fetchGalFacets();
 fetchArticles().catch(e => console.error("fetchArticles:", e));

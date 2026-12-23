@@ -187,7 +187,7 @@
    feed cache. Markup mirrors dashboard.js renderArticle closely enough for
    the CSS; the client hydrates over it (data-ssr) and replaces it with the
    live render on first fetch. On cache miss this is the classic shell. #}
-<ul class="article-list" id="articleList"{% if ssr_articles %} data-ssr="1" data-snap-key="{{ ssr_snap_key }}"{% endif %}>
+<ul class="article-list" id="articleList" data-initial-view="{{ ssr_view or '' }}"{% if ssr_articles %} data-ssr="1" data-snap-key="{{ ssr_snap_key }}"{% endif %}>
 {% if ssr_articles %}
   {% for a in ssr_articles %}
   <li class="article">
@@ -250,6 +250,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=30"></script>
+<script src="/static/js/dashboard.js?v=31"></script>
 <script src="/static/js/markdown.js?v=36"></script>
 {% endblock %}

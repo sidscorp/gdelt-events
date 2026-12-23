@@ -8,6 +8,7 @@
 // Setup (one-time):  npm i playwright && npx playwright install chromium
 // Run:               URL=https://gdeltmonitor.com node tests/e2e_smoke.mjs
 import { chromium } from 'playwright';
+import assert from 'node:assert/strict';
 
 const TARGET = process.env.URL || 'https://gdeltmonitor.com';
 const ORIGIN = new URL(TARGET).origin;
@@ -24,8 +25,73 @@ page.on('response', (res) => {
 page.on('pageerror', (e) => ownFailures.push('pageerror: ' + e.message.slice(0, 160)));
 
 const r = { url: TARGET };
+
+async function checkDeepLinks() {
+  const topic = 'geopolitics-conflict';
+  const pill = page.locator(`.view-pill[data-view-id="${topic}"]`);
+  const hours = () => page.locator('.time-pill.active').getAttribute('data-hours');
+  const selectedView = () => page.locator('.view-pill.active').getAttribute('data-view-id');
+  const param = name => new URL(page.url()).searchParams.get(name);
+  const search = page.locator('#searchInput');
+  const sort = page.locator('#sortSelect');
+  const english = page.locator('#enOnlyToggle');
+
+  await page.goto(ORIGIN + '/?hours=6&q=solar%20power&sort=oldest&en_only=0');
+  await pill.waitFor();
+  assert.equal(await hours(), '6');
+  assert.equal(await search.inputValue(), 'solar power');
+  assert.equal(await sort.inputValue(), 'oldest');
+  assert.equal(await english.getAttribute('aria-pressed'), 'false');
+  assert.equal(await page.locator('#feedMode [data-order="date"]').getAttribute('aria-pressed'), 'true');
+  await pill.click();
+  assert.equal(param('view'), topic);
+  await page.goBack();
+  assert.equal(await page.locator('.view-pill.active').count(), 0);
+  assert.equal(await hours(), '6');
+  assert.equal(await search.inputValue(), 'solar power');
+  await page.goForward();
+  assert.equal(await selectedView(), topic);
+
+  await page.goto(ORIGIN + '/?view=' + topic + '&hours=24');
+  await pill.waitFor();
+  assert.equal(await selectedView(), topic);
+  assert.equal(await hours(), '24');
+  await page.click('.time-pill[data-hours="72"]');
+  assert.equal(param('hours'), '72');
+  await english.click();
+  assert.equal(param('en_only'), '0');
+  if (!await search.isVisible()) await page.click('#sourceArticlesSummary');
+  await search.fill('chips & solar');
+  await page.waitForURL(url => url.searchParams.get('q') === 'chips & solar');
+  await sort.selectOption('oldest');
+  assert.equal(param('sort'), 'oldest');
+  await page.goBack();
+  assert.equal(await sort.inputValue(), 'newest');
+  await page.goBack();
+  assert.equal(await search.inputValue(), '');
+  await page.goBack();
+  assert.equal(await english.getAttribute('aria-pressed'), 'true');
+  await page.goBack();
+  assert.equal(await hours(), '24');
+
+  await page.goto(ORIGIN + '/?sort=oldest');
+  await pill.waitFor();
+  assert.equal(await sort.inputValue(), 'oldest');
+  assert.equal(await sort.evaluate(el => el.hidden), false);
+  await page.goto(ORIGIN + '/?view=unknown&hours=6x&sort=wrong&en_only=no&q=%FF');
+  await pill.waitFor();
+  assert.equal(await page.locator('.view-pill.active').count(), 0);
+  assert.equal(await hours(), '24');
+  assert.equal(await search.inputValue(), '');
+  assert.equal(await sort.evaluate(el => el.hidden), true);
+  assert.equal(await english.getAttribute('aria-pressed'), 'true');
+}
+
 try {
   await page.goto(TARGET, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  if (await page.locator('#sourceArticles:not([open])').count()) {
+    await page.click('#sourceArticlesSummary');
+  }
   await page.waitForSelector('#articleList li.article', { timeout: 30000 });
   r.articles = await page.locator('#articleList li.article').count();
 
@@ -39,6 +105,8 @@ try {
   r.articlesAfter = await page.locator('#articleList li.article').count();
 
   r.briefingVisible = await page.locator('#briefingPanel').isVisible().catch(() => false);
+  await checkDeepLinks();
+  r.deepLinks = true;
 } catch (e) {
   r.fatal = e.message.slice(0, 160);
 }

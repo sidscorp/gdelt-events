@@ -72,6 +72,13 @@ def test_home_renders_every_article_server_side(client, warm):
     assert "data-snap-key=" in html
 
 
+@pytest.mark.parametrize("sort", ["oldest", "newest"])
+def test_sort_link_skips_ranked_first_paint(client, warm, sort):
+    html = client.get(f"/?sort={sort}").get_data(as_text=True)
+    assert 'data-ssr="1"' not in html
+    assert "Server rendered story" not in html
+
+
 def test_home_meta_tags_for_shareability(client, warm):
     html = client.get("/").get_data(as_text=True)
     assert f'<link rel="canonical" href="{CANON}/"' in html

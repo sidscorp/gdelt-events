@@ -19,6 +19,7 @@ import sqlite3
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from flask import Flask
@@ -145,6 +146,43 @@ def seed(users_db, key, view, generated_at, hours=0):
 def worker_headers(monkeypatch):
     monkeypatch.setenv("GDELT_BRIEFING_WORKER_TOKEN", "t")
     return {"X-GDELT-Briefing-Token": "t"}
+
+
+@pytest.mark.parametrize("view,at,generated,next_slot,ttl,due", [
+    ("", "12:00", "09:10", "15:00", 3, True),
+    ("nih-news", "12:00", "06:10", "18:00", 6, True),
+    ("nih-news", "12:01", "09:10", "18:00", 6, True),
+    ("nih-news", "09:00", "06:10", "12:00", 6, False),
+    ("nih-news", "09:00", "06:00", "12:00", 6, True),
+    ("", "12:01", "12:01", "15:00", 3, False),
+])
+def test_now_prewarm_and_countdown_agree(users_db, client, monkeypatch, view, at,
+                                         generated, next_slot, ttl, due):
+    from pipeline import prewarm_briefings as prewarm
+
+    def stamp(hhmm):
+        return f"2026-12-21 {hhmm}:00"
+
+    clock = Mock(wraps=datetime)
+    clock.utcnow.return_value = datetime.fromisoformat(stamp(at))
+    monkeypatch.setattr(prewarm, "_local_utc_offset", lambda: timedelta(0))
+    monkeypatch.setattr(route, "datetime", clock)
+    monkeypatch.setattr(prewarm, "datetime", clock)
+    seed(users_db, route.now_cache_key(view), view, stamp(generated))
+    generate = Mock(return_value=("New text", [], stamp(at), {}))
+    monkeypatch.setattr(route, "_generate_now", generate)
+    response = client.post(f"/api/now?prewarm=1&view={view}", headers=worker_headers(monkeypatch))
+    assert response.status_code == 200
+    assert response.json["cached"] is (not due)
+    assert response.json["cache_ttl_s"] == ttl * 3600
+    assert response.json["next_eligible_at"] == stamp(next_slot)
+    if due:
+        generate.assert_called_once_with(view, "prewarm")
+    else:
+        generate.assert_not_called()
+        assert response.json["last_attempt_outcome"] == "skipped_fresh"
+        expires = datetime.fromisoformat(stamp(generated)) + timedelta(hours=ttl)
+        assert expires > datetime.fromisoformat(stamp(next_slot))
 
 
 def test_generation_writes_cache_and_history(users_db, client, monkeypatch):

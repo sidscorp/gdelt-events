@@ -1,5 +1,7 @@
 """Prewarm must not skip a cache that expires before the next run (#75)."""
+import sqlite3
 from datetime import datetime, timedelta
+from unittest.mock import Mock
 
 import pytest
 
@@ -11,6 +13,34 @@ NOW = datetime(2026, 11, 23, 23, 0, 0)
 
 def generated(age):
     return (NOW - age).strftime("%Y-%m-%d %H:%M:%S")
+
+
+@pytest.fixture
+def utc_scheduler(monkeypatch):
+    clock = Mock(wraps=datetime)
+    clock.now.return_value = Mock()
+    clock.now.return_value.astimezone.return_value.utcoffset.return_value = timedelta(0)
+    monkeypatch.setattr(prewarm, "datetime", clock)
+
+
+def test_exact_slot_looks_forward_even_at_midnight(utc_scheduler):
+    noon = datetime(2026, 12, 21, 12)
+    assert prewarm.prewarm_due("2026-12-21 09:10:00", 3, noon)
+    assert prewarm.next_run_at(3, noon) == noon + timedelta(hours=3)
+    assert prewarm.next_run_at(3, noon - timedelta(seconds=1)) == noon
+    assert prewarm.next_run_at(3, noon + timedelta(hours=9)) == datetime(2026, 12, 22)
+
+
+def test_plan_distinguishes_current_freshness_from_next_slot(tmp_path, monkeypatch, utc_scheduler):
+    monkeypatch.setattr(prewarm, "DATA_DIR", tmp_path)
+    con = sqlite3.connect(tmp_path / "users.db")
+    con.execute("CREATE TABLE briefing_cache (cache_key TEXT, generated_at TEXT)")
+    con.execute("INSERT INTO briefing_cache VALUES ('now:_all', '2026-12-21 09:10:00')")
+    con.commit()
+    con.close()
+    plan = {row["key"]: row for row in prewarm.cache_plan(datetime(2026, 12, 21, 12))}
+    assert plan["now:_all"]["fresh"]
+    assert plan["now:_all"]["action"] == "generate"
 
 
 def test_live_two_hour_fifty_minute_case_must_generate(monkeypatch):

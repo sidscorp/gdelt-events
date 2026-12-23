@@ -48,6 +48,25 @@ the full offline suite passes with the new versions.
 **Files** — dashboard/static/sw.js, dashboard/templates/index.html,
 dashboard/templates/portal.html, CHANGELOG.md.
 
+## 2026-12-23 — Look ahead to the next Now slot for each view (#75)
+
+**What** — The Now endpoint, prewarm plan and reader countdown use the next
+strictly future trigger for the view's 3h or 6h schedule.
+
+**Why** — At exactly noon, the planner counted noon again and skipped a
+09:10 cache that would expire at 12:10. The endpoint also used 3h for every view.
+
+**How it was verified** — Reproduced the skip with a fixed UTC clock.
+175 focused tests passed with one existing skip, including the noon boundary,
+secondary parity, simulated worker requests and the expiry invariant for skips.
+
+**Files** — pipeline/prewarm_briefings.py, dashboard/routes/api_briefing.py,
+dashboard/templates/methodology.html, tests/test_prewarm_lookahead.py,
+tests/test_briefing_now_routes.py, tests/test_briefing_cadence.py,
+tests/cic/briefing-freshness.md, CHANGELOG.md.
+
+**Notes** — Measure maximum age by view, skip rate and cost over 24h after release.
+
 ## 2026-12-23 — Validate briefing source-list links
 
 **What** — Reuse the inline citation URL allowlist and href escaping for

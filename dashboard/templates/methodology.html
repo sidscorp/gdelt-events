@@ -46,8 +46,9 @@
 "coverage seen in the last…" controls change only the list of articles below the briefing.</p>
 
 <h3 style="font-size:0.98rem;margin:1.2rem 0 .4rem;">Now — verified changes plus the current situation</h3>
-<p>One Now briefing exists per global or curated view, refreshed about every {{ now_cadence_h or 3 }} hours by an
-authorized schedule. It has two distinct parts: <em>What changed</em> reports the verified delta since the previous
+<p>Each view has one Now briefing. The schedule refreshes global and priority views every
+{{ now_cadence_h or 3 }} hours and other curated views every {{ (now_cadence_h or 3) * 2 }} hours.
+It has two distinct parts: <em>What changed</em> reports the verified delta since the previous
 successful Now briefing for this view; <em>Situation now</em> explains significant stories with coverage observed in
 the last {{ now_lookback_h or 72 }} hours. The second frame remains useful on a quiet update and never means the
 underlying events occurred during that period.</p>

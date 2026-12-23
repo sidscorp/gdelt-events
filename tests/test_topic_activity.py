@@ -98,3 +98,55 @@ def test_snapshot_refresh_and_failure_keep_consistent_counts(activity, feed):
     with pytest.raises(duckdb.Error):
         topic_activity.refresh(feed[1].with_name("missing.duckdb"))
     assert activity.get(url).json["topics"]["ai-general"]["count"] == 0
+
+
+def test_hourly_rollup_budget_and_buckets(activity, monkeypatch):
+    from routes import api_feed
+
+    monkeypatch.setattr(api_feed, "get_db", lambda: pytest.fail("live scan"))
+    started = perf_counter()
+    result = activity.get("/api/topic_activity?hours=3&hourly=1")
+    elapsed = perf_counter() - started
+    print(f"All sparklines in {elapsed * 1000:.2f}ms")
+    assert elapsed < 0.100
+    payload = result.json
+    for item in payload["topics"].values():
+        assert len(item["hourly"]) == 168
+    assert sum(payload["topics"]["energy-climate"]["hourly"]) == 0
+    hourly = payload["topics"]["ai-general"]["hourly"]
+    assert sum(hourly) == 11
+    assert sum(hourly[-24:]) == 9
+    assert sum(hourly[-48:-24]) == 2
+    assert payload["topics"]["ai-general"]["count"] == 2
+    assert "custom-42" not in payload["topics"]
+
+
+@pytest.mark.parametrize("order", ["date", "importance"])
+def test_region_matches_feed(activity, order, monkeypatch):
+    import articles
+
+    # Newer coverage must not displace the two historical articles.
+    monkeypatch.setattr(articles, "BRIEFING_EVENT_BUFFER", 2)
+    payload = activity.get("/api/topic_activity?hourly=1").json
+    start = datetime.fromisoformat(payload["hourly_start"]) + timedelta(days=5)
+    end = start + timedelta(days=1) - timedelta(seconds=1)
+    bounds = f"date_from={start:%Y-%m-%dT%H:%M:%SZ}&date_to={end:%Y-%m-%dT%H:%M:%SZ}"
+    response = activity.get(f"/api/articles?view=ai-general&order={order}&rollup=0&{bounds}")
+    assert {a["url"] for a in response.json["articles"]} == {"https://test/9", "https://test/10"}
+    assert activity.get("/api/topic_activity?" + bounds).json["topics"]["ai-general"]["count"] == 2
+
+
+def test_sparkline_click():
+    subprocess.run(["node", str(ROOT / "tests/js/topic_sparkline.mjs")], check=True)
+
+
+def test_hourly_boundary_is_counted_once():
+    from pipeline import topic_activity
+
+    data = {"generated_at": "2026-12-08T08:14:59.123Z",
+            "categories": {"region": ([20261201081459, 20261201081500, 20261201091500,
+                                       20261208081459, 20261208081500], [0, 1, 3, 6, 10, 15])}}
+    topics = {"region": {}}
+    start = topic_activity.add_hourly(data, [{"id": "region", "tag_category": "region"}], topics)
+    assert start == "2026-12-01T08:15:00Z"
+    assert topics["region"]["hourly"] == [2, 3] + [0] * 165 + [4]

@@ -18,7 +18,7 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=29">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=30">{% endblock %}
 {% block content %}
 <div id="topProgress"></div>
 
@@ -50,10 +50,16 @@
 
 <!-- Source tabs removed — unified feed -->
 
+<template id="topicSparkline">
+  <div class="topic-sparkline" role="group">
+    <canvas width="336" height="48" aria-hidden="true"></canvas>
+  </div>
+</template>
 <div class="topic-tabs" role="group" aria-label="Topic selection">
   <button id="allTopics" aria-pressed="true">All topics</button>
   <button id="myTopics" aria-pressed="false" disabled>My topics</button>
   <span>Articles in window · 3h trend vs previous 24h</span>
+  <span>Articles/hour · last 7 days · select a day to filter</span>
 </div>
 <div style="display:flex; align-items:center; flex-wrap:wrap; gap:0.3rem;">
   <div class="views-bar" id="viewsBar" style="margin:0;"></div>
@@ -112,7 +118,8 @@
 
 <div class="section-label">Articles — coverage seen in the last <span style="text-transform:none; letter-spacing:0; color:var(--text-tertiary); font-size:0.7rem;">— filters the list below</span></div>
 <div class="time-pills" id="timePills">
-  {%- set active_h = ssr_hours or 24 %}
+  <span id="selectedRegion" aria-live="polite"></span>
+  {%- set active_h = none if request.args.get('date_from') or request.args.get('date_to') else ssr_hours or 24 %}
   <button class="time-pill{% if active_h == 3 %} active{% endif %}" data-hours="3">3h</button>
   <button class="time-pill{% if active_h == 6 %} active{% endif %}" data-hours="6">6h</button>
   <button class="time-pill{% if active_h == 24 %} active{% endif %}" data-hours="24">24h</button>

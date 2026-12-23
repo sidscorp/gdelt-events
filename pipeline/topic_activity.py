@@ -70,3 +70,19 @@ def signals(data, views, start, end, now):
             "recent": current,
         }
     return topics
+
+
+def add_hourly(data, views, topics):
+    """Slice the published cumulative series at 169 shared hour boundaries.
+
+    The last bucket includes the snapshot second. Start is inclusive and
+    each boundary belongs to the following bucket, even across midnight.
+    """
+    end = datetime.fromisoformat(data["generated_at"].replace("Z", "+00:00"))
+    start = end.replace(microsecond=0) + timedelta(seconds=1) - timedelta(days=7)
+    edges = [stamp(start + timedelta(hours=i)) for i in range(169)]
+    for view in views:
+        times, totals = data["categories"].get(view["tag_category"], ([], [0]))
+        cumulative = [totals[bisect_left(times, edge)] for edge in edges]
+        topics[view["id"]]["hourly"] = [b - a for a, b in zip(cumulative, cumulative[1:])]
+    return start.strftime("%Y-%m-%dT%H:%M:%SZ")

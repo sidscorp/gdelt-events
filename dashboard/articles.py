@@ -39,23 +39,24 @@ from briefing import (
 ROLLUP_FETCH_FACTOR = 3
 
 
+def _date_bound(value, day_time):
+    """Support exact UTC sparkline edges alongside calendar-day filters."""
+    if not value:
+        return None
+    try:
+        if value.endswith("Z"):
+            instant = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+            return int(instant.strftime("%Y%m%d%H%M%S"))
+        return int(datetime.strptime(value, "%Y-%m-%d").strftime("%Y%m%d" + day_time))
+    except ValueError:
+        return None
+
+
 def _parse_date_filters(request):
     """Parse common time/date args. Returns (hours, date_from_int, date_to_int)."""
     hours = request.args.get("hours", type=int)
-    date_from_int = None
-    date_to_int = None
-    date_from = request.args.get("date_from")
-    if date_from:
-        try:
-            date_from_int = int(datetime.strptime(date_from, "%Y-%m-%d").strftime("%Y%m%d000000"))
-        except ValueError:
-            pass
-    date_to = request.args.get("date_to")
-    if date_to:
-        try:
-            date_to_int = int(datetime.strptime(date_to, "%Y-%m-%d").strftime("%Y%m%d235959"))
-        except ValueError:
-            pass
+    date_from_int = _date_bound(request.args.get("date_from"), "000000")
+    date_to_int = _date_bound(request.args.get("date_to"), "235959")
     return hours, date_from_int, date_to_int
 
 
@@ -1359,8 +1360,14 @@ def _importance_feed(con, view, page, per_page, offset):
         cutoff = _hours_cutoff(168)
     en_only = request.args.get("en_only") == "1"
 
-    cards = _window_events(con, view, cutoff, en_only=en_only)
-    if dt is not None:  # honor an explicit upper date bound
+    # Bound sparkline regions before ranking and the candidate limit. Newer
+    # stories could otherwise crowd the selected interval out of the buffer.
+    region_end = dt if request.args.get("date_to", "").endswith("Z") else None
+    if region_end is not None:
+        cards = _window_events(con, view, cutoff, en_only=en_only, end=region_end)
+    else:
+        cards = _window_events(con, view, cutoff, en_only=en_only)
+    if dt is not None and region_end is None:
         cards = [c for c in cards
                  if (c.get("latest_seen") or c.get("sort_key") or 0) <= dt]
 

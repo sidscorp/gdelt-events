@@ -232,8 +232,12 @@ def api_topic_activity():
         data = topic_activity.snapshot()
     except (OSError, ValueError):
         return jsonify(error="Topic activity unavailable"), 503
-    topics = topic_activity.signals(data, _reader_views(), start, end, now)
-    response = jsonify(topics=topics, generated_at=data["generated_at"])
+    views = _reader_views()
+    topics = topic_activity.signals(data, views, start, end, now)
+    payload = {"topics": topics, "generated_at": data["generated_at"]}
+    if request.args.get("hourly") == "1":
+        payload["hourly_start"] = topic_activity.add_hourly(data, views, topics)
+    response = jsonify(payload)
     response.headers["Cache-Control"] = "private, no-store"
     return response
 

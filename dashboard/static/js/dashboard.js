@@ -310,8 +310,10 @@ function restoreFeedUrl() {
   document.getElementById('languageSelect').value = state.language;
   for (const [id, field] of [['dateFrom', 'date_from'], ['dateTo', 'date_to']]) {
     const input = document.getElementById(id);
-    input.value = p.get(field) || '';
-    state[field] = input.value;
+    const value = p.get(field) || '';
+    const precise = exactUtc(value);
+    input.value = precise ? value.slice(0, 10) : value;
+    state[field] = precise ? value : input.value;
   }
   const hours = p.get('hours');
   state.hours = TIME_LADDER.some(h => String(h) === hours) ? hours : '24';
@@ -324,6 +326,10 @@ function restoreFeedUrl() {
   syncFeedMode();
   updateMoreFiltersDot();
   if (state.q || state.order === 'date') openSourceArticles();
+}
+
+function exactUtc(value) {
+  return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value) && Number.isFinite(Date.parse(value));
 }
 
 window.addEventListener('popstate', () => {
@@ -429,9 +435,10 @@ function renderMatchProfile() {
 }
 
 ['dateFrom', 'dateTo'].forEach(id => {
-  const field = id === 'dateFrom' ? 'date_from' : 'date_to';
-  document.getElementById(id).addEventListener('change', (e) => {
-    state[field] = e.target.value;
+  document.getElementById(id).addEventListener('change', () => {
+    // Editing either calendar control returns both bounds to whole dates.
+    state.date_from = document.getElementById('dateFrom').value;
+    state.date_to = document.getElementById('dateTo').value;
     state.page = 1;
     // When picking a specific date range, clear the time pill so they don't conflict
     if (state.date_from || state.date_to) {
@@ -1232,6 +1239,8 @@ function _viewLabel() {
 async function fetchArticles() {
   if (onlyStarred && state.view && !starredTopics.has(state.view)) showTopics(false);
   refreshTopicActivity();
+  document.getElementById('selectedRegion').textContent =
+    exactUtc(state.date_from) && exactUtc(state.date_to) ? regionLabel(state.date_from, state.date_to) : '';
   syncFeedMode();
   renderActiveFilters();
 
@@ -1511,6 +1520,67 @@ function topicChoice(view, button) {
 document.getElementById('myTopics').addEventListener('click', () => showTopics(true));
 document.getElementById('allTopics').addEventListener('click', () => showTopics(false));
 
+function regionLabel(from, to) {
+  const fmt = value => value.slice(0, 19).replace('T', ' ');
+  return fmt(from) + ' – ' + fmt(to) + ' UTC';
+}
+
+function selectRegion(view, from, to) {
+  const changed = state.view !== view;
+  Object.assign(state, { view, hours: '', date_from: from, date_to: to, page: 1 });
+  document.getElementById('dateFrom').value = from.slice(0, 10);
+  document.getElementById('dateTo').value = to.slice(0, 10);
+  document.querySelectorAll('.time-pill').forEach(pill => pill.classList.remove('active'));
+  document.querySelectorAll('.view-pill').forEach(pill =>
+    pill.classList.toggle('active', pill.dataset.viewId === view));
+  updateMoreFiltersDot();
+  updateUrl();
+  if (changed) {
+    renderMatchProfile();
+    resetDailyRecapDrawer();
+    if (typeof fetchBriefing === 'function') fetchBriefing();
+  }
+  fetchArticles();
+  document.getElementById('timePills').scrollIntoView({ block: 'nearest' });
+}
+
+function drawTopicVolume(choice, start, hourly) {
+  const view = choice.dataset.topic;
+  const name = viewsById[view].name;
+  let chart = choice.querySelector('.topic-sparkline');
+  if (!chart) {
+    chart = document.getElementById('topicSparkline').content.firstElementChild.cloneNode(true);
+    chart.setAttribute('aria-label', name + ' articles per hour, past seven days');
+    choice.appendChild(chart);
+  }
+  if (chart.dataset.start === start) return;
+  chart.dataset.start = start;
+  const canvas = chart.querySelector('canvas');
+  const ctx = canvas.getContext('2d');
+  const peak = Math.max(1, ...hourly);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = getComputedStyle(chart).color;
+  hourly.forEach((count, hour) => {
+    const height = count ? Math.max(1, Math.round(count / peak * (canvas.height - 4))) : 0;
+    ctx.fillRect(hour * 2, canvas.height - height, 2, height);
+  });
+
+  // Give each 24-hour region a native keyboard and pointer target.
+  const iso = ms => new Date(ms).toISOString().replace('.000Z', 'Z');
+  const buttons = chart.querySelectorAll('button');
+  for (let day = 0; day < 7; day++) {
+    const offset = Date.parse(start) + day * 86400000;
+    const from = iso(offset);
+    const to = iso(offset + 86400000 - 1000);
+    const total = hourly.slice(day * 24, (day + 1) * 24).reduce((a, b) => a + b, 0);
+    const button = buttons[day] || document.createElement('button');
+    button.title = name + ' · ' + total + ' articles · ' + regionLabel(from, to);
+    button.setAttribute('aria-label', button.title);
+    button.onclick = () => selectRegion(view, from, to);
+    if (!button.parentNode) chart.appendChild(button);
+  }
+}
+
 let activityWindow = '';
 async function refreshTopicActivity(force = false) {
   const choices = document.querySelectorAll('.topic-choice');
@@ -1519,6 +1589,7 @@ async function refreshTopicActivity(force = false) {
   for (const key of ['hours', 'date_from', 'date_to']) {
     if (state[key]) params.set(key, state[key]);
   }
+  params.set('hourly', '1');
   const query = params.toString();
   if (!force && activityWindow === query) return;
   if (activityWindow !== query) {
@@ -1540,6 +1611,7 @@ async function refreshTopicActivity(force = false) {
       signal.textContent = item.count.toLocaleString() + ' ' + ratio;
       signal.title = 'Tagged articles in this window · Last 3h vs previous 24h average · ' +
         new Date(data.generated_at).toLocaleString();
+      if (item.hourly) drawTopicVolume(el, data.hourly_start, item.hourly);
     }
   } catch (_) {
     if (activityWindow === query) activityWindow = '';
@@ -1886,7 +1958,11 @@ async function createPill() {
   }
 
   // Sticky chips drive the real time pills so every side effect stays in one place.
-  window.addEventListener('popstate', sync);
+  function exactUtc(value) {
+  return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value) && Number.isFinite(Date.parse(value));
+}
+
+window.addEventListener('popstate', sync);
   chips.forEach(c => c.addEventListener('click', () => {
     const real = document.querySelector(`.time-pill[data-hours="${c.dataset.hours}"]`);
     if (real) real.click();

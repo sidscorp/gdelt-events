@@ -79,6 +79,8 @@ def test_do_not_join_multiple_teasers_or_use_hidden_text():
     "<button>Subscribe to continue reading</button>",
     "<aside>Subscribe to continue reading</aside>",
     "<div>Sign in <strong>to keep reading</strong></div>",
+    "<button>Subscribe to read the rest.</button>",
+    "<section><h2>Subscribe to</h2><p>continue reading</p></section>",
 ])
 def test_paywall_outside_preview_paragraphs(notice):
     preview = page("article").replace("</article>", f"{notice}</article>")
@@ -90,10 +92,22 @@ def test_paywall_outside_preview_paragraphs(notice):
     "<footer hidden>Subscribe to continue reading</footer>",
     '<button aria-hidden="true">Sign in to read this story</button>',
     "<nav>Sign in to unlock rewards</nav>",
+    "<button>Subscribe to</button><button>Continue reading</button>",
 ])
 def test_free_report_with_unrelated_or_hidden_gate(extra):
     article = page("article")
     assert ft.extract(article.replace("</body>", extra + "</body>")) == ft.extract(article)
+
+
+@pytest.mark.parametrize("navigation", [
+    "<nav><ul><li hidden>Members<li>News</ul></nav>",
+    "<nav><ol><li hidden>Members</ol></nav>",
+    "<nav><ul><li hidden><ul><li>Subscribe to continue reading</ul></ul></nav>",
+    "<nav><p hidden>Members</nav>",
+])
+def test_hidden_navigation_with_implicit_end_keeps_the_report(navigation):
+    article = page("article")
+    assert ft.extract(article.replace("<main>", navigation + "<main>")) == ft.extract(article)
 
 
 @pytest.mark.parametrize("wrapped", [True, False])

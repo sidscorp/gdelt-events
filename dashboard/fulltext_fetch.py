@@ -22,8 +22,8 @@ PROMPT_CHARS = 6000
 # Require reading or article access. Publishers also gate comments and rewards.
 PAYWALL = re.compile(
     r"\b(?:subscribe|sign in|log in|register) (?:now )?to "
-    r"(?:(?:continue|keep) reading\b|read (?:more|on)\b|"
-    r"(?:read|unlock) (?:the rest of )?(?:(?:the|this) )?(?:full )?(?:article|story|report|content)\b|"
+    r"(?:(?:continue|keep) reading\b|read (?:more|on|the rest)\b|"
+    r"(?:read|unlock) (?:(?:the|this) )?(?:full )?(?:article|story|report|content)\b|"
     r"(?:continue|read|unlock)(?=[.!…]|$))"
     r"|\bsubscribers? only|only available to subscribers|unlock this article", re.I | re.M)
 
@@ -36,6 +36,11 @@ class _Article(HTMLParser):
     """Prefer visible article paragraphs, falling back to a main region."""
 
     BOILERPLATE = ("nav", "aside", "footer", "header")
+    LISTS = ("ul", "ol", "menu")
+    # Adjacent headings and paragraphs can form one notice inside a panel.
+    NOTICE_BOUNDARIES = frozenset("""
+        article aside button div footer form header li main nav section
+    """.split())
     VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
     # HTML permits the closing </p> to be omitted at block boundaries.
     BLOCKS = frozenset("""
@@ -63,14 +68,33 @@ class _Article(HTMLParser):
     def _boundary(self, tag):
         if tag in self.BLOCKS:
             self._finish_paragraph()
-        # Keep inline notice text together without joining unrelated controls.
-        if (tag in self.BLOCKS or tag == "button") and self.visible[-1]:
+        if tag in self.NOTICE_BOUNDARIES and self.visible[-1]:
             self.visible.append([])
 
-    def handle_starttag(self, tag, attrs):
-        if self.skip:
-            if tag == self.skip[-1]:
+    def _skipping(self, tag, *, closing):
+        if not self.skip:
+            return False
+        root = self.skip[-1]
+        if closing and tag == root:
+            self.skip.pop()
+            return True
+        # An omitted end tag must release the next sibling or the parent end
+        # tag back to the parser. Nested lists have their own item boundaries.
+        if root == "p" and tag in self.BLOCKS:
+            self.skip.pop()
+            return False
+        if root == "li" and (tag in self.LISTS or tag == "li"):
+            if not closing and tag in self.LISTS:
                 self.skip.append(tag)
+                return True
+            self.skip.pop()
+            return False
+        if not closing and tag == root:
+            self.skip.append(tag)
+        return True
+
+    def handle_starttag(self, tag, attrs):
+        if self._skipping(tag, closing=False):
             return
         self._boundary(tag)
         attributes = dict(attrs)
@@ -100,9 +124,7 @@ class _Article(HTMLParser):
             self.current.append(data)
 
     def handle_endtag(self, tag):
-        if self.skip:
-            if tag == self.skip[-1]:
-                self.skip.pop()
+        if self._skipping(tag, closing=True):
             return
         self._boundary(tag)
         if self.regions and self.regions[-1] == tag:

@@ -10,8 +10,7 @@ import json
 import logging
 import re
 import threading
-import hashlib
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from flask import Blueprint, request, jsonify
 from briefing_access import parse_key, worker_authorized
@@ -1026,21 +1025,14 @@ def api_briefing_history_item(bid):
 PAGEVIEW_EVENT_TYPES = ("pageview", "feed_expand")
 
 
-def _ip_hash():
-    ip = (request.headers.get("CF-Connecting-IP")
-          or request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-          or request.remote_addr or "?")
-    # Static salt: same IP always maps to the same hash, so we can count
-    # returning visitors across days. Never stores raw IP.
-    return hashlib.sha256(f"gdelt-pageview:{ip}".encode()).hexdigest()[:32]
-
-
 @bp.route("/api/pageview", methods=["POST"])
 def api_pageview():
     """Record a lightweight, privacy-safe pageview. Fire-and-forget — the
     client sends this via sendBeacon and never waits for a response."""
     from models import get_user_db
+    from pageviews import ip_hash, referrer_host, route_pattern
     payload = request.get_json(force=True, silent=True) or {}
+    uc = None
     try:
         uc = get_user_db()
         uc.execute("""CREATE TABLE IF NOT EXISTS pageview_log (
@@ -1078,19 +1070,21 @@ def api_pageview():
                        "WHERE screen_w IS NULL AND ts >= '2026-09-19'")
         event_type = payload.get("event_type")
         event_type = event_type if event_type in PAGEVIEW_EVENT_TYPES else "pageview"
+        now = datetime.now(timezone.utc)
         uc.execute(
             "INSERT INTO pageview_log "
             "(ts, path, view_id, hours, briefing_key, ip_hash, ua, screen_w, referrer, country, region, city, timezone, event_type) "
-            "VALUES (datetime('now'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
-                (payload.get("path") or "")[:300],
+                now.strftime("%Y-%m-%d %H:%M:%S"),
+                route_pattern(payload.get("path")),
                 (payload.get("view_id") or "")[:80],
                 payload.get("hours"),
                 (payload.get("briefing_key") or "")[:120],
-                _ip_hash(),
+                ip_hash(now.date()),
                 (request.headers.get("User-Agent") or "")[:200],
                 payload.get("screen_w"),
-                (payload.get("referrer") or "")[:300],
+                referrer_host(payload.get("referrer")),
                 (request.headers.get("CF-IPCountry") or "")[:10],
                 (request.headers.get("CF-Region-Code") or "")[:20],
                 (request.headers.get("CF-IPCity") or "")[:60],
@@ -1098,10 +1092,10 @@ def api_pageview():
                 event_type,
             ),
         )
-        uc.execute("DELETE FROM pageview_log WHERE id < "
-                   "(SELECT max(id) - 100000 FROM pageview_log)")
         uc.commit()
-        uc.close()
     except Exception:
         pass  # never affect the user's experience
+    finally:
+        if uc is not None:
+            uc.close()
     return jsonify({"ok": True})

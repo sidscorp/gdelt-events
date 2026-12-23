@@ -17,6 +17,25 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-23 — Limit reader analytics to 30 days (#66)
+
+**What** — Store route patterns and referring hosts, scope address hashes to
+UTC days, count visitor-days and expire rows at startup and hourly.
+
+**Why** — Static hashes linked readers across days. Full URLs could retain
+searches and a row cap left old activity indefinitely on quiet sites.
+
+**How it was verified** — All four privacy fixtures failed on main and
+passed after the change. The job removed two expired rows out of four,
+retained the exact cutoff and removed zero on retry. All 14 privacy and
+admin metrics tests passed.
+
+**Files** — dashboard/{PAGEVIEWS.md,pageviews.py,serve.py,metrics.py},
+dashboard/routes/api_briefing.py, dashboard/templates/{about,admin_metrics}.html,
+tests/test_{pageview_privacy,admin_metrics}.py, CHANGELOG.md.
+
+**Notes** — Existing rows age out. The local tunnel is the trusted peer.
+
 ## 2026-12-23 — Keep event card fields with the linked article (#54)
 
 **What** — Choose one usable member by non-aggregator status, authority and

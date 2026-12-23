@@ -92,8 +92,9 @@ def _full_data_dir(d: Path) -> Path:
 def test_readers_counts_humans_and_pageviews_only(tmp_path):
     _users_db(tmp_path)
     r = metrics.readers(tmp_path)
-    assert r["d30"] == {"views": 4, "visitors": 3}          # bot row and feed_expand excluded
-    assert r["d1"]["views"] == 3 and r["returning_30d"] == 1  # "a" seen on two days
+    assert r["d30"] == {"views": 4, "visitor_days": 4}  # legacy "a" counts once on each day
+    assert r["d1"] == {"views": 3, "visitor_days": 3}
+    assert "returning_30d" not in r
     assert r["bot_rows_30d"] == 1
     assert r["feed_expand_7d"]["expands"] == 1 and r["feed_expand_7d"]["home_views"] == 3  # utm "/" is home
     assert dict(r["sources"])["chatgpt.com"] == 1 and dict(r["sources"])["news.ycombinator.com"] == 1

@@ -111,10 +111,17 @@ def _source(referrer: str, path: str) -> str:
     utm = parse_qs(urlparse(path or "").query).get("utm_source")
     if utm:
         return utm[0][:40]
-    host = urlparse(referrer or "").netloc.lower().removeprefix("www.")
+    # Older beacons stored full URLs. New rows already contain just the host.
+    host = referrer or ""
+    if "://" in host:
+        try:
+            host = urlparse(host).hostname or ""
+        except ValueError:
+            host = ""
+    host = host.lower().removeprefix("www.")
     if not host:
         return "(direct)"
-    return "(internal)" if host.endswith("gdeltmonitor.com") else host
+    return "(internal)" if host == "gdeltmonitor.com" or host.endswith(".gdeltmonitor.com") else host
 
 
 def readers(data_dir: Path = DATA_DIR) -> dict:
@@ -137,11 +144,10 @@ def readers(data_dir: Path = DATA_DIR) -> dict:
     def window(days):
         cut = (now - timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
         w = [r for r in views if r["ts"] >= cut]
-        return {"views": len(w), "visitors": len({r["ip_hash"] for r in w})}
+        # Date also scopes legacy hashes while those rows age out.
+        visitor_days = {(r["ts"][:10], r["ip_hash"]) for r in w}
+        return {"views": len(w), "visitor_days": len(visitor_days)}
 
-    days_by_ip = defaultdict(set)
-    for r in views:
-        days_by_ip[r["ip_hash"]].add(r["ts"][:10])
     daily = defaultdict(lambda: [0, set()])
     for r in views:
         daily[r["ts"][:10]][0] += 1
@@ -155,7 +161,6 @@ def readers(data_dir: Path = DATA_DIR) -> dict:
     exp7 = [r for r in expands if r["ts"] >= (now - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")]
     return {
         "d1": window(1), "d7": window(7), "d30": window(30),
-        "returning_30d": sum(1 for s in days_by_ip.values() if len(s) >= 2),
         "series": series,
         "top_briefings": Counter(r["briefing_key"] or "(none)" for r in views).most_common(8),
         "page_types": Counter(_page_type(r["path"]) for r in views).most_common(),

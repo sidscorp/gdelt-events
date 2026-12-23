@@ -20,6 +20,7 @@ from parsers import (
 from views import find_view
 from models import get_pill
 from webutil import _phase, usable_title
+from importance import explain_importance
 from importance import compute_importance
 # Cluster helpers live in briefing.py; importing them here (not the other way)
 # keeps the dependency acyclic — briefing.py imports _window_events lazily.
@@ -1295,6 +1296,7 @@ def _importance_feed(con, view, page, per_page, offset):
     total = len(cards)
     page_cards = cards[offset:offset + per_page]
     for a in page_cards:
+        a["importance"]["explanation"] = explain_importance(a["importance"])
         for k in ("sort_key", "_imp", "first_seen", "latest_seen"):
             a.pop(k, None)
 

@@ -162,11 +162,19 @@ if (_urlParams.get('order') === 'date') {
   const _s = _urlParams.get('sort');
   if (_s === 'oldest' || _s === 'newest') state.sort = _s;
 }
-// Reflect the resolved order/direction in the Sort dropdown.
-(function syncSortSelect() {
-  const sel = document.getElementById('sortSelect');
-  if (sel) sel.value = state.order === 'date' ? state.sort : 'importance';
-})();
+function syncFeedMode() {
+  const filtered = requiresDateOrder(state);
+  const order = filtered ? 'date' : state.order;
+  const buttons = document.querySelectorAll('#feedMode button');
+  buttons.forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.order === order));
+    button.disabled = filtered && button.dataset.order === 'importance';
+    button.title = button.disabled ? 'Clear search and article filters to rank stories' : '';
+  });
+  const direction = document.getElementById('sortSelect');
+  direction.hidden = order !== 'date';
+  direction.value = state.sort;
+}
 
 // Time pills
 document.getElementById('timePills').addEventListener('click', (e) => {
@@ -267,19 +275,22 @@ document.getElementById('languageSelect').addEventListener('change', (e) => {
   state.page = 1;
   fetchArticles();
 });
-document.getElementById('sortSelect').addEventListener('change', (e) => {
-  openSourceArticles();
-  const v = e.target.value;
-  if (v === 'importance') {
-    state.order = 'importance';
-  } else {
-    state.order = 'date';
-    state.sort = v; // 'newest' | 'oldest'
-  }
-  state.page = 1;
-  if (typeof updateUrl === 'function') updateUrl();
-  fetchArticles();
+document.getElementById('feedMode').addEventListener('click', (e) => {
+  if (!e.target.dataset.order) return;
+  state.order = e.target.dataset.order;
+  changeOrder();
 });
+document.getElementById('sortSelect').addEventListener('change', (e) => {
+  state.sort = e.target.value;
+  changeOrder();
+});
+
+function changeOrder() {
+  openSourceArticles();
+  state.page = 1;
+  updateUrl();
+  fetchArticles();
+}
 
 // Source tabs removed — unified feed
 
@@ -502,6 +513,10 @@ function hoursLabel(h) {
 }
 
 function renderArticle(a) {
+  const reason = esc(a.importance?.explanation);
+  const rankHtml = reason ? `<details class="rank-why">
+    <summary title="${reason}">Why this rank?</summary>${reason}
+  </details>` : '';
   const title = a.title || a.url.replace(/https?:\/\//, '').substring(0, 80) + '...';
 
   const rawDesc = (a.description || '').trim();
@@ -569,6 +584,7 @@ function renderArticle(a) {
         <div class="article-header">
           <span class="article-source">${esc(a.source)}</span>
           <span class="article-time">${a.time_ago}</span>
+          ${rankHtml}
         </div>
         <div class="article-title"><a href="${a.url}" target="_blank" rel="noopener">${esc(title)}</a></div>
         ${descHtml}
@@ -616,10 +632,11 @@ const SNAP_PREFIX = 'snap2:';
 function _feedSnapKey(overrides) {
   const view = (overrides && overrides.view !== undefined) ? overrides.view : state.view;
   const hours = (overrides && overrides.hours !== undefined) ? overrides.hours : state.hours;
-  const hasFilters = state.q || state.person || state.org || state.location ||
+  const hasFilters = state.q || state.title || state.description || state.language ||
+    state.person || state.org || state.location ||
     state.theme || state.domain || state.outlet || state.date_from || state.date_to || state.page > 1;
   if (hasFilters) return null;
-  const ord = state.order === 'date' ? 'date-' + state.sort : 'importance';
+  const ord = state.order === 'date' ? 'everything-' + state.sort : 'importance';
   return `${SNAP_PREFIX}feed:${view}|${hours}|${state.en_only ? 1 : 0}|${ord}`;
 }
 
@@ -1025,16 +1042,16 @@ function showSortInfo(ev) {
   tip.className = 'pill-modal';
   tip.innerHTML = `
     <div class="pill-modal-content" style="max-width:460px;">
-      <h3>How "Importance" ordering works</h3>
+      <h3>How Top stories works</h3>
       <div style="font-size:0.84rem;line-height:1.55;">
-        <p>Every event in your time window gets a score:</p>
+        <p>Events are scored relative to others in your view and time window.</p>
         <ul style="margin:0 0 .6rem 1.1rem;">
-          <li><strong>Coverage (50%)</strong> — how many outlets reported it</li>
+          <li><strong>Coverage (50%)</strong> — how many articles cover the event</li>
           <li><strong>Recency (30%)</strong> — newer events score higher (12h decay)</li>
           <li><strong>Velocity (20%)</strong> — how fast coverage is growing</li>
         </ul>
-        <p>No editors, no personalization — everyone sees the same ranking.
-           "Newest/Oldest" simply sort by crawl time.
+        <p>Everything lists individual articles by crawl time. Search and article
+           filters use this order.
            <a href="/methodology" target="_blank">Full methodology &rarr;</a></p>
       </div>
       <div class="pill-modal-actions">
@@ -1087,8 +1104,9 @@ function buildArticleParams(s) {
   if (s.date_to) params.set('date_to', s.date_to);
   // Importance is the backend default → send nothing so the key matches the
   // pre-warmed feed. Only the explicit date order (and its direction) is sent.
-  if (s.order === 'date') {
+  if (s.order === 'date' || requiresDateOrder(s)) {
     params.set('order', 'date');
+    params.set('rollup', '0');
     if (s.sort && s.sort !== 'newest') params.set('sort', s.sort);
   }
   params.set('page', s.page || 1);
@@ -1096,11 +1114,18 @@ function buildArticleParams(s) {
   return params;
 }
 
+function requiresDateOrder(s) {
+  // Mirrors the backend's _IMP_FALLBACK_FILTERS.
+  return ['q', 'title', 'description', 'person', 'org', 'location', 'theme',
+          'domain', 'outlet', 'language'].some(key => s[key]?.trim());
+}
+
 function _viewLabel() {
   return state.view && viewsById[state.view] ? viewsById[state.view].name : 'All topics';
 }
 
 async function fetchArticles() {
+  syncFeedMode();
   renderActiveFilters();
 
   // --- Switch-aware loading state. Runs BEFORE the briefing kicks off so a

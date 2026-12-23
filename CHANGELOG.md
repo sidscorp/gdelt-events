@@ -33,6 +33,25 @@ tests/test_backfill_range.py, CHANGELOG.md.
 
 **Notes** — Rollback is confined to argument handling.
 
+## 2026-12-23 — Explain Top stories and offer the full article feed (#12)
+
+**What** — Show the existing coverage, velocity and recency contributions on
+hover or expansion. Everything lists individual articles by crawl time.
+
+**Why** — Readers could see a ranking without knowing which signals drove it.
+
+**How it was verified** — Both new tests failed on missing explanation data.
+All 24 importance, day-boundary and briefing decoupling cases now pass,
+including rendered HTML, client markup and request parameters.
+
+**Files** — dashboard/importance.py, dashboard/articles.py, dashboard/routes/pages.py,
+dashboard/templates/index.html, dashboard/static/css/dashboard.css,
+dashboard/static/js/dashboard.js, dashboard/static/sw.js, tests/test_importance.py,
+tests/cic/008-importance-why.md, CHANGELOG.md.
+
+**Notes** — Coverage uses cluster size. The score is relative to the candidate
+window. Search and article filters use date order.
+
 ## 2026-12-23 — Cache-bust the dashboard security release
 
 **What** — Bump the service-worker shell cache (`gdelt-shell-v45`) and the script

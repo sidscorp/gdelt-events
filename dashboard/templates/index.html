@@ -14,7 +14,7 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=25">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=26">{% endblock %}
 {% block content %}
 <div id="topProgress"></div>
 
@@ -128,9 +128,12 @@
     <select id="languageSelect"><option value="">any</option></select>
   </div>
   <div class="filter-group">
-    <span class="filter-label">Sort</span>
-    <button type="button" class="sort-info-btn" onclick="showSortInfo(event)" title="How Importance ordering works">&#9432;</button><select id="sortSelect" title="Importance ranks the window's most-covered, fast-breaking, recent events first.">
-      <option value="importance">Importance</option>
+    <div id="feedMode" role="group" aria-label="Article order">
+      <button type="button" data-order="importance" aria-pressed="true">Top stories</button>
+      <button type="button" data-order="date" aria-pressed="false">Everything</button>
+    </div>
+    <button type="button" class="sort-info-btn" onclick="showSortInfo(event)" aria-label="How Top stories works">&#9432;</button>
+    <select id="sortSelect" aria-label="Date order" hidden>
       <option value="newest">Newest first</option>
       <option value="oldest">Oldest first</option>
     </select>
@@ -194,6 +197,12 @@
         <div class="article-header">
           <span class="article-source">{{ a.source }}</span>
           <span class="article-time">{{ a.time_ago }}</span>
+          {% if a.importance and a.importance.explanation %}
+          <details class="rank-why">
+            <summary title="{{ a.importance.explanation }}">Why this rank?</summary>
+            {{ a.importance.explanation }}
+          </details>
+          {% endif %}
         </div>
         <div class="article-title"><a href="{{ a.url }}" target="_blank" rel="noopener">{{ a.title or a.url }}</a></div>
         {% if a.description %}<div class="article-desc">{{ a.description }}</div>{% endif %}
@@ -237,6 +246,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=28"></script>
+<script src="/static/js/dashboard.js?v=29"></script>
 <script src="/static/js/markdown.js?v=36"></script>
 {% endblock %}

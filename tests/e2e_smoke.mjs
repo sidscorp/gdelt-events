@@ -94,6 +94,11 @@ try {
   }
   await page.waitForSelector('#articleList li.article', { timeout: 30000 });
   r.articles = await page.locator('#articleList li.article').count();
+  const groups = page.locator("#articleList > .feed-group");
+  assert.ok(await groups.count() > 0);
+  assert.equal(await groups.locator("h3.feed-time").count(), await groups.count());
+  assert.equal(await groups.locator("li.article").count(), r.articles);
+  assert.equal(await groups.locator(".article-time").count(), 0);
 
   await page.click('#themeBtn');
   r.darkOn = await page.evaluate(() => document.body.classList.contains('dark'));

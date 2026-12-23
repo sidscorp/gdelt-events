@@ -14,7 +14,7 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=27">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=28">{% endblock %}
 {% block content %}
 <div id="topProgress"></div>
 
@@ -187,16 +187,19 @@
    feed cache. Markup mirrors dashboard.js renderArticle closely enough for
    the CSS; the client hydrates over it (data-ssr) and replaces it with the
    live render on first fetch. On cache miss this is the classic shell. #}
-<ul class="article-list" id="articleList" data-initial-view="{{ ssr_view or '' }}"{% if ssr_articles %} data-ssr="1" data-snap-key="{{ ssr_snap_key }}"{% endif %}>
+<ul class="article-list" id="articleList" data-zone="{{ clock_zone }}" data-initial-view="{{ ssr_view or '' }}"{% if ssr_articles %} data-ssr="1" data-snap-key="{{ ssr_snap_key }}"{% endif %}>
 {% if ssr_articles %}
-  {% for a in ssr_articles %}
+  {% for label, cards in ssr_groups|default([("Time unavailable", ssr_articles)]) %}
+  <li class="feed-group">
+    <h3 class="feed-time">{{ label }}</h3>
+    <ul class="article-list">
+  {% for a in cards %}
   <li class="article">
-    <div class="article-row">
+    <div class="article-row" data-rank="{{ a.feed_rank }}" data-timestamp="{{ a.timestamp or '' }}">
       {% if a.image %}<div class="article-thumb"><img src="{{ a.image }}" loading="lazy" referrerpolicy="no-referrer" onerror="this.closest('.article-thumb').remove()"></div>{% endif %}
       <div class="article-body">
         <div class="article-header">
           <span class="article-source">{{ a.source }}</span>
-          <span class="article-time">{{ a.time_ago }}</span>
           {% if a.importance and a.importance.explanation %}
           <details class="rank-why">
             <summary title="{{ a.importance.explanation }}">Why this rank?</summary>
@@ -219,6 +222,9 @@
     </div>
   </li>
   {% endfor %}
+    </ul>
+  </li>
+  {% endfor %}
 {% else %}
   <li class="loading">Loading articles...</li>
 {% endif %}
@@ -234,22 +240,15 @@
   <div id="clockWidget" style="margin-top:0.5rem; display:flex; align-items:baseline; gap:0.4rem; justify-content:center;">
     <span id="clockTime" style="font-variant-numeric:tabular-nums;"></span>
     <select id="clockTz" style="font-size:0.72rem; border:1px solid var(--border); background:var(--surface); color:var(--text); border-radius:var(--radius-sm); padding:0.1rem 0.3rem; cursor:pointer;">
-      <option value="UTC">UTC</option>
-      <option value="America/New_York">US Eastern</option>
-      <option value="America/Chicago">US Central</option>
-      <option value="America/Denver">US Mountain</option>
-      <option value="America/Los_Angeles">US Pacific</option>
-      <option value="Europe/London">London</option>
-      <option value="Europe/Berlin">Berlin</option>
-      <option value="Asia/Tokyo">Tokyo</option>
-      <option value="Asia/Shanghai">Shanghai</option>
-      <option value="Asia/Kolkata">India</option>
+      {% for zone, name in (clock_zones|default({})).items() %}
+      <option value="{{ zone }}"{% if zone == clock_zone %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
     </select>
   </div>
 </footer>
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=31"></script>
+<script src="/static/js/dashboard.js?v=32"></script>
 <script src="/static/js/markdown.js?v=36"></script>
 {% endblock %}

@@ -566,7 +566,7 @@ function hoursLabel(h) {
   return { 3:'3h', 6:'6h', 24:'24h', 72:'3 days', 168:'7 days', 720:'30 days' }[h] || (h + 'h');
 }
 
-function renderArticle(a) {
+function renderArticle(a, rank = 0) {
   const reason = esc(a.importance?.explanation);
   const rankHtml = reason ? `<details class="rank-why">
     <summary title="${reason}">Why this rank?</summary>${reason}
@@ -622,12 +622,11 @@ function renderArticle(a) {
   }
 
   return `<li class="article">
-    <div class="article-row">
+    <div class="article-row" data-rank="${rank}" data-timestamp="${esc(a.timestamp)}">
       ${thumbHtml}
       <div class="article-body">
         <div class="article-header">
           <span class="article-source">${esc(a.source)}</span>
-          <span class="article-time">${a.time_ago}</span>
           ${rankHtml}
         </div>
         <div class="article-title"><a href="${a.url}" target="_blank" rel="noopener">${esc(title)}</a></div>
@@ -637,6 +636,51 @@ function renderArticle(a) {
       </div>
     </div>
   </li>`;
+}
+
+// Preserve the first occurrence of each group and the feed order within it.
+// Include UTC offsets to distinguish the two local hours when clocks go back.
+function groupedMarkup(cards, hours, timeZone) {
+  const hourly = Number(hours) > 0 && Number(hours) <= 24;
+  const formatter = new Intl.DateTimeFormat('en-GB', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', hourCycle: 'h23', timeZoneName: 'longOffset',
+  });
+  const groups = new Map();
+  for (const card of cards) {
+    const date = new Date(card.timestamp + 'Z');
+    let label = 'Time unavailable';
+    if (Number.isFinite(date.getTime())) {
+      const parts = Object.fromEntries(formatter.formatToParts(date).map(p => [p.type, p.value]));
+      label = `${parts.year}-${parts.month}-${parts.day}`;
+      const offset = parts.timeZoneName.slice(3) || '+00:00';
+      if (hourly) label += ` ${parts.hour}:00 UTC${offset}`;
+    }
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(card.html);
+  }
+  return Array.from(groups, ([label, rows]) =>
+    `<li class="feed-group"><h3 class="feed-time">${esc(label)}</h3>
+      <ul class="article-list">${rows.join('')}</ul></li>`).join('');
+}
+
+function renderFeed(cards, hours, timeZone) {
+  return groupedMarkup(cards.map((card, rank) => ({
+    timestamp: card.timestamp, html: renderArticle(card, rank),
+  })), hours, timeZone);
+}
+
+// The clock changes presentation only. Restore the original feed order before
+// merging or splitting groups, even when the only available copy is offline.
+function regroupFeed(list) {
+  const rows = Array.from(list.querySelectorAll('.article-row[data-rank]'));
+  if (!rows.length) return;
+  rows.sort((a, b) => Number(a.dataset.rank) - Number(b.dataset.rank));
+  const notice = list.querySelector('.feed-notice');
+  const cards = rows.map(row => ({
+    timestamp: row.dataset.timestamp, html: row.parentElement.outerHTML,
+  }));
+  list.innerHTML = (notice ? notice.outerHTML : '') + groupedMarkup(cards, state.hours, state.feedZone);
 }
 
 function renderPagination(data) {
@@ -676,7 +720,7 @@ function _feedSnapKey(overrides) {
     state.theme || state.domain || state.outlet || state.date_from || state.date_to || state.page > 1;
   if (hasFilters) return null;
   const ord = state.order === 'date' ? 'everything-' + state.sort : 'importance';
-  return `${SNAP_PREFIX}feed:${view}|${hours}|${state.en_only ? 1 : 0}|${ord}|coverage`;
+  return `${SNAP_PREFIX}feed:${view}|${hours}|${state.en_only ? 1 : 0}|${ord}|coverage|groups`;
 }
 
 // Now is view-scoped and product-scoped. No hours, ever.
@@ -731,6 +775,7 @@ function restoreFeedSnapshot() {
     if (!s.feed || Date.now() - s.ts > 6 * 3600 * 1000) return false; // skip if stale (>6h)
     const list = document.getElementById('articleList');
     list.innerHTML = s.feed;
+    regroupFeed(list);
     list.classList.remove('is-stale');
     list.dataset.snapKey = k;
     return true;
@@ -780,6 +825,7 @@ function restoreNowSnapshot() {
 // visit's snapshot always wins over a prefetch. Never stores a briefing.
 const _prefetchInFlight = new Set();
 async function prefetchCombo(view, hours) {
+  const zone = state.feedZone;
   const key = _feedSnapKey({ view, hours });
   if (!key || _prefetchInFlight.has(key)) return;
   try {
@@ -798,7 +844,7 @@ async function prefetchCombo(view, hours) {
     if (!data.articles || !data.articles.length) return;
     localStorage.setItem(key, JSON.stringify({
       ts: Date.now(),
-      feed: data.articles.map(renderArticle).join(''),
+      feed: renderFeed(data.articles, hours, zone),
     }));
   } catch (e) {
     // best-effort background warm — a failure here is invisible to the user
@@ -1288,7 +1334,7 @@ async function fetchArticles() {
         noticeHtml = `<li class="feed-notice">No articles in the last ${hoursLabel(window.__widenFrom)} — showing the last ${hoursLabel(parseInt(state.hours, 10))}.</li>`;
       }
       window.__widenFrom = null;
-      list.innerHTML = noticeHtml + data.articles.map(renderArticle).join('');
+      list.innerHTML = noticeHtml + renderFeed(data.articles, state.hours, state.feedZone);
       if (list.classList.contains('anim-next')) {
         list.classList.remove('anim-next');
         list.classList.add('anim-in'); // staggered card entrance (CSS)
@@ -1769,7 +1815,15 @@ async function createPill() {
   const tzSel = document.getElementById('clockTz');
   const clockEl = document.getElementById('clockTime');
   const saved = localStorage.getItem('dashClockTz');
-  if (saved) tzSel.value = saved;
+  if (saved && Array.from(tzSel.options).some(option => option.value === saved)) {
+    tzSel.value = saved;
+  }
+  function syncZone() {
+    state.feedZone = tzSel.value;
+    document.cookie = `dashClockTz=${tzSel.value}; Path=/; Max-Age=31536000; SameSite=Lax`;
+  }
+  if (saved) syncZone();
+  else state.feedZone = tzSel.value;
   function tick() {
     const tz = tzSel.value;
     const now = new Date();
@@ -1785,6 +1839,8 @@ async function createPill() {
   setInterval(tick, 1000);
   tzSel.addEventListener('change', () => {
     localStorage.setItem('dashClockTz', tzSel.value);
+    syncZone();
+    regroupFeed(document.getElementById('articleList'));
     tick();
   });
 })();
@@ -1799,6 +1855,8 @@ async function createPill() {
 restoreFeedUrl();
 if (document.getElementById('articleList').dataset.ssr !== '1') {
   restoreFeedSnapshot();
+} else if (document.getElementById('articleList').dataset.zone !== state.feedZone) {
+  regroupFeed(document.getElementById('articleList'));
 }
 initDailyRecapDrawer();
 // renderMatchProfile uses the FDA helpers from the next classic script.

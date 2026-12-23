@@ -17,6 +17,22 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-23 — Resolve backfill ranges in UTC (#46)
+
+**What** — Both backfill CLIs sample UTC once for relative defaults and document
+explicit dates as midnight UTC. The downloaders receive naive UTC timestamps.
+
+**Why** — On a UTC−5 host, the v2 default end excluded the newest five hours.
+
+**How it was verified** — With a frozen UTC−5 clock and stub downloads, the v2
+range missed a one-hour-old slot before the fix. All four range cases now pass,
+including explicit midnights for both CLIs. Checked both help screens and Ruff.
+
+**Files** — pipeline/gdelt_backfill.py, pipeline/gdelt_gal_backfill.py,
+tests/test_backfill_range.py, CHANGELOG.md.
+
+**Notes** — Rollback is confined to argument handling.
+
 ## 2026-12-23 — Cache-bust the dashboard security release
 
 **What** — Bump the service-worker shell cache (`gdelt-shell-v45`) and the script

@@ -52,6 +52,7 @@ def test_rss_global_topic_discovery_and_cache(feeds):
         assert len(items) == count
         assert items[0].findtext("title") == "A & B <today>"
         assert items[0].findtext("link") == "https://example.test/a?b=1&c=2"
+        assert items[0].findtext("guid") == items[0].findtext("link")
         assert items[0].findtext("pubDate") == "Tue, 01 Dec 2026 12:34:56 GMT"
         assert items[0].findtext("description") == "One &amp; two &lt;three&gt;"
         assert response.cache_control.max_age == 300
@@ -61,6 +62,7 @@ def test_rss_global_topic_discovery_and_cache(feeds):
     head = client.get("/?view=ai-regulation").text.split("</head>")[0]
     assert head.count('rel="alternate" type="application/rss+xml"') == 2
     assert 'href="/rss.xml"' in head and 'href="/rss/ai-regulation.xml"' in head
+    assert 'id="topicRss"' in head
 
 
 def test_empty_feed_and_unknown_topic(feeds):
@@ -78,3 +80,72 @@ def test_busy_feed_is_not_cached_as_empty(feeds, monkeypatch):
     monkeypatch.setattr(api_feed, "get_db", lambda: None)
     assert client.get("/rss.xml").status_code == 503
     assert not app.app.extensions.get("rss_cache")
+
+
+def test_cluster_guid_survives_a_change_of_representative():
+    from routes.rss import _render
+
+    with app.app.test_request_context("/rss.xml"):
+        for url in ("https://local.test/first", "https://wire.test/update"):
+            xml = _render(None, [{"cluster_id": "event-1", "url": url, "title": "News"}])
+            item = ET.fromstring(xml).find("./channel/item")
+            assert item.findtext("link") == url
+            assert item.findtext("guid") == "https://gdeltmonitor.com/event/event-1"
+
+
+def test_topic_discovery_follows_selection_and_history():
+    import subprocess
+
+    js = (Path(__file__).resolve().parents[1] / "dashboard/static/js/dashboard.js").read_text()
+    script = """
+      const assert = require('node:assert/strict');
+      const state = {en_only: true, hours: '24'};
+      const viewsById = {
+        'ai-regulation': {id: 'ai-regulation', name: 'AI Regulation'},
+        'ai-general': {id: 'ai-general', name: 'AI'},
+        'custom-1': {id: 'custom-1', name: 'Private', custom: true},
+      };
+      let topic = null;
+      const document = {
+        head: {appendChild(link) { topic = link; }},
+        createElement: () => ({remove() { topic = null; }}),
+        getElementById: id => id === 'topicRss' ? topic : {dataset: {}},
+        querySelectorAll: () => [],
+      };
+      const window = {addEventListener(name, callback) { this[name] = callback; }};
+      let location = new URL('https://gdeltmonitor.com/');
+      const history = {pushState(_, __, url) { location = url; }};
+      const FILTER_INPUT_MAP = {}, TIME_LADDER = [24], debounceTimer = null;
+      function readMatchTypes() {}
+      function syncEnBtn() {}
+      function syncFeedMode() {}
+      function updateMoreFiltersDot() {}
+      function resetDailyRecapDrawer() {}
+      function renderMatchProfile() {}
+      function fetchArticles() {}
+    """
+    script += js[js.index("function restoreFeedUrl("):js.index("// Render the match-profile")]
+    script += """
+      state.view = 'ai-regulation';
+      updateUrl();
+      assert.equal(topic.href, '/rss/ai-regulation.xml');
+      assert.equal(topic.type, 'application/rss+xml');
+      assert.equal(topic.rel, 'alternate');
+      const first = location;
+      state.view = 'ai-general';
+      updateUrl();
+      assert.equal(topic.href, '/rss/ai-general.xml');
+      location = first;
+      window.popstate();
+      assert.equal(topic.href, '/rss/ai-regulation.xml');
+      assert.match(topic.title, /AI Regulation/);
+      state.view = 'custom-1';
+      updateUrl();
+      assert.equal(topic, null);
+      state.view = 'ai-general';
+      updateUrl();
+      location = new URL('https://gdeltmonitor.com/');
+      window.popstate();
+      assert.equal(topic, null);
+    """
+    subprocess.run(["node", "-e", script], check=True)

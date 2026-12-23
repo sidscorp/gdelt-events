@@ -41,7 +41,9 @@ def _render(view, cards):
         item = ET.SubElement(channel, "item")
         ET.SubElement(item, "title").text = _INVALID_XML.sub("", card.get("title") or "") or url
         ET.SubElement(item, "link").text = url
-        ET.SubElement(item, "guid").text = url
+        # The publisher link can change as coverage arrives for the same event.
+        cluster_id = card.get("cluster_id")
+        ET.SubElement(item, "guid").text = f"{CANON_BASE}/event/{cluster_id}" if cluster_id else url
         if card.get("description"):
             # RSS readers interpret description as HTML after decoding XML.
             text = _INVALID_XML.sub("", card["description"])

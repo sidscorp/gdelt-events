@@ -254,7 +254,7 @@ def index():
         og_image=f"{CANON_BASE}/static/og-card.png",
         ssr_articles=(feed or {}).get("articles"),
         ssr_total=(feed or {}).get("total"),
-        ssr_snap_key=f"snap2:feed:{view_id}|{hours}|1|importance" if feed else None,
+        ssr_snap_key=f"snap2:feed:{view_id}|{hours}|1|importance|coverage" if feed else None,
         ssr_briefing=briefing,
         ssr_briefing_key=f"{view_id}|now",
         ssr_briefing_generated_at=briefing_generated_at,

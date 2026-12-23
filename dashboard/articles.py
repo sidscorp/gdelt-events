@@ -8,7 +8,9 @@ orchestrator that the /api/articles route in app.py drives.
 import json
 import time
 from datetime import datetime
+from urllib.parse import urlsplit
 
+import duckdb
 from flask import request, jsonify
 from flask_login import current_user
 
@@ -1300,6 +1302,7 @@ def _importance_feed(con, view, page, per_page, offset):
         for k in ("sort_key", "_imp", "first_seen", "latest_seen"):
             a.pop(k, None)
 
+    _attach_coverage(con, page_cards)
     _attach_inclusion_reason(con, request, page_cards)
 
     return jsonify({
@@ -1309,6 +1312,61 @@ def _importance_feed(con, view, page, per_page, offset):
         "per_page": per_page,
         "pages": (total + per_page - 1) // per_page,
     })
+
+
+def _attach_coverage(con, cards):
+    """Count publishers on the visible page, independently of ranking inputs.
+
+    The URL index covers the whole cluster even when the event snapshot is
+    capped at 400 articles or the current topic matches only one member.
+    """
+    events = {a["cluster_id"]: a for a in cards
+              if a.get("cluster_id") and (a.get("variant_count") or 0) > 1}
+    if not events:
+        return
+
+    urls = {cid: set() for cid in events}
+    placeholders = ",".join("?" for _ in events)
+    try:
+        rows = con.execute(
+            f"SELECT cluster_id, article_url FROM cluster_members WHERE cluster_id IN ({placeholders})",
+            list(events),
+        ).fetchall()
+    except duckdb.CatalogException:
+        rows = []  # older installations may have only the persisted snapshot
+    for cid, url in rows:
+        urls[cid].add(url)
+
+    missing = [cid for cid, card in events.items() if len(urls[cid]) < card["variant_count"]]
+    if missing:
+        placeholders = ",".join("?" for _ in missing)
+        for cid, data in con.execute(
+            f"SELECT cluster_id, members_json FROM clusters WHERE cluster_id IN ({placeholders})",
+            missing,
+        ).fetchall():
+            try:
+                members = json.loads(data or "[]")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(members, list):
+                urls[cid].update(m.get("url") for m in members if isinstance(m, dict))
+
+    for cid, card in events.items():
+        domains = set()
+        urls[cid].add(card["url"])
+        for url in urls[cid]:
+            if not isinstance(url, str) or not url:
+                continue
+            try:
+                host = urlsplit(url if "://" in url else "//" + url).hostname
+            except ValueError:
+                continue
+            if host:
+                domains.add(host.lower().removeprefix("www."))
+        card["size"] = card["variant_count"]
+        card["coverage_partial"] = len(urls[cid]) < card["size"]
+        card["source_domains"] = sorted(domains)
+        card["source_count"] = len(domains)
 
 
 def _attach_inclusion_reason(con, req, articles):
@@ -1404,6 +1462,7 @@ def _api_articles_inner(con):
     for a in articles:
         a.pop("sort_key", None)
 
+    _attach_coverage(con, articles)
     _attach_inclusion_reason(con, request, articles)
 
     return jsonify({

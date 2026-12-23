@@ -821,12 +821,6 @@
   }
   .article-title a:hover { color: var(--accent-brand); text-decoration: none; }
 
-  /* Rollup "covered by N sources" -> prominent accent badge (the marquee feature) */
-  .rollup > button {
-    background: var(--accent-soft) !important; color: var(--accent-brand) !important;
-    border: 1px solid var(--accent-brand) !important; border-radius: 999px !important;
-    font-weight: 600 !important; padding: 0.12rem 0.6rem !important;
-  }
   .rollup a { color: var(--accent-brand); }
 
   /* AI Briefing: a real card */
@@ -1120,6 +1114,19 @@ body.dark .lang-toggle.active { color: #1a1714; }
 #feedMode button[aria-pressed="true"] { background: var(--text); color: var(--bg); }
 #feedMode button:disabled { opacity: .6; cursor: default; }
 .filter-group:has(#feedMode) { flex-wrap: wrap; gap: .25rem; }
+.rollup {
+  display: flex;
+  align-items: baseline;
+  gap: .8rem;
+  margin-top: .4rem;
+  color: var(--text-secondary);
+  font: .78rem/1.5 var(--font-ui);
+}
+.rollup summary { cursor: pointer; }
+.rollup details { min-width: 0; }
+.rollup ul { list-style: none; padding: .3rem 0 0; overflow-wrap: anywhere; }
+.rollup a { white-space: nowrap; }
+
 .rank-why { color: var(--text-secondary); font-size: .76rem; line-height: 1.5; }
 .rank-why[open] { flex-basis: 100%; }
 .rank-why summary { cursor: pointer; color: var(--accent-brand); }

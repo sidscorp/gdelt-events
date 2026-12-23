@@ -21,9 +21,12 @@ TIER2 = {
 
 
 def authority(domain):
-    d = (domain or "").lower()
-    if d in TIER1:
-        return 3
-    if d in TIER2:
-        return 2
+    """Inherit the publisher's tier only across complete DNS labels."""
+    host = (domain or "").lower().removeprefix("www.")
+    while host:
+        if host in TIER1:
+            return 3
+        if host in TIER2:
+            return 2
+        host = host.partition(".")[2]
     return 1

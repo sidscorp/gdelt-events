@@ -125,9 +125,35 @@ def test_global_day_includes_inside_and_cross_midnight_but_not_gaps(con):
     assert "Snapshotless in-day report" in titles
 
     late = titles["Late-night development"]
+    assert late["url"] == "late.test/a"
     assert late["latest_seen"] == ts(dt(23, 50))
     assert "after the day" not in (late["description"] or "").lower()
     assert late["n_sources"] == 1  # only the in-day member counts
+
+
+@pytest.mark.parametrize("original_in_snapshot", [True, False])
+def test_daily_ranks_snapshot_and_all_in_day_rows_together(con, original_in_snapshot):
+    start, end, _, _ = bounds()
+    original = {"url": "https://reuters.com/report", "title": "Original coverage",
+                "crawled_at": ts(dt(9)), "outlet": "Reuters"}
+    snapshot = [{"url": "https://local.test/0", "title": "Local coverage",
+                 "crawled_at": ts(dt(10))}]
+    # One overlapping URL, plus 40 later reports that would crowd out the original.
+    rows = [(f"https://local.test/{i}", ts(dt(10, i)), "Local coverage") for i in range(41)]
+    if original_in_snapshot:
+        snapshot.append(original)  # still available after pruning
+    else:
+        rows.append((original["url"], original["crawled_at"], original["title"]))
+    con.executemany("INSERT INTO cluster_members VALUES (?, 'large', 0.95, ?)",
+                    [(url, seen) for url, seen, _ in rows])
+    con.executemany("INSERT INTO gal_recent VALUES (?, ?, NULL, NULL, ?, NULL, NULL, 'en')", rows)
+    row = ("large", None, None, None, 402, ts(dt(9)), ts(dt(10, 40)), json.dumps(snapshot))
+    card = articles._inday_cluster_card(con, row, start, end)
+    assert card["url"] == original["url"]
+    assert card["title"] == original["title"]
+    assert card["n_sources"] == 42
+    assert card["first_seen"] == ts(dt(9))
+    assert card["latest_seen"] == ts(dt(10, 40))
 
 
 def test_cross_midnight_cluster_is_not_also_a_singleton(con):

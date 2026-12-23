@@ -5,13 +5,14 @@ from pathlib import Path
 
 import duckdb
 import pytest
-from flask import Flask, render_template
+from flask import Flask, g, render_template
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "dashboard"))
 sys.path.insert(0, str(ROOT))
 
 import articles  # noqa: E402
+from pipeline.source_policy import authority  # noqa: E402
 
 
 def member(host, hour):
@@ -28,10 +29,19 @@ def member(host, hour):
     (member("reuters.com", 9), member("theverge.com", 11)),
     (member("theverge.com", 9), member("local.test", 11)),
     (member("apnews.com", 11), member("reuters.com", 9)),
+    (member("edition.cnn.com", 9), member("local.test", 11)),
+    (member("m.nytimes.com", 9), member("theverge.com", 11)),
+    (member("www.mobile.theverge.com", 9), member("local.test", 11)),
 ])
 def test_canonical_order_is_independent_of_input_order(winner, other):
     assert articles._pick_rep_member([other, winner]) == winner
     assert articles._pick_rep_member([winner, other]) == winner
+
+
+def test_shared_authority_respects_dns_label_boundaries():
+    assert authority("WWW.CNN.COM") == authority("edition.cnn.com") == 3
+    assert authority("www.m.theverge.com") == 2
+    assert authority("notcnn.com") == authority("cnn.com.example.test") == 1
 
 
 @pytest.fixture
@@ -88,3 +98,36 @@ def test_topic_and_date_rollups_keep_the_canonical_row_and_other_variant(disagre
         assert card["image"] == original["image"]
         assert card["outlet_name"] == original["outlet"]
         assert [v["url"] for v in card["variants"]] == [other["url"]]
+
+
+@pytest.mark.parametrize("direction,canonical_hour,other_hour", [
+    ("newest", 9, 11),
+    ("oldest", 11, 9),
+])
+def test_grouped_feed_sorts_by_displayed_crawl_before_paging(
+        monkeypatch, direction, canonical_hour, other_hour):
+    canonical = member("reuters.com", canonical_hour)
+    other = member("local.test", other_hour)
+    middle = member("independent.test", 10)
+    monkeypatch.setattr(articles, "_has_gal_recent", lambda con: False)
+    app = Flask(__name__)
+    with duckdb.connect(":memory:") as con:
+        con.execute("""CREATE TABLE gal (url VARCHAR, crawled_at BIGINT, domain VARCHAR,
+            outlet_name VARCHAR, title VARCHAR, image VARCHAR, description VARCHAR,
+            language VARCHAR)""")
+        con.executemany("INSERT INTO gal VALUES (?, ?, ?, ?, ?, ?, ?, 'en')",
+                        [(m["url"], m["crawled_at"], m["domain"], m["outlet"],
+                          m["title"], m["image"], m["desc"]) for m in (canonical, middle, other)])
+        con.execute("CREATE TABLE cluster_members (article_url VARCHAR, cluster_id VARCHAR)")
+        con.executemany("INSERT INTO cluster_members VALUES (?, 'abc')",
+                        [(canonical["url"],), (other["url"],)])
+        con.execute("CREATE TABLE clusters AS SELECT 'abc' cluster_id, 2 AS size")
+        query = f"/api/articles?order=date&sort={direction}&date_from=2026-12-23&per_page=1"
+        cards = []
+        for page in (1, 2):
+            with app.test_request_context(f"{query}&page={page}"):
+                g._req_phases = {}
+                cards.extend(articles._api_articles_inner(con).get_json()["articles"])
+    assert [c["url"] for c in cards] == [middle["url"], canonical["url"]]
+    assert [c["timestamp"] for c in cards] == [
+        "2026-12-23T10:00:00", f"2026-12-23T{canonical_hour:02d}:00:00"]

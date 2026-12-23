@@ -21,13 +21,18 @@ Format for each entry:
 
 **What** — Choose one usable member by non-aggregator status, authority and
 newest crawl. Use its headline, outlet, description, photo and URL together.
+Clustering and cards inherit authority across publisher subdomains. Daily
+Recap combines in-day snapshot and database members by URL. Grouped date
+feeds sort by the selected article's displayed crawl time before paging.
 
 **Why** — A card could credit one outlet for another publisher's headline
 and display a summary that contradicted the linked story.
 
-**How it was verified** — Six of seven new fixture cases failed before the
-change. All seven pass, including first-paint HTML, missing fields, topic
-and date rollups. The midnight test checks the exact newer feed article.
+**How it was verified** — Six of seven original fixture cases failed before
+the change. Eight further regressions reproduced the three review findings.
+All 15 pass, including both date directions and an original outside the
+40 newest reports. The midnight tests pin the exact feed and Daily articles.
+The focused suite passed 61 tests with one missing-export skip. Ruff passed.
 
 **Files** — dashboard/articles.py, dashboard/briefing.py, pipeline/source_policy.py,
 pipeline/build_clusters.py, eval/briefing_audit/checks.py, tests/test_event_card_fields.py,

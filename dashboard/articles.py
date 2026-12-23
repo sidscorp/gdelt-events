@@ -948,33 +948,33 @@ def _gal_rows_for_urls(con, urls, cutoff):
     return out
 
 
-def _inday_members_from_db(con, cid, start, end, limit=40):
-    """Fallback for clusters whose 400-member snapshot lacks in-day coverage.
+def _supplement_inday_members(con, cid, start, end, snapshot):
+    """Complete a truncated snapshot from the cluster's indexed UTC-day rows.
 
-    Bounded twice: cluster_id + added_at on cluster_members (cluster_id is
-    indexed), then GAL point lookups for at most 40 URLs. No member scan.
+    Authority outranks recency, so even the earliest report must compete.
+    Keep usable snapshot articles after pruning and fetch missing articles
+    in batches of 400 URLs.
     """
+    by_url = {m["url"]: m for m in snapshot if m["url"]}
     try:
         rows = con.execute(
             "SELECT article_url, added_at FROM cluster_members "
-            "WHERE cluster_id = ? AND added_at >= ? AND added_at <= ? "
-            "ORDER BY added_at DESC LIMIT ?",
-            [cid, int(start), int(end), int(limit)],
+            "WHERE cluster_id = ? AND added_at BETWEEN ? AND ?",
+            [cid, int(start), int(end)],
         ).fetchall()
     except Exception:
-        return []
-    urls = [r[0] for r in rows if r[0]]
-    gal = _gal_rows_for_urls(con, urls, start)
-    out = []
-    for url, added in rows:
-        info = gal.get(url)
-        if info is None:
-            out.append(_member_row(url, added, "", "", ""))
-        else:
-            out.append(_member_row(url, info.get("crawled_at") or added,
-                                   info.get("title"), info.get("description"),
-                                   info.get("outlet_name"), info.get("image")))
-    return out
+        return list(by_url.values())
+    missing = {url: added for url, added in rows
+               if url and (url not in by_url or not usable_title(by_url[url]["title"]))}
+    gal = _gal_rows_for_urls(con, list(missing), start)
+    for url, added in missing.items():
+        info = gal.get(url, {})
+        seen = int(info.get("crawled_at") or added)
+        if not start <= seen <= end:
+            continue
+        by_url[url] = _member_row(url, seen, info.get("title"), info.get("description"),
+                                  info.get("outlet_name"), info.get("image"))
+    return list(by_url.values())
 
 
 def _member_domain(member):
@@ -1046,9 +1046,7 @@ def _inday_cluster_card(con, row, start, end):
         snapshot_total = 0
     truncated = bool(size) and snapshot_total < int(size)
     if truncated or _pick_rep_member(members) is None:
-        db_members = _inday_members_from_db(con, cid, start, end)
-        if db_members:
-            members = db_members
+        members = _supplement_inday_members(con, cid, start, end, members)
     best = _pick_rep_member(members)
     if best is None:
         return None
@@ -1443,8 +1441,7 @@ def _api_articles_inner(con):
     if _order_mode(request) == "importance" and not _has_text_filters(request):
         return _importance_feed(con, view, page, per_page, offset)
 
-    # Event rollup: over-fetch, then collapse duplicate cluster members in
-    # Python, keeping the event's position in the requested sort order.
+    # Over-fetch so grouped events can still fill the page.
     rollup_on = request.args.get("rollup", "1") != "0"
     fetch_pp = per_page * ROLLUP_FETCH_FACTOR if rollup_on else per_page
 
@@ -1468,8 +1465,6 @@ def _api_articles_inner(con):
                 if len(mi) > 2:
                     art["matched_type"] = mi[2]
             merged.append(art)
-    merged.sort(key=lambda a: (a["sort_key"], a.get("url") or ""),
-                reverse=(_sort_dir(request) == "DESC"))
     total = gal_total
 
     # Roll up near-duplicate / same-event articles into single cards (no-op if
@@ -1477,6 +1472,10 @@ def _api_articles_inner(con):
     if rollup_on:
         merged = _rollup_articles(con, merged)
 
+    # Order by the displayed article's crawl time, even when the canonical
+    # member differs from the first matching row. Break ties before paging.
+    merged.sort(key=lambda a: (a["sort_key"], a.get("url") or ""),
+                reverse=(_sort_dir(request) == "DESC"))
     articles = merged[offset:offset + per_page]
 
     for a in articles:

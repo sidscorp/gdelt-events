@@ -451,15 +451,21 @@ def test_daily_fulltext_uses_only_selected_in_day_reports(users_db, client, monk
     def write(selected, *args, prompt):
         assert [e["n"] for e in selected] == [2]
         prompts.append(prompt)
-        return "Rail service resumed. [2]"
+        return "Rail service resumed. [2]\n## Daily\nThe bridge will reopen Monday. [2] Invented. [1]"
 
     monkeypatch.setattr(route, "_generate_briefing", write)
+    monkeypatch.setattr(route, "_chat", lambda *a, **kw: ('{"2":"2.1.1"}', {}))
     response = client.post(f"/api/daily?date={COMPLETED}&prewarm=1",
                            headers={"X-GDELT-Briefing-Token": TOKEN})
     assert response.status_code == 200, response.json
     with sqlite3.connect(users_db) as con:
         for table in ("briefing_cache", "briefing_history"):
             meta = json.loads(con.execute(f"SELECT meta_json FROM {table}").fetchone()[0])
+            assert meta["entailment"]["removed_sentences"] == 2
+            assert "Rail service resumed" not in response.json["briefing"]
+            assert "Invented" in meta["entailment"]["pre_gate"]
+            assert "Invented" not in response.json["briefing"]
+            assert "Oak Street" in response.json["sources"][1]["passages"][0]["text"]
             assert meta["prompt"] == prompts[0]
             assert "Oak Street" in meta["prompt"] and "Mill Creek" in meta["prompt"]
             assert [b["url"] for b in meta["fulltext"]["2"]["bodies"]] == list(pages)

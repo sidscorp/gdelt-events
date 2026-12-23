@@ -17,6 +17,7 @@ from briefing_access import parse_key, worker_authorized
 
 import time as _time
 
+import briefing_entailment
 import briefing_evidence
 import fulltext_fetch
 from briefing_evidence import temporal_label
@@ -476,6 +477,10 @@ def _generate_now(view_id, trigger):
 
     cache_key = now_cache_key(view_id)
     sources_payload = _now_sources_payload(windowed, selected, evidence, window_start)
+    if "fulltext" in pmeta:
+        briefing, meta["entailment"] = briefing_entailment.gate(
+            briefing, selected, sources_payload, _evidence_chat, result["payload"])
+        meta["briefing_chars"] = len(briefing)
     generated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     from models import get_user_db
     uc = get_user_db()
@@ -711,6 +716,10 @@ def _generate_daily(view_id, recap_date):
     }
     if use_fulltext:
         meta["fulltext"] = records
+        briefing, meta["entailment"] = briefing_entailment.gate(
+            briefing, selected, sources_payload, _chat,
+            daily_header=f"## {view_name} — Daily Recap, {recap_date}")
+        meta["briefing_chars"] = len(briefing)
     from models import get_user_db
     uc = get_user_db()
     uc.execute(
@@ -889,6 +898,8 @@ def api_briefing_meta():
     if not cached:
         return jsonify({"error": "No cached briefing for this product yet"}), 404
     briefing, article_count, generated_at, sources, meta = cached
+    if "fulltext" in meta:
+        sources = [{k: v for k, v in source.items() if k != "passages"} for source in sources]
     return jsonify({
         "product": product,
         "view": view_id or None,

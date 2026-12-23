@@ -126,7 +126,9 @@ authorized local worker, limited to the curated view allow-list. Citations such 
 numbered stories by index, so a citation cannot point to a story the model was not given. The ⓘ control
 shows the model, all candidates, the editor's section assignments and blocked promotions, the temporal
 classification, the continuity context, and the prompt. When optional full-text extraction is enabled,
-each editor pick needs two usable report bodies. The public metadata shows extraction status and omits
+each editor pick needs two usable report bodies. A second model pass checks individual sentences
+against passages from their cited reports. Unsupported or uncited sentences are removed. Select a
+citation to read the supporting passages and open the original reports. The check can miss errors. The public metadata shows extraction status and omits
 prompts containing publisher text. The results are cached; a stale entry
 keeps being served with its real age until the next successful scheduled update.</p>
 <p>Run-to-run formatting varies between the same model, so text is normalized before storage and again
@@ -137,7 +139,7 @@ before display (citation markers become superscript links). Content is never rew
 <ul style="font-size:0.88rem; margin: 0 0 1rem 1.2rem;">
   <li>Temporal classification uses <em>crawl</em> timestamps. They say when GDELT Monitor first saw a story, not when the underlying event happened. A newly discovered story may describe an event from days earlier; it is written as newly reported, not as a fresh occurrence, and precise event dates are never inferred from crawl times.</li>
   <li>Input bias transfers: if Importance nominates the wrong {{ candidate_limit or 40 }} events, the briefing describes a selected subset of a wrong candidate pool.</li>
-  <li>The editor and writer use a cluster headline, a one-line summary and up to three newer member descriptions — not full articles. A genuine development visible only in an article body can be missed, and analytical relevance can still be wrong even when its factual citations point to the correct cluster.</li>
+  <li>By default the editor and writer use a cluster headline, a one-line summary and up to three newer member descriptions — not full articles. A genuine development visible only in an article body can be missed, and analytical relevance can still be wrong even when its factual citations point to the correct cluster.</li>
   <li>Material developments rest on the new coverage's headline-level fact. The evidence links are shown in the ⓘ panel; a claim above that level is not supported.</li>
   <li>A clustered story's description comes from its newest usable member article, so it tracks the event's latest turn; for very large events (400+ articles) the snapshot caps at the first 400 members and the description can lag behind the very latest coverage.</li>
   <li>Paraphrase shifts meaning at the edges (attribution, hedging, numbers); the [n] next to a claim is the check. The section validator enforces citation membership and obvious freshening language, not semantic entailment: a story can still be described wrongly within its correct section.</li>

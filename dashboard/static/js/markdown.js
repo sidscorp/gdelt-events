@@ -130,6 +130,20 @@ function _mdAttr(s) {
   return _mdEscape(s).replace(/"/g, '&quot;').replace(/'/g, '&#x27;');
 }
 
+let passageSerial = 0;
+function passageCite(number, passages) {
+  if (!Array.isArray(passages)) return '';
+  const links = passages.filter(p => p && _safeCitationLink(p.url) &&
+    typeof p.text === 'string' && p.text.trim()).map(p =>
+    '<span>' + _mdAttr(p.text) + ' <a href="' + _mdAttr(p.url) +
+    '" target="_blank" rel="noopener">Read report</a></span>');
+  if (!links.length) return '';
+  const id = 'passage-' + (++passageSerial);
+  return '<sup class="cite"><button popovertarget="' + id +
+    '" aria-label="Evidence for source ' + number + '">' + number + '</button></sup>' +
+    '<span class="citation-passage" id="' + id + '" popover>' + links.join('') + '</span>';
+}
+
 // Turn [N] citation markers into clickable superscripts linking to the source's
 // event page (or article). The model only emits indices, so links can't be
 // hallucinated; out-of-range markers are left as plain text.
@@ -137,6 +151,9 @@ function linkifyCitations(html, sources) {
   if (!Array.isArray(sources) || !sources.length) return html;
   return html.replace(/\[(\d+)\]/g, (m, num) => {
     const s = sources[parseInt(num, 10) - 1];
+    if (sources[0] && Object.prototype.hasOwnProperty.call(sources[0], 'passages')) {
+      return passageCite(num, s && s.passages);
+    }
     if (!s || typeof s !== 'object' || Array.isArray(s) || !_safeCitationLink(s.link)) return m;
     const cnt = Number.isSafeInteger(s.n_sources) && s.n_sources > 1 ? ` · ${s.n_sources} sources` : '';
     const outlet = typeof s.outlet === 'string' && s.outlet ? s.outlet : 'source';

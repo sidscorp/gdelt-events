@@ -348,10 +348,12 @@ def test_fulltext_now_persists_editor_picks_only(users_db, client, monkeypatch):
     monkeypatch.setattr(route.fulltext_fetch, "_bounded_download", fetch)
     expected = pipeline_result(events)
     expected["evidence"]["1"]["facts"][0]["text"] = "The Oak Street bridge reopens Monday."
+    expected["payload"]["big_picture"][0]["text"] = "The Oak Street bridge reopens Monday."
     replies = [
         [{"id": 1, "include": True}, {"id": 2, "include": True}, {"id": 3, "include": False}],
         [dict(expected["evidence"]["1"], id=1)],
         expected["payload"],
+        {"1": "1.1.1", "2": None, "3": None, "4": None},
     ]
     chat = Mock(side_effect=[(json.dumps(value), {}) for value in replies])
     monkeypatch.setattr(route, "_evidence_chat", chat)
@@ -363,6 +365,10 @@ def test_fulltext_now_persists_editor_picks_only(users_db, client, monkeypatch):
     with sqlite3.connect(users_db) as con:
         for table in ("briefing_cache", "briefing_history"):
             meta = json.loads(con.execute(f"SELECT meta_json FROM {table}").fetchone()[0])
+            assert meta["entailment"]["removed_sentences"] == 3
+            assert "It could matter" in meta["entailment"]["pre_gate"]
+            assert "It could matter" not in resp.json["briefing"]
+            assert "Oak Street" in resp.json["sources"][0]["passages"][0]["text"]
             assert set(meta["fulltext"]) == {"1", "2"}
             assert meta["fulltext"]["2"]["status"] == "insufficient_bodies"
             assert meta["fulltext"]["2"]["failures"][0]["error"] == "paywall"

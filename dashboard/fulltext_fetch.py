@@ -370,6 +370,9 @@ def public_meta(meta):
     # Now aliases the writer prompt as "prompt". Consolidation can copy
     # publisher passages into facts, claims and other writer inputs.
     result.pop("prompt", None)
+    result.pop("payload", None)
+    if "entailment" in meta:
+        result["entailment"] = {"removed_sentences": meta["entailment"]["removed_sentences"]}
     if "prompts" in meta:
         result["prompts"] = {k: v for k, v in meta["prompts"].items() if k == "selection"}
     return result

@@ -205,6 +205,18 @@ tests/cic/008-importance-why.md, CHANGELOG.md.
 **Notes** — Coverage uses cluster size. The score is relative to the candidate
 window. Search and article filters use date order.
 
+## 2026-12-23 — Verify briefing sentences against stored passages (#56)
+
+**What** — Full-text Now and Daily check each claim against cited reports before publication. Readers can open the supporting extracts. History retains the draft, passage IDs and removal count.
+
+**Why** — A valid story number alone could accompany an unsupported sentence.
+
+**How it was verified** — Seven new cases failed before the gate. All 260 focused tests passed offline with mock verdicts, including both history paths and Python and JS rendering.
+
+**Files** — dashboard/briefing_entailment.py, fulltext_fetch.py, routes/{api_briefing,pages}.py, static/{css/base.css,js/markdown.js,sw.js}, templates/{index,methodology}.html, tests/test_{briefing_entailment,briefing_now_routes,daily_recap}.py, tests/cic/briefing-citations.md.
+
+**Notes** — One extra judge call per full-text draft. Disable GDELT_BRIEFING_FULLTEXT for future generations. Live citation checks pending.
+
 ## 2026-12-23 — Capture full text for editor-selected briefing events (#55)
 
 **What** — With GDELT_BRIEFING_FULLTEXT=1, Now consolidation and the Daily writer require two distinct usable article bodies per editor pick. Store the bodies, URLs, per-event results and prompts in cache and history metadata. Hide publisher copies and prompts containing them from public metadata.

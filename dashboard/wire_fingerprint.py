@@ -28,7 +28,9 @@ def _fingerprint(domain, member):
     # Short/generic headlines are insufficient even for exact matching.
     if not domain or len(title) < 6 or len(set(title)) < 4:
         return None
-    summary = _tokens(member.get("desc"))
+    # Match build_clusters._meta_from_row even for Daily's supplemental GAL rows.
+    description = member.get("desc")
+    summary = _tokens(description[:300]) if isinstance(description, str) else ()
     shingles = frozenset()
     if len(summary) >= 16 and len(set(summary)) >= 10:
         # Separate sequences so punctuation and a publisher suffix cannot

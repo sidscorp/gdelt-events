@@ -17,6 +17,24 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-23 — Keep event card fields with the linked article (#54)
+
+**What** — Choose one usable member by non-aggregator status, authority and
+newest crawl. Use its headline, outlet, description, photo and URL together.
+
+**Why** — A card could credit one outlet for another publisher's headline
+and display a summary that contradicted the linked story.
+
+**How it was verified** — Six of seven new fixture cases failed before the
+change. All seven pass, including first-paint HTML, missing fields, topic
+and date rollups. The midnight test checks the exact newer feed article.
+
+**Files** — dashboard/articles.py, dashboard/briefing.py, pipeline/source_policy.py,
+pipeline/build_clusters.py, eval/briefing_audit/checks.py, tests/test_event_card_fields.py,
+tests/test_daily_bounds.py, tests/cic/event-card-canonical.md, CHANGELOG.md.
+
+**Notes** — The shared aggregator list misses wire copies on unlisted hosts.
+
 ## 2026-12-23 — Resolve backfill ranges in UTC (#46)
 
 **What** — Both backfill CLIs sample UTC once for relative defaults and document

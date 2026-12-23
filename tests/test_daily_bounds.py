@@ -190,8 +190,11 @@ def test_feed_path_without_end_keeps_existing_lifetime_metadata(con):
 
     # The feed's window is a lower bound: a cluster whose latest coverage is
     # after the day is still present, with its lifetime metadata.
-    assert "Late-night development" in titles
-    assert titles["Late-night development"]["latest_seen"] == ts(dt(0, 10, offset_days=1))
+    # Both hosts have equal authority. Only the unbounded feed can choose
+    # the newer article, even though the cluster row still has the old title.
+    latest = titles["After-midnight follow-up"]
+    assert latest["url"] == "after.test/b"
+    assert latest["latest_seen"] == ts(dt(0, 10, offset_days=1))
     # A cluster with a coverage gap still appears in the feed.
     assert "Next-day story" in titles or "Before-day story" in titles
 

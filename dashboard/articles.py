@@ -24,11 +24,12 @@ from models import get_pill
 from webutil import _phase, usable_title
 from importance import explain_importance
 from importance import compute_importance
+from pipeline.source_policy import AGGREGATORS, authority
 # Cluster helpers live in briefing.py; importing them here (not the other way)
 # keeps the dependency acyclic — briefing.py imports _window_events lazily.
 from briefing import (
-    _cluster_ids, _cluster_meta, _cluster_meta_in_range, _rep_from_members,
-    BRIEFING_EVENT_BUFFER,
+    _cluster_ids, _cluster_meta, _cluster_meta_in_range,
+    BRIEFING_DESC_CHARS, BRIEFING_EVENT_BUFFER,
 )
 
 
@@ -864,18 +865,29 @@ _GAL_G_COLS = ", ".join("g." + c.strip() for c in GAL_COLS.split(","))
 
 
 def _card_from_cluster(cid, rep_url, title, image, size, first_seen, latest_seen, mjson):
-    """Build a feed/briefing card from a clusters-table row (global view)."""
-    outlet, desc = _rep_from_members(mjson)
+    """Only the cluster ID, count and dates are event-level display inputs."""
+    try:
+        members = json.loads(mjson) if mjson else []
+    except (TypeError, ValueError):
+        members = []
+    best = _pick_rep_member(members) if isinstance(members, list) else None
+    if not best:
+        return None
+    return _cluster_card(cid, best, size, first_seen, latest_seen, BRIEFING_DESC_CHARS)
+
+
+def _cluster_card(cid, member, size, first_seen, latest_seen, desc_limit=400):
+    outlet = member.get("outlet") or _member_domain(member)
     dt = format_timestamp(latest_seen)
     return {
         "source_type": "gal",
-        "id": rep_url or cid,
-        "url": rep_url or "",
-        "title": title or "",
-        "description": desc,
+        "id": member["url"],
+        "url": member["url"],
+        "title": member["title"],
+        "description": (member.get("desc") or "").strip()[:desc_limit],
         "outlet_name": outlet,
-        "source": outlet or "",
-        "image": image or None,
+        "source": outlet,
+        "image": member.get("image") or None,
         "timestamp": dt.isoformat() if dt else None,
         "time_ago": time_ago(dt),
         "sort_key": int(latest_seen) if latest_seen else 0,
@@ -965,14 +977,54 @@ def _inday_members_from_db(con, cid, start, end, limit=40):
     return out
 
 
+def _member_domain(member):
+    url = member.get("url") or ""
+    try:
+        host = urlsplit(url if "://" in url else "//" + url).hostname
+    except ValueError:
+        host = None
+    return (host or member.get("domain") or "").lower().removeprefix("www.")
+
+
+def _canonical_rank(member):
+    host = _member_domain(member)
+    aggregator = any(host == a or host.endswith("." + a) for a in AGGREGATORS)
+    try:
+        seen = int(member.get("crawled_at") or member.get("sort_key") or 0)
+    except (TypeError, ValueError):
+        seen = 0
+    return (not aggregator, authority(host), seen, member["url"])
+
+
 def _pick_rep_member(members):
-    """Newest usable member, mirroring _rep_from_members' floors."""
-    usable = [m for m in members if usable_title(m.get("title"))]
-    if not usable:
-        return None
-    with_desc = [m for m in usable if len((m.get("desc") or "").strip()) >= 40]
-    pool = with_desc or [m for m in usable if (m.get("desc") or "").strip()] or usable
-    return max(pool, key=lambda m: m.get("crawled_at") or 0)
+    """Pick one usable article within the current view or day.
+
+    Prefer hosts outside the audit aggregator list, then higher source
+    authority, then the newest GDELT crawl. URL breaks exact ties. Unlisted
+    wire copies are indistinguishable from original reporting. Missing fields
+    stay empty, even when a different member has a photo or summary.
+    """
+    usable = (m for m in members if isinstance(m, dict) and m.get("url")
+              and usable_title(m.get("title")))
+    return max(usable, key=_canonical_rank, default=None)
+
+
+def _canonical_first(articles, cluster_ids):
+    """Keep each event's feed position while placing its chosen article first."""
+    groups = {}
+    for index, article in enumerate(articles):
+        cid = cluster_ids.get(article["url"])
+        if cid:
+            groups.setdefault(cid, []).append(index)
+    for indices in groups.values():
+        if len(indices) < 2:
+            continue
+        best = _pick_rep_member(articles[i] for i in indices)
+        if best is not None:
+            first = indices[0]
+            chosen = next(i for i in indices if articles[i] is best)
+            articles[first], articles[chosen] = best, articles[first]
+    return articles
 
 
 def _inday_cluster_card(con, row, start, end):
@@ -982,7 +1034,7 @@ def _inday_cluster_card(con, row, start, end):
     inside it. The description and temporal fields never come from after-midnight
     coverage.
     """
-    cid, rep_url, title, image, size, _first, _latest, mjson = row
+    cid, _, _, _, size, _first, _latest, mjson = row
     members = _inday_members_from_json(mjson, start, end)
     # A 400-member snapshot of a larger cluster is not a complete day view. In
     # that case (or when the snapshot has no usable in-day member) ask
@@ -1002,44 +1054,13 @@ def _inday_cluster_card(con, row, start, end):
         return None
 
     times = [m["crawled_at"] for m in members if m.get("crawled_at")]
-    lo, hi = min(times), max(times)
-    dt = format_timestamp(hi)
-    # The title must come from an in-day member too: the cluster's stored title
-    # may have been chosen from after-midnight coverage.
-    display_title = best.get("title") if usable_title(best.get("title")) else ""
-    return {
-        "source_type": "gal",
-        "id": best.get("url") or rep_url or cid,
-        "url": best.get("url") or rep_url or "",
-        "title": display_title,
-        "description": (best.get("desc") or "").strip()[:400],
-        "outlet_name": best.get("outlet") or "",
-        "source": best.get("outlet") or "",
-        "image": best.get("image") or image or None,
-        "timestamp": dt.isoformat() if dt else None,
-        "time_ago": time_ago(dt),
-        "sort_key": int(hi),
-        "n_sources": len(members),
-        "first_seen": int(lo),
-        "latest_seen": int(hi),
-        "cluster_id": cid,
-        "variant_count": len(members),
-        "event_url": f"/event/{cid}",
-        "variants": [],
-        "persons": [], "organizations": [], "themes": [], "locations": [], "tone": None,
-    }
+    return _cluster_card(cid, best, len(members), min(times), max(times))
 
 
 def _cards_from_gal_rows(con, rows, bounds=None):
-    """Dedup GAL_COLS rows into one card per event-cluster (newest member kept,
-    others collapsed as variants), annotated with coverage + temporal fields
-    (n_sources / first_seen / latest_seen) for importance scoring.
+    """Choose one article per event from the caller's filtered GAL rows.
 
-    ``bounds=(start, end)`` makes every cluster field day-bounded: the count and
-    first/latest times come from members crawled INSIDE the day, not the
-    cluster's lifetime values. The representative article is already the newest
-    in-day row because the caller orders rows newest-first and filters to the
-    day. With bounds=None the feed path is unchanged.
+    With bounds, count and timestamp only members crawled inside the UTC day.
     """
     urls = [r[0] for r in rows if r[0]]
     cmap = _cluster_ids(con, urls)                  # url -> cid
@@ -1070,8 +1091,8 @@ def _cards_from_gal_rows(con, rows, bounds=None):
 
     seen: dict = {}
     cards = []
-    for r in rows:
-        art = _gal_row_to_article(r)
+    candidates = [_gal_row_to_article(r) for r in rows]
+    for art in _canonical_first(candidates, cmap):
         url = art.get("url")
         if not url or not usable_title(art.get("title")):
             continue
@@ -1198,7 +1219,7 @@ def _global_window_events(con, cutoff, en_only=True, end=None):
         ).fetchall()
         for row in rows:
             card = _card_from_cluster(*row)
-            if usable_title(card.get("title")):
+            if card:
                 cards.append(card)
     except Exception:
         pass  # clusters table absent -> singletons only
@@ -1423,8 +1444,7 @@ def _api_articles_inner(con):
         return _importance_feed(con, view, page, per_page, offset)
 
     # Event rollup: over-fetch, then collapse duplicate cluster members in
-    # Python, keeping each cluster's newest member (deterministic time,url order
-    # gives global dedup with no expensive anti-join).
+    # Python, keeping the event's position in the requested sort order.
     rollup_on = request.args.get("rollup", "1") != "0"
     fetch_pp = per_page * ROLLUP_FETCH_FACTOR if rollup_on else per_page
 
@@ -1503,7 +1523,7 @@ def _rollup_articles(con, merged):
     """Collapse articles that belong to the same materialized event cluster.
 
     For each cluster present on the page, emit ONE representative card (the
-    best/first member present, time-sorted) annotated with the FULL cluster
+    canonical member present) annotated with the FULL cluster
     size and the on-page variants. Articles with no cluster pass through.
     Safe no-op when the cluster tables are absent (e.g. before backfill).
     """
@@ -1541,14 +1561,14 @@ def _rollup_articles(con, merged):
 
     out = []
     card_by_cid = {}
-    for a in merged:
+    active = {url: cid for url, cid in url2cid.items() if cid in cluster_meta}
+    for a in _canonical_first(merged, active):
         cid = url2cid.get(a.get("url"))
         if not cid or cid not in cluster_meta:
             out.append(a)
             continue
         rep = card_by_cid.get(cid)
         if rep is None:
-            # first member on this page becomes the visible representative
             a["cluster_id"] = cid
             a["variant_count"] = cluster_meta[cid]
             a["event_url"] = f"/event/{cid}"

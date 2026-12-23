@@ -174,3 +174,33 @@ def test_stale_payload_is_not_served_forever(client, monkeypatch):
     monkeypatch.setattr(articles, "_data_version", lambda: "9999999999")
     html = client.get("/").get_data(as_text=True)
     assert '<li class="article">' not in html
+
+
+@pytest.mark.parametrize("hours,zone,labels", [
+    (3, "Asia/Kolkata", ["2026-11-01 11:00 UTC+05:30", "2026-11-01 12:00 UTC+05:30"]),
+    (24, "America/New_York", ["2026-11-01 01:00 UTC-04:00", "2026-11-01 01:00 UTC-05:00"]),
+    (72, "America/Los_Angeles", ["2026-10-31"]),
+    (168, "UTC", ["2026-11-01"]),
+])
+def test_local_feed_groups_agree_in_ssr_and_browser(client, monkeypatch, hours, zone, labels):
+    import json
+    import re
+    import subprocess
+
+    feed = _feed()
+    for card, clock in zip(feed["articles"], ["05:40", "06:40", "05:50"]):
+        card["timestamp"] = f"2026-11-01T{clock}:00"
+    monkeypatch.setattr(pages, "_ssr_feed", lambda *args: feed)
+    client.set_cookie("dashClockTz", zone)
+    server = client.get(f"/?hours={hours}").get_data(as_text=True)
+    js = (_DASH / "static/js/dashboard.js").read_text()
+    script = js[js.index("function esc("):js.index("function renderPagination(")]
+    script += "console.log(renderFeed(JSON.parse(process.argv[1]), process.argv[2], process.argv[3]))"
+    browser = subprocess.check_output(
+        ["node", "-e", script, json.dumps(feed["articles"]), str(hours), zone], text=True)
+    for html in (server, browser):
+        assert re.findall(r'<h3 class="feed-time">(.*?)</h3>', html) == labels
+        assert html.count('<li class="article">') == 3
+        assert 'class="article-time"' not in html
+        assert re.findall(r'Server rendered story (\d)', html) == (
+            ["1", "3", "2"] if len(labels) == 2 else ["1", "2", "3"])

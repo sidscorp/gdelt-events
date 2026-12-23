@@ -10,3 +10,4 @@ numpy==2.4.4
 faiss-cpu==1.13.2
 pandas==3.0.2
 langfuse==4.6.1
+tzdata==2026.6

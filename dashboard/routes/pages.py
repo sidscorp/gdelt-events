@@ -5,7 +5,8 @@ import html
 import json
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 from flask import Blueprint, render_template, current_app, request, Response
 
@@ -217,6 +218,34 @@ def _briefing_html(view_id, hours):
     return _render_briefing_markdown(cached[0], cached[3]), cached[2]
 
 
+CLOCK_ZONES = {
+    "UTC": "UTC", "America/New_York": "US Eastern", "America/Chicago": "US Central",
+    "America/Denver": "US Mountain", "America/Los_Angeles": "US Pacific",
+    "Europe/London": "London", "Europe/Berlin": "Berlin", "Asia/Tokyo": "Tokyo",
+    "Asia/Shanghai": "Shanghai", "Asia/Kolkata": "India",
+}
+
+
+def _feed_groups(cards, hours, zone):
+    """Keep first-seen group order and rank within groups, like renderFeed."""
+    groups = {}
+    local_zone = ZoneInfo(zone)
+    for card in cards:
+        try:
+            # The feed serializes UTC crawl times as naive ISO strings.
+            stamp = datetime.fromisoformat(card.get("timestamp") or "")
+        except ValueError:
+            label = "Time unavailable"
+        else:
+            local = stamp.replace(tzinfo=timezone.utc).astimezone(local_zone)
+            label = local.date().isoformat()
+            if hours <= 24:
+                offset = local.strftime("%z")
+                label += f" {local:%H}:00 UTC{offset[:3]}:{offset[3:]}"
+        groups.setdefault(label, []).append(card)
+    return groups.items()
+
+
 @bp.route("/")
 def index():
     view, hours = _resolve_view_hours()
@@ -251,21 +280,29 @@ def index():
         meta_desc = SITE_DESC
         canonical = f"{CANON_BASE}/"
 
-    return render_template(
+    zone = request.cookies.get("dashClockTz")
+    if zone not in CLOCK_ZONES:
+        zone = "UTC"
+    response = current_app.make_response(render_template(
         "index.html",
+        clock_zones=CLOCK_ZONES,
+        clock_zone=zone,
+        ssr_groups=_feed_groups((feed or {}).get("articles") or [], hours, zone),
         page_title=page_title,
         meta_desc=meta_desc,
         canonical=canonical,
         og_image=f"{CANON_BASE}/static/og-card.png",
         ssr_articles=(feed or {}).get("articles"),
         ssr_total=(feed or {}).get("total"),
-        ssr_snap_key=f"snap2:feed:{view_id}|{hours}|1|importance|coverage" if feed else None,
+        ssr_snap_key=f"snap2:feed:{view_id}|{hours}|1|importance|coverage|{zone}" if feed else None,
         ssr_briefing=briefing,
         ssr_briefing_key=f"{view_id}|now",
         ssr_briefing_generated_at=briefing_generated_at,
         ssr_view=initial_view,
         ssr_hours=hours,
-    )
+    ))
+    response.vary.add("Cookie")
+    return response
 
 
 # --- Daily Recap archive -----------------------------------------------------

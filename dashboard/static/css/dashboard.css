@@ -520,6 +520,7 @@
 
   /* Article list */
   .article-list { list-style: none; }
+  .feed-time { margin: 1.2rem 0 0.5rem; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
 
   .article {
     padding: 0.6rem 0;

@@ -127,6 +127,47 @@ def test_free_report_with_unrelated_or_hidden_gate(extra):
     assert ft.extract(article.replace("</body>", extra + "</body>")) == ft.extract(article)
 
 
+@pytest.mark.parametrize("location", ["site", "header", "nav", "footer"])
+def test_subscription_navigation_is_outside_the_report(location):
+    article = page("article")
+    offer = "<button>Subscribe now</button><p>Already a subscriber? Sign in</p>"
+    if location == "site":
+        html = article.replace("<main>", offer + "<main>")
+    else:
+        html = article.replace("<article>", f"<article><{location}>{offer}</{location}>")
+    assert ft.extract(html) == ft.extract(article)
+
+
+@pytest.mark.parametrize("panel, gated", [
+    ("<button>Sign in to continue</button><button>Read the comments</button>", True),
+    ("<button>Read the comments</button><button>Sign in to continue</button>", True),
+    ("<button>Subscribe to continue reading</button><button>Read the comments</button>", True),
+    ("<h2>Sign in to continue</h2><button>Read the comments</button>", True),
+    ("<h2>Sign in to continue</h2><h3>Read the comments</h3>", True),
+    ("<h2>Subscribe to continue</h2>"
+     "<p>Subscribers also get newsletters and can log in to post a comment.</p>", True),
+    ("<h2>Sign in to continue</h2>"
+     "<p>Subscribers also get newsletters and can log in to post a comment.</p>", True),
+    ("<h2>Comments</h2><p>Sign in to read more</p><p>comments from other readers</p>", False),
+    ("<h2>Comments</h2><p>Sign in to read</p><p>more comments from other readers</p>", False),
+    ("<p>Subscribe now. Already a subscriber? Sign in.</p>", True),
+    ("<h2>Comments</h2><h3>Sign in to continue</h3>", True),
+    ("<h2>Comments</h2><p>Sign in to read more</p><button>Read the comments</button>", True),
+    ("<h2>Comments</h2><button>Sign in to continue</button>", False),
+    ("<p>Sign in to continue</p><p>You must be signed in to post a comment.</p>", False),
+    ("<p>You must be signed in to post a comment.</p><p>Sign in to continue</p>", False),
+    ("<h2>Sign in to continue</h2><p>Join the discussion below.</p>", False),
+    ("<button>Subscribe to</button><button>Continue reading</button>", False),
+    ("<button>Sign in to continue reading</button><p>comments from other readers</p>", True),
+    ("<h2>Comments</h2><h3>Subscriber access</h3><p>Sign in to continue</p>", True),
+    ("<h2>Comments</h2></section><section><p>Sign in to continue</p>", True),
+])
+def test_access_target_in_content_panel(panel, gated):
+    article = page("article")
+    html = article.replace("</article>", f"</article><section>{panel}</section>")
+    assert ft.extract(html) == ({"error": "paywall"} if gated else ft.extract(article))
+
+
 @pytest.mark.parametrize("navigation", [
     "<nav><ul><li hidden>Members<li>News</ul></nav>",
     "<nav><ol><li hidden>Members</ol></nav>",

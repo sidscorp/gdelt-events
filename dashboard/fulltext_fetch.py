@@ -9,6 +9,7 @@ import sys
 import time
 from email.message import Message
 from html.parser import HTMLParser
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 import urllib3
@@ -29,31 +30,63 @@ PAYWALL = re.compile(
     ACCESS_REQUEST + r" (?:the rest of )?(?:(?:the|this) )?(?:full )?"
     r"(?:article|story|report|content|analysis|post|piece)\b"
     r"|\bsubscribers? only|only available to subscribers|unlock this article"
-    r"|\bthis content is for subscribers\b"
-    r"|\bsubscribe now[.!]?\s+already a subscriber\?\s+sign in\b", re.I)
-SHORT_REQUEST = re.compile(ACCESS_REQUEST + r"(?: (?:the rest|more|on))?(?= *[.!…?:]|$)", re.I | re.M)
-COMMENT_CONTEXT = re.compile(
-    r"^(?:comments?|discussion|post a comment)[:.!]?$|\bto post a comment\b", re.I | re.M)
-DISCUSSION = re.compile(
-    r"[\s.!…?:]*(?:(?:join|read|view|post|write|participate in) )?"
+    r"|\bthis content is for subscribers\b", re.I)
+SUBSCRIPTION_OFFER = re.compile(r"\bsubscribe now[.!]? already a subscriber\? sign in\b", re.I)
+SHORT_REQUEST = re.compile(ACCESS_REQUEST + r"(?: (?:the rest|more|on))?(?= *[.!…?:]|$)", re.I)
+COMMENT_HEADING = re.compile(r"(?:comments?|discussion|post a comment)[:.!]?", re.I)
+COMMENT_TARGET = re.compile(
     r"(?:(?:the|this|our|a|your) )?(?:comments?|discussion|conversation|replies|forum)\b", re.I)
+COMMENT_INSTRUCTION = re.compile(
+    r"(?:(?:you (?:must|need to) be (?:signed|logged) in|sign in|log in) to )?post a comment[.!]?", re.I)
+DISCUSSION = re.compile(r"(?:join|read|view|post|write|participate in) " + COMMENT_TARGET.pattern, re.I)
 
 
-def _gates_article(block):
-    # An explicit article gate takes precedence. Interpret a bare heading
-    # such as "Sign in to continue" in the context of its own panel.
-    lines = "\n".join(line.strip() for line in " ".join(block).splitlines()).strip()
-    # Join split headings and prose, but keep separate buttons from forming
-    # a sentence. Buttons still share the surrounding panel's purpose.
-    panel = "\n".join(part.replace("\n", " ") for part in lines.split("\n\n"))
-    if PAYWALL.search(panel):
+class _Notice(NamedTuple):
+    kind: str
+    text: str
+
+
+def _comment_request(unit, request, previous, continuation):
+    # Resolve a wrapped object before interpreting "read more" as a complete
+    # reading gate. A separate action like "join the discussion" is not an object.
+    if request.end() == len(unit.text) and COMMENT_TARGET.match(continuation):
         return True
-    comment_context = COMMENT_CONTEXT.search(lines)
-    for notice in (lines, panel):
-        for request in SHORT_REQUEST.finditer(notice):
-            if request.group().casefold().endswith((" reading", " the rest", "read more", "read on")):
-                return True
-            if not comment_context and not DISCUSSION.match(notice, request.end()):
+    action = request.group().casefold()
+    if action.startswith("subscribe") or action.endswith((" reading", " the rest", "read more", "read on")):
+        return False
+
+    # Generic sign-ins may be labelled by the preceding heading or explained
+    # by an adjacent instruction. A new heading starts its own scope.
+    if previous and unit.kind != "heading":
+        if previous.kind == "heading" and COMMENT_HEADING.fullmatch(previous.text):
+            return True
+        if previous.kind == "text" and COMMENT_INSTRUCTION.fullmatch(previous.text):
+            return True
+    purpose = unit.text[request.end():].lstrip(" .!…?:") or continuation
+    return bool(COMMENT_INSTRUCTION.fullmatch(purpose) or DISCUSSION.match(purpose))
+
+
+def _gates_article(panel):
+    """Keep controls independent. Only adjacent prose can complete a request."""
+    for index, unit in enumerate(panel):
+        previous = panel[index - 1] if index else None
+        following = panel[index + 1] if index + 1 < len(panel) else None
+        after = following.text if following and following.kind == "text" else ""
+        # An offer may pair a Subscribe button with a subscriber login hint.
+        if SUBSCRIPTION_OFFER.search(f"{unit.text} {after}"):
+            return True
+
+        continuation = after if unit.kind != "button" else ""
+        prompt = f"{unit.text} {continuation}" if continuation else unit.text
+        if PAYWALL.search(prompt):
+            return True
+        if continuation:
+            # Catch a gate split mid-request ("Subscribe to" / "continue reading").
+            for request in SHORT_REQUEST.finditer(prompt):
+                if request.start() < len(unit.text) < request.end():
+                    return True
+        for request in SHORT_REQUEST.finditer(unit.text):
+            if not _comment_request(unit, request, previous, continuation):
                 return True
     return False
 
@@ -65,7 +98,8 @@ def enabled():
 class _Article(HTMLParser):
     """Prefer visible article paragraphs, falling back to a main region."""
 
-    BOILERPLATE = ("nav", "aside", "footer", "header")
+    EXCLUDED = ("nav", "footer", "header", "script", "style", "noscript", "template")
+    HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
     LISTS = ("ul", "ol", "menu")
     # Adjacent headings and paragraphs can form one notice inside a panel.
     NOTICE_BOUNDARIES = frozenset("""
@@ -86,7 +120,9 @@ class _Article(HTMLParser):
         self.paragraphs = {"article": [], "main": []}
         self.current = None
         self.skip = []
-        self.visible = [[]]
+        self.panels = [[]]
+        self.notice_kind = "text"
+        self.notice_words = []
 
     def _finish_paragraph(self):
         if self.current is not None and self.regions:
@@ -95,16 +131,23 @@ class _Article(HTMLParser):
                 self.paragraphs[self.regions[-1]].append(text)
         self.current = None
 
+    def _finish_notice(self):
+        if self.notice_words:
+            self.panels[-1].append(_Notice(self.notice_kind, " ".join(self.notice_words)))
+            self.notice_words = []
+        self.notice_kind = "text"
+
     def _boundary(self, tag):
         if tag in self.BLOCKS:
             self._finish_paragraph()
-        block = self.visible[-1]
-        if tag in self.NOTICE_BOUNDARIES and block:
-            self.visible.append([])
-        elif tag == "button" and block:
-            block.append("\n\n")
-        elif tag in self.BLOCKS and block and block[-1] != "\n":
-            block.append("\n")
+        if tag in self.BLOCKS or tag == "button":
+            self._finish_notice()
+        if tag in self.NOTICE_BOUNDARIES and self.panels[-1]:
+            self.panels.append([])
+
+    def close(self):
+        super().close()
+        self._finish_notice()
 
     def _skipping(self, tag, *, closing):
         if not self.skip:
@@ -134,13 +177,17 @@ class _Article(HTMLParser):
         self._boundary(tag)
         attributes = dict(attrs)
         hidden = "hidden" in attributes or (attributes.get("aria-hidden") or "").lower() == "true"
-        if hidden or tag in ("script", "style", "noscript", "template"):
+        if hidden or tag in self.EXCLUDED:
             if tag not in self.VOID:
                 self.skip.append(tag)
-        elif tag in self.BOILERPLATE:
-            # Visible subscription notices count here, but exclude the prose.
+        elif tag == "button":
+            self.notice_kind = "button"
+        elif tag in self.HEADINGS:
+            self.notice_kind = "heading"
+        elif tag == "aside":
+            # An in-article aside may hold a gate, but never supplies prose.
             self.regions.append(tag)
-        elif self.regions and self.regions[-1] in self.BOILERPLATE:
+        elif self.regions and self.regions[-1] == "aside":
             return
         elif tag in self.paragraphs:
             if tag == "article":
@@ -154,7 +201,8 @@ class _Article(HTMLParser):
     def handle_data(self, data):
         if self.skip:
             return
-        self.visible[-1].extend(data.split())
+        if self.regions and self.regions[0] in self.paragraphs:
+            self.notice_words.extend(data.split())
         if self.current is not None:
             self.current.append(data)
 
@@ -175,7 +223,7 @@ def extract(html):
     paragraphs = parser.paragraphs["article"] or parser.paragraphs["main"]
     text = "\n".join(dict.fromkeys(paragraphs))
     # Subscription controls often follow a substantial preview outside its paragraphs.
-    if PAYWALL.search(text) or any(_gates_article(block) for block in parser.visible):
+    if any(_gates_article(panel) for panel in parser.panels):
         return {"error": "paywall"}
     words = text.casefold().split()
     if len(words) < 80 or len(set(words)) < 35:

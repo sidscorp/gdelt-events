@@ -89,6 +89,14 @@ def test_do_not_join_multiple_teasers_or_use_hidden_text():
     '<p><a href="/subscribe">Subscribe to continue reading</a>. Already a subscriber? Sign in.</p>',
     "<section><h2>Subscribe to continue</h2><p>Subscribers also get access to comments.</p></section>",
     "<section><h2>Subscribe to</h2><p>continue reading</p></section>",
+    "<section><h2>Subscribe now</h2><p>Already a subscriber? Sign in.</p></section>",
+    "<section><button>Subscribe now</button><p>Already a subscriber? Sign in.</p></section>",
+    "<p>This content is for subscribers.</p>",
+    "<p>Sign in to your account to continue reading.</p>",
+    "<p>Create an account to keep reading.</p>",
+    "<section><h2>Comments</h2><p>Sign in to continue reading.</p>"
+    "<p>Subscribers can also post a comment.</p></section>",
+    "<section><h2>Comments</h2></section><section><p>Sign in to continue.</p></section>",
 ])
 def test_paywall_outside_preview_paragraphs(notice):
     preview = page("article").replace("</article>", f"{notice}</article>")
@@ -103,6 +111,12 @@ def test_paywall_outside_preview_paragraphs(notice):
     "<button>Sign in to unlock the rest of the comments.</button>",
     "<section><h2>Sign in to continue</h2><p>Join the discussion below.</p></section>",
     "<section><p>Sign in to continue</p><p>Read the comments below.</p></section>",
+    "<section><h2>Comments</h2><p>Sign in to continue.</p></section>",
+    "<section><h2>Discussion</h2><p>Log in to continue.</p></section>",
+    "<section><h2>Comments</h2><button>Sign in to continue.</button></section>",
+    "<section><p>Sign in to continue.</p><p>You must be signed in to post a comment.</p></section>",
+    "<section><p>You must be signed in to post a comment.</p><p>Sign in to continue.</p></section>",
+    "<section><h2>Subscribe now</h2><p>Get our free newsletter.</p></section>",
     "<footer hidden>Subscribe to continue reading</footer>",
     '<button aria-hidden="true">Sign in to read this story</button>',
     "<nav>Sign in to unlock rewards</nav>",

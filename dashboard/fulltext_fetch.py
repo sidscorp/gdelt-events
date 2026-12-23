@@ -21,14 +21,19 @@ MAX_BODY_CHARS = 24000
 PROMPT_CHARS = 6000
 
 ACCESS_REQUEST = (
-    r"\b(?:subscribe|sign in|log in|register) (?:now )?to "
+    r"\b(?:subscribe|(?:sign in|log in)(?: to your account)?|register|create an account) "
+    r"(?:now )?to "
     r"(?:continue(?: reading)?|keep reading|read|unlock|access|view)"
 )
 PAYWALL = re.compile(
     ACCESS_REQUEST + r" (?:the rest of )?(?:(?:the|this) )?(?:full )?"
     r"(?:article|story|report|content|analysis|post|piece)\b"
-    r"|\bsubscribers? only|only available to subscribers|unlock this article", re.I)
+    r"|\bsubscribers? only|only available to subscribers|unlock this article"
+    r"|\bthis content is for subscribers\b"
+    r"|\bsubscribe now[.!]?\s+already a subscriber\?\s+sign in\b", re.I)
 SHORT_REQUEST = re.compile(ACCESS_REQUEST + r"(?: (?:the rest|more|on))?(?= *[.!…?:]|$)", re.I | re.M)
+COMMENT_CONTEXT = re.compile(
+    r"^(?:comments?|discussion|post a comment)[:.!]?$|\bto post a comment\b", re.I | re.M)
 DISCUSSION = re.compile(
     r"[\s.!…?:]*(?:(?:join|read|view|post|write|participate in) )?"
     r"(?:(?:the|this|our|a|your) )?(?:comments?|discussion|conversation|replies|forum)\b", re.I)
@@ -37,17 +42,18 @@ DISCUSSION = re.compile(
 def _gates_article(block):
     # An explicit article gate takes precedence. Interpret a bare heading
     # such as "Sign in to continue" in the context of its own panel.
-    lines = "\n".join(line.strip() for line in " ".join(block).splitlines())
-    panel = lines.replace("\n", " ")
+    lines = "\n".join(line.strip() for line in " ".join(block).splitlines()).strip()
+    # Join split headings and prose, but keep separate buttons from forming
+    # a sentence. Buttons still share the surrounding panel's purpose.
+    panel = "\n".join(part.replace("\n", " ") for part in lines.split("\n\n"))
     if PAYWALL.search(panel):
         return True
+    comment_context = COMMENT_CONTEXT.search(lines)
     for notice in (lines, panel):
         for request in SHORT_REQUEST.finditer(notice):
-            # Only the immediate purpose of a generic request disambiguates
-            # it. A list of other subscriber benefits cannot cancel a gate.
-            if request.group().casefold().endswith(" reading"):
+            if request.group().casefold().endswith((" reading", " the rest", "read more", "read on")):
                 return True
-            if not DISCUSSION.match(notice, request.end()):
+            if not comment_context and not DISCUSSION.match(notice, request.end()):
                 return True
     return False
 
@@ -63,7 +69,7 @@ class _Article(HTMLParser):
     LISTS = ("ul", "ol", "menu")
     # Adjacent headings and paragraphs can form one notice inside a panel.
     NOTICE_BOUNDARIES = frozenset("""
-        article aside button div footer form header li main nav section
+        article aside div footer form header li main nav section
     """.split())
     VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
     # HTML permits the closing </p> to be omitted at block boundaries.
@@ -95,6 +101,8 @@ class _Article(HTMLParser):
         block = self.visible[-1]
         if tag in self.NOTICE_BOUNDARIES and block:
             self.visible.append([])
+        elif tag == "button" and block:
+            block.append("\n\n")
         elif tag in self.BLOCKS and block and block[-1] != "\n":
             block.append("\n")
 

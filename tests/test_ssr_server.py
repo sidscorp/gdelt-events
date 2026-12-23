@@ -233,3 +233,13 @@ def test_zone_change_regroups_visible_articles_offline():
       assert.match(list.innerHTML, /Story 0.*Story 1.*Story 2/);
     """
     subprocess.run(["node", "-e", script], check=True)
+
+
+def test_topic_sparkline_shell_and_shared_window(client, warm):
+    html = client.get("/?view=ai-general&date_from=2026-12-01T08:15:00Z"
+                      "&date_to=2026-12-02T08:14:59Z").get_data(as_text=True)
+    assert 'id="topicSparkline"' in html
+    assert "Articles/hour" in html
+    assert 'id="selectedRegion"' in html
+    assert "Server rendered story" not in html
+    assert 'class="time-pill active"' not in html

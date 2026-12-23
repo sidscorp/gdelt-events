@@ -131,6 +131,18 @@ e2e_smoke.mjs,cic/004-deep-links.md}, CHANGELOG.md.
 
 **Notes** — Reader CiC pending. The older sort=recent link selects newest.
 
+## 2026-12-23 — Explore seven days of hourly topic volume (#18)
+
+**What** — Slice the ingest snapshot into 168 hourly counts. Each chart has seven selectable 24-hour regions. Exact UTC bounds travel through the feed, shared URL and history.
+
+**Why** — A single trend ratio conceals spikes and makes earlier coverage hard to locate.
+
+**How it was verified** — Five new checks failed on the #15 branch. All 83 focused tests passed, including SSR, canvas and navigation fixtures, both feed orders and exact bucket boundaries. The all-topic fixture response took 1.12 ms against a 100 ms budget.
+
+**Files** — pipeline/topic_activity.py, dashboard/{articles.py,routes/api_feed.py,templates/index.html,static/css/dashboard.css,static/js/dashboard.js,static/sw.js}, tests/{test_topic_activity.py,test_ssr_server.py,js/topic_sparkline.mjs,cic/topic-sparklines.md}.
+
+**Notes** — Regions end at the most recent published snapshot. Each chart scales to its own peak. Live browser CiC pending.
+
 ## 2026-12-23 — Publish global and topic RSS (#16)
 
 **What** — Serve ranked public feeds with XML escaping, topic discovery synchronized with navigation, stable event GUIDs, five-minute caching and conditional requests.

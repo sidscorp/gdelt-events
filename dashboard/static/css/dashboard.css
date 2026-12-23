@@ -1296,3 +1296,27 @@ header h1 {
   border-radius: 999px; padding: 0.05rem 0.5rem; margin-left: 0.4rem;
 }
 .hist-back:hover { background: var(--accent-soft); }
+
+.topic-tabs {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .9rem;
+  margin: .9rem 0 .65rem; font-size: .75rem; color: var(--text-secondary);
+}
+.topic-tabs button, .topic-star {
+  background: transparent; color: inherit; cursor: pointer;
+  border: 0; font: inherit;
+}
+.topic-tabs button { padding: .25rem 0; font-weight: 600; border-bottom: 2px solid transparent; }
+.topic-tabs button:disabled { opacity: .55; cursor: default; }
+.topic-tabs button[aria-pressed="true"] { color: var(--accent-brand); border-bottom-color: currentColor; }
+.topic-choice { display: inline-flex; align-items: stretch; max-width: 100%; }
+.topic-choice[hidden], .topic-row[hidden] { display: none; }
+.topic-choice .view-pill { border-radius: 1rem 0 0 1rem !important; padding-right: .45rem !important; }
+.topic-star {
+  border: 1px solid var(--border); border-left: 0; border-radius: 0 1rem 1rem 0;
+  padding: 0 .5rem; color: var(--text-secondary);
+}
+.topic-star[aria-pressed="true"], .topic-star:hover { color: var(--accent-brand); background: var(--accent-soft); }
+.topic-signal:not(:empty) {
+  margin-left: .45rem; white-space: nowrap; font-size: .72rem;
+  font-variant-numeric: tabular-nums; letter-spacing: 0;
+}

@@ -1,0 +1,72 @@
+"""Per-topic GAL article counts, published once per ingest for dashboard readers."""
+import json
+from bisect import bisect_left, bisect_right
+from datetime import datetime, timedelta
+from functools import lru_cache
+
+import duckdb
+
+from .config import DATA_DIR, RETENTION_DAYS
+
+SNAPSHOT = DATA_DIR / "topic_activity.json"
+
+
+def stamp(dt):
+    return int(dt.strftime("%Y%m%d%H%M%S"))
+
+
+def refresh(db_path):
+    # Keep the native batch timestamps. Rounding to hours changes sliding
+    # counts at :15/:30/:45 and prevents accurate historical window selection.
+    now = datetime.utcnow()
+    cutoff = stamp(now - timedelta(days=RETENTION_DAYS))
+    with duckdb.connect(str(db_path), read_only=True) as con:
+        rows = con.execute("""
+            SELECT category, crawled_at, count(*)
+            FROM article_tags
+            WHERE source_type = 'gal' AND crawled_at >= ? AND category IS NOT NULL
+            GROUP BY category, crawled_at ORDER BY category, crawled_at
+        """, [cutoff]).fetchall()
+    categories = {}
+    for category, timestamp, count in rows:
+        times, totals = categories.setdefault(category, ([], [0]))
+        times.append(timestamp)
+        totals.append(totals[-1] + count)
+    # The ingest lock serializes publishers. Publish only a complete snapshot.
+    temporary = SNAPSHOT.with_suffix(".tmp")
+    with temporary.open("w", encoding="utf-8") as out:
+        json.dump({"generated_at": now.isoformat() + "Z", "categories": categories}, out,
+                  separators=(",", ":"))
+    temporary.replace(SNAPSHOT)
+
+
+@lru_cache(maxsize=1)
+def _read(path, version):
+    with path.open(encoding="utf-8") as f:
+        return json.load(f)
+
+
+def snapshot():
+    return _read(SNAPSHOT, SNAPSHOT.stat().st_mtime_ns)
+
+
+def count(series, start, end):
+    """Inclusive GAL bounds, like the ungrouped date feed."""
+    times, totals = series
+    return totals[bisect_right(times, end)] - totals[bisect_left(times, start)]
+
+
+def signals(data, views, start, end, now):
+    recent = stamp(now - timedelta(hours=3))
+    prior = stamp(now - timedelta(hours=27))
+    topics = {}
+    for view in views:
+        series = data["categories"].get(view["tag_category"], ([], [0]))
+        current = count(series, recent, stamp(now))
+        baseline = count(series, prior, recent - 1) / 8
+        topics[view["id"]] = {
+            "count": count(series, start, end),
+            "trend": round(current / baseline, 2) if baseline else None,
+            "recent": current,
+        }
+    return topics

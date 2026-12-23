@@ -324,6 +324,14 @@ def run_ingest(force_prune: bool = False, prune_days: int | None = None) -> None
             result = prune(retention_days=prune_days, vacuum=is_sunday)
             log.info("Prune complete: %s", result)
 
+        # Publish after tagging and any pruning. On contention readers keep
+        # the previous complete aggregate until the next ingest.
+        try:
+            from pipeline.topic_activity import refresh
+            refresh(DB_PATH)
+        except Exception:
+            log.exception("Topic activity refresh failed (non-fatal)")
+
     except DbLockTimeout as exc:
         # A held database is not a failure: it is a named deferral. The next cycle
         # (15 minutes away, MultipleInstancesPolicy=IgnoreNew) re-reads the trailing

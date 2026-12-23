@@ -18,7 +18,7 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=28">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=29">{% endblock %}
 {% block content %}
 <div id="topProgress"></div>
 
@@ -50,7 +50,11 @@
 
 <!-- Source tabs removed — unified feed -->
 
-<div class="section-label">Curated topics <span style="text-transform:none; letter-spacing:0; color:var(--text-tertiary); font-size:0.7rem;">— click to filter · hover to see what a topic matches</span></div>
+<div class="topic-tabs" role="group" aria-label="Topic selection">
+  <button id="allTopics" aria-pressed="true">All topics</button>
+  <button id="myTopics" aria-pressed="false" disabled>My topics</button>
+  <span>Articles in window · 3h trend vs previous 24h</span>
+</div>
 <div style="display:flex; align-items:center; flex-wrap:wrap; gap:0.3rem;">
   <div class="views-bar" id="viewsBar" style="margin:0;"></div>
   <div class="match-profile" id="matchProfile">

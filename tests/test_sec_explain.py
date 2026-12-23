@@ -9,6 +9,7 @@ computed. Pure functions, no database, no network.
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -206,16 +207,16 @@ def test_leverage_silent_when_liabilities_exceed_assets():
     assert rule_leverage(s, {}, {"leveraged_by_design": True}) is None
 
 
-def test_sec_explain_copies_have_not_diverged():
-    """pipeline/sec_explain.py and dashboard/sec_explain.py are duplicates. These
-    tests import the pipeline copy; the dashboard serves its own. Until they are
-    deduplicated, an edit to one and not the other is invisible - so assert it."""
-    root = Path(__file__).resolve().parent.parent
-    pipe = (root / "pipeline" / "sec_explain.py").read_bytes()
-    dash = (root / "dashboard" / "sec_explain.py").read_bytes()
-    assert pipe == dash, (
-        "pipeline/sec_explain.py and dashboard/sec_explain.py have diverged - "
-        "prod serves the dashboard copy, these tests cover the pipeline one")
+def test_dashboard_imports_shared_explanations():
+    dashboard = Path(__file__).resolve().parents[1] / "dashboard"
+    subprocess.run([sys.executable, "-E", "-c", """
+from routes import sec_analysis
+from pipeline import sec_explain
+assert sec_analysis.observations is sec_explain.observations
+assert sec_analysis.bars_takeaway is sec_explain.bars_takeaway
+assert sec_analysis.line_takeaway is sec_explain.line_takeaway
+"""], cwd=dashboard, check=True)
+    assert not (dashboard / "sec_explain.py").exists()
 
 
 def test_missing_revenue_explains_itself():

@@ -59,6 +59,8 @@ def check_observations(items) -> list[CopyIssue]:
     return issues
 
 
-def check_mirrors(root: Path) -> list[CopyIssue]:
+def check_shared_source(root: Path) -> list[CopyIssue]:
     pipe, dash = root / "pipeline/sec_explain.py", root / "dashboard/sec_explain.py"
-    return [] if pipe.read_bytes() == dash.read_bytes() else [CopyIssue("mirrored-copy", "SEC explanation modules differ")]
+    if pipe.is_file() and not dash.exists():
+        return []
+    return [CopyIssue("shared-source", "Expected only pipeline/sec_explain.py")]

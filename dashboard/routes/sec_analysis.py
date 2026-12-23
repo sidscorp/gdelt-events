@@ -22,7 +22,7 @@ from datetime import date, timedelta
 from flask import Blueprint, render_template, request
 
 from _paths import DATA_DIR
-from sec_explain import bars_takeaway, line_takeaway, observations
+from pipeline.sec_explain import bars_takeaway, line_takeaway, observations
 from sec_dates import format_date_context
 from sec_search import search as company_search
 

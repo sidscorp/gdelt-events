@@ -87,6 +87,18 @@ tests/test_daily_bounds.py, tests/cic/event-card-canonical.md, CHANGELOG.md.
 
 **Notes** — The shared aggregator list misses wire copies on unlisted hosts.
 
+## 2026-12-23 — Show topic activity and remember starred pills (#15)
+
+**What** — Ingest publishes cumulative counts by GAL batch timestamp. One private endpoint serves the reader's pills for the selected window. My topics defaults to the starred set stored in this browser.
+
+**Why** — Topic names alone hid changes in coverage. Idle prefetch also requested each pill's feed on page load.
+
+**How it was verified** — 69 focused tests passed. Four window counts matched ungrouped article queries. The all-topic endpoint took 0.49 ms on the fixture against a 100 ms budget. A separate 19-topic, 5,760-batch synthetic rollup read took 13.88 ms cold and 0.08 ms warm.
+
+**Files** — pipeline/{gdelt_ingest,topic_activity}.py, dashboard/routes/api_feed.py, dashboard/templates/index.html, dashboard/static/{css/dashboard.css,js/dashboard.js,sw.js}, tests/test_topic_activity.py, tests/js/topic_activity.mjs.
+
+**Notes** — Counts precede event grouping and search filters. The last three hours are compared with the prior 24 hours in three-hour units. The last complete snapshot survives refresh failure. Live browser and production ingest timing pending.
+
 ## 2026-12-23 — Group feed cards by local crawl time (#13)
 
 **What** — Use local hours through 24h, then calendar dates. Keep first-seen group order and rank within each group. Share the clock selector with SSR via a preference cookie.

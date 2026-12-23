@@ -1230,6 +1230,8 @@ function _viewLabel() {
 }
 
 async function fetchArticles() {
+  if (onlyStarred && state.view && !starredTopics.has(state.view)) showTopics(false);
+  refreshTopicActivity();
   syncFeedMode();
   renderActiveFilters();
 
@@ -1454,6 +1456,96 @@ async function fetchGalFacets() {
   } catch (_) { /* non-fatal */ }
 }
 
+const STAR_KEY = 'gdelt-starred-topics';
+function readStars() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(STAR_KEY));
+    if (Array.isArray(stored)) return new Set(stored.filter(id => typeof id === 'string'));
+  } catch (_) { /* Storage may be disabled. */ }
+  return new Set();
+}
+const starredTopics = readStars();
+let onlyStarred = starredTopics.size > 0;
+
+function showTopics(starred) {
+  const choices = Array.from(document.querySelectorAll('.topic-choice'));
+  const hasStars = choices.some(el => starredTopics.has(el.dataset.topic));
+  onlyStarred = starred && hasStars;
+  document.getElementById('myTopics').disabled = !hasStars;
+  document.getElementById('myTopics').setAttribute('aria-pressed', String(onlyStarred));
+  document.getElementById('allTopics').setAttribute('aria-pressed', String(!onlyStarred));
+  for (const el of choices) {
+    const saved = starredTopics.has(el.dataset.topic);
+    el.hidden = onlyStarred && !saved;
+    const star = el.querySelector('.topic-star');
+    star.textContent = saved ? '★' : '☆';
+    star.setAttribute('aria-pressed', String(saved));
+  }
+  for (const row of document.querySelectorAll('#viewsBar .topic-row')) {
+    row.hidden = !row.querySelector('.topic-choice:not([hidden])');
+  }
+}
+
+function topicChoice(view, button) {
+  const choice = document.createElement('span');
+  choice.className = 'topic-choice';
+  choice.dataset.topic = view.id;
+  const star = document.createElement('button');
+  star.className = 'topic-star';
+  star.title = 'Star ' + view.name;
+  star.setAttribute('aria-label', star.title);
+  star.addEventListener('click', () => {
+    if (starredTopics.has(view.id)) starredTopics.delete(view.id);
+    else starredTopics.add(view.id);
+    try { localStorage.setItem(STAR_KEY, JSON.stringify([...starredTopics])); } catch (_) {}
+    showTopics(onlyStarred);
+  });
+  const signal = document.createElement('span');
+  signal.className = 'topic-signal';
+  button.appendChild(signal);
+  choice.appendChild(button);
+  choice.appendChild(star);
+  return choice;
+}
+
+document.getElementById('myTopics').addEventListener('click', () => showTopics(true));
+document.getElementById('allTopics').addEventListener('click', () => showTopics(false));
+
+let activityWindow = '';
+async function refreshTopicActivity(force = false) {
+  const choices = document.querySelectorAll('.topic-choice');
+  if (!choices.length) return;
+  const params = new URLSearchParams();
+  for (const key of ['hours', 'date_from', 'date_to']) {
+    if (state[key]) params.set(key, state[key]);
+  }
+  const query = params.toString();
+  if (!force && activityWindow === query) return;
+  if (activityWindow !== query) {
+    choices.forEach(el => { el.querySelector('.topic-signal').textContent = ''; });
+  }
+  activityWindow = query;
+  try {
+    const resp = await fetch('/api/topic_activity?' + query);
+    if (!resp.ok) throw new Error('Activity unavailable');
+    const data = await resp.json();
+    if (activityWindow !== query) return;
+    for (const el of choices) {
+      const item = data.topics[el.dataset.topic];
+      if (!item) continue;
+      const signal = el.querySelector('.topic-signal');
+      const trend = item.trend;
+      const arrow = trend > 1 ? '↑' : trend < 1 ? '↓' : '→';
+      const ratio = trend === null ? (item.recent ? 'new' : '—') : arrow + trend + '×';
+      signal.textContent = item.count.toLocaleString() + ' ' + ratio;
+      signal.title = 'Tagged articles in this window · Last 3h vs previous 24h average · ' +
+        new Date(data.generated_at).toLocaleString();
+    }
+  } catch (_) {
+    if (activityWindow === query) activityWindow = '';
+  }
+}
+
 async function fetchViews() {
   try {
     const resp = await fetch('/api/views');
@@ -1476,7 +1568,7 @@ async function fetchViews() {
       const pills = groups[group];
       if (!pills || !pills.length) continue;
       const row = document.createElement('div');
-      row.className = 'pill-row';
+      row.className = 'pill-row topic-row';
       const rowLabel = document.createElement('div');
       rowLabel.className = 'pill-row-label';
       rowLabel.textContent = group;
@@ -1492,7 +1584,7 @@ async function fetchViews() {
 
       btn.addEventListener('pointerenter', () => {
         if (state.view === v.id) return;
-        prefetchCombo(v.id, v.default_hours ? String(v.default_hours) : state.hours);
+        prefetchCombo(v.id, state.hours);
       });
 
       btn.addEventListener('click', () => {
@@ -1502,16 +1594,6 @@ async function fetchViews() {
           hideFdaPanel();
         } else {
           state.view = v.id;
-          if (v.default_hours) {
-            state.hours = String(v.default_hours);
-            state.date_from = '';
-            state.date_to = '';
-            document.getElementById('dateFrom').value = '';
-            document.getElementById('dateTo').value = '';
-            document.querySelectorAll('.time-pill').forEach(p => {
-              p.classList.toggle('active', p.dataset.hours === state.hours);
-            });
-          }
           if (Array.isArray(v.available_match_types) && v.available_match_types.length) {
             const currentSet = new Set(state.match_types);
             const matchesAny = v.available_match_types.some(p =>
@@ -1562,7 +1644,7 @@ async function fetchViews() {
         });
         btn.appendChild(delBtn);
       }
-      rowPills.appendChild(btn);
+      rowPills.appendChild(topicChoice(v, btn));
       }
       row.appendChild(rowPills);
       bar.appendChild(row);
@@ -1585,6 +1667,9 @@ async function fetchViews() {
       newRow.appendChild(nw);
       bar.appendChild(newRow);
     }
+
+    showTopics(onlyStarred && (!state.view || starredTopics.has(state.view)));
+    refreshTopicActivity(true);
 
     // A cached shell may describe another URL. Resolve the requested pill
     // against the current reader's views as soon as they are available.
@@ -1886,32 +1971,6 @@ fetchStats();
 fetchGalFacets();
 fetchArticles().catch(e => console.error("fetchArticles:", e));
 
-// Idle prefetch: once the page has settled, quietly warm all curated pills'
-// default combos so a first-of-session pill click instant-paints from a
-// snapshot instead of hitting skeletons. Polls for fetchViews() to have
-// populated viewsById (it's async and may not have resolved yet).
-(function idlePrefetchPills() {
-  const startedAt = performance.now();
-  function tryStart() {
-    const ids = Object.keys(viewsById);
-    if (!ids.length) {
-      if (performance.now() - startedAt > 10000) return; // give up after 10s
-      setTimeout(tryStart, 500);
-      return;
-    }
-    let i = 0;
-    (function next() {
-      if (i >= ids.length) return;
-      const v = viewsById[ids[i++]];
-      if (v && v.id !== state.view) {
-        prefetchCombo(v.id, v.default_hours ? String(v.default_hours) : state.hours);
-      }
-      setTimeout(next, 800);
-    })();
-  }
-  setTimeout(tryStart, 3000);
-})();
-
 // When the app/tab is reopened, refresh in the background (content stays visible).
 let _lastRefresh = Date.now();
 addEventListener('visibilitychange', () => {
@@ -1919,6 +1978,7 @@ addEventListener('visibilitychange', () => {
   if (Date.now() - _lastRefresh < 20000) return; // debounce rapid focus changes
   _lastRefresh = Date.now();
   fetchStats();
+  refreshTopicActivity(true);
   if (!currentFetchController && state.page === 1) fetchArticles();
 });
 
@@ -1929,6 +1989,7 @@ addEventListener('visibilitychange', () => {
 setInterval(() => {
   if (document.hidden) return;
   fetchStats();
+  refreshTopicActivity(true);
   if (!currentFetchController && state.page === 1 && !state.view && !state.q) {
     fetchArticles();
   }

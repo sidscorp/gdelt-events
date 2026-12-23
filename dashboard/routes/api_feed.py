@@ -10,6 +10,7 @@ from flask import Blueprint, request, jsonify, g
 from flask_login import current_user
 
 from views import VIEWS, find_view
+from pipeline import topic_activity
 from models import get_user_pills
 from db import get_db, _arm_statement_timeout, _hours_cutoff
 from parsers import (
@@ -187,9 +188,8 @@ def api_semantic_search():
     })
 
 
-@bp.route("/api/views")
-def api_views():
-    """Return shared views + logged-in user's custom pills."""
+def _reader_views():
+    """Apply the same ownership boundary to pills and their aggregates."""
     views = list(VIEWS)
     if current_user.is_authenticated:
         for pill in get_user_pills(current_user.id):
@@ -213,8 +213,35 @@ def api_views():
                 entry["description_text"] = pill.get("description_text", "")
                 entry["similarity_threshold"] = pill.get("similarity_threshold", 0.55)
             views.append(entry)
+    return views
+
+
+@bp.route("/api/topic_activity")
+def api_topic_activity():
+    hours, start, end = _parse_date_filters(request)
+    now = datetime.utcnow()
+    if hours is not None and not 1 <= hours <= 1440:
+        return jsonify(error="Invalid time window"), 400
+    if hours or (start is None and end is None):
+        start = topic_activity.stamp(now - timedelta(hours=hours or 24))
+    start = start or 0
+    end = end or topic_activity.stamp(now)
+    if end < start:
+        return jsonify(error="Invalid date range"), 400
+    try:
+        data = topic_activity.snapshot()
+    except (OSError, ValueError):
+        return jsonify(error="Topic activity unavailable"), 503
+    topics = topic_activity.signals(data, _reader_views(), start, end, now)
+    response = jsonify(topics=topics, generated_at=data["generated_at"])
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@bp.route("/api/views")
+def api_views():
     return jsonify({
-        "views": views,
+        "views": _reader_views(),
         "authenticated": current_user.is_authenticated,
         "user": {
             "display_name": current_user.display_name,

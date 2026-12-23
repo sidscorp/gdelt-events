@@ -1,0 +1,100 @@
+"""Real feed and ingest queries on isolated fixtures. No publisher access."""
+import subprocess
+from datetime import datetime, timedelta
+from pathlib import Path
+from time import perf_counter
+from types import SimpleNamespace
+
+import duckdb
+import pytest
+from flask import Flask
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def feed(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "dashboard"))
+    from routes import api_feed
+    import articles
+
+    app = Flask(__name__)
+    app.config["TESTING"] = True
+    app.register_blueprint(api_feed.bp)
+    monkeypatch.setattr(api_feed, "current_user", SimpleNamespace(is_authenticated=False))
+    monkeypatch.setattr(api_feed, "_feed_cache", {})
+    monkeypatch.setattr(articles, "_gal_recent_exists", False)
+    path = tmp_path / "gdelt.duckdb"
+    now = datetime.utcnow().replace(microsecond=0)
+    with duckdb.connect(str(path)) as con:
+        con.execute("CREATE TABLE article_tags(article_id VARCHAR, category VARCHAR, "
+                    "source_type VARCHAR, crawled_at BIGINT, matched_via VARCHAR, matched_detail VARCHAR)")
+        for i, hours in enumerate([1, 2, 4, 8, 11, 15, 18, 20, 23, 26, 28, 170]):
+            con.execute("INSERT INTO article_tags VALUES (?, 'ai_general', 'gal', ?, 'keyword', 'ai')",
+                        [f"https://test/{i}", int((now - timedelta(hours=hours)).strftime("%Y%m%d%H%M%S"))])
+        con.execute("INSERT INTO article_tags SELECT 'x', category, source_type, ?, '', '' "
+                    "FROM (VALUES ('ai_general','gkg'), ('custom_42','gal')) t(category, source_type)",
+                    [int((now - timedelta(minutes=20)).strftime("%Y%m%d%H%M%S"))])
+        con.execute("""CREATE TABLE gal AS SELECT article_id AS url, crawled_at, 'test' AS domain,
+                        'Wire' AS outlet_name, article_id AS title, NULL AS image, 'Summary' AS description,
+                        'en' AS language FROM article_tags WHERE source_type='gal'""")
+    monkeypatch.setattr(api_feed, "get_db", lambda: duckdb.connect(str(path), read_only=True))
+    return app.test_client(), path
+
+
+@pytest.fixture
+def activity(feed, monkeypatch):
+    from pipeline import topic_activity
+    client, path = feed
+    monkeypatch.setattr(topic_activity, "SNAPSHOT", path.with_suffix(".json"))
+    topic_activity.refresh(path)
+    return client
+
+
+@pytest.mark.parametrize("hours,expected", [(3, 2), (24, 9), (168, 11), (720, 12)])
+def test_matches_direct_article_feed(activity, hours, expected):
+    direct = activity.get(f"/api/articles?view=ai-general&order=date&rollup=0&hours={hours}")
+    assert direct.json["total"] == expected
+    result = activity.get(f"/api/topic_activity?hours={hours}").json["topics"]
+    assert result["ai-general"]["count"] == direct.json["total"]
+    assert result["ai-general"]["trend"] == 2
+    assert result["energy-climate"]["count"] == 0
+    assert "custom-42" not in result
+
+
+def test_count_budget_and_private_views(activity, monkeypatch):
+    from routes import api_feed
+    monkeypatch.setattr(api_feed, "get_db", lambda: pytest.fail("live scan"))
+    monkeypatch.setattr(api_feed, "current_user", SimpleNamespace(is_authenticated=True, id=10))
+    monkeypatch.setattr(api_feed, "get_user_pills", lambda uid: [{"id": 42, "name": "Personal"}])
+    started = perf_counter()
+    response = activity.get("/api/topic_activity?hours=3")
+    elapsed = perf_counter() - started
+    assert response.json["topics"]["custom-42"]["count"] == 1
+    assert response.cache_control.private and response.cache_control.no_store
+    print(f"All topic counts in {elapsed * 1000:.2f}ms")
+    assert elapsed < 0.100
+
+
+def test_unbuilt_rollup_is_explicit(feed, tmp_path, monkeypatch):
+    from pipeline import topic_activity
+    monkeypatch.setattr(topic_activity, "SNAPSHOT", tmp_path / "missing")
+    assert feed[0].get("/api/topic_activity").status_code == 503
+
+
+def test_starred_selection():
+    subprocess.run(["node", str(ROOT / "tests/js/topic_activity.mjs")], check=True)
+
+
+def test_snapshot_refresh_and_failure_keep_consistent_counts(activity, feed):
+    from pipeline import topic_activity
+
+    url = "/api/topic_activity?hours=24"
+    assert activity.get(url).json["topics"]["ai-general"]["count"] == 9
+    with duckdb.connect(str(feed[1])) as con:
+        con.execute("DELETE FROM article_tags WHERE category = 'ai_general'")
+    topic_activity.refresh(feed[1])
+    assert activity.get(url).json["topics"]["ai-general"]["count"] == 0
+    with pytest.raises(duckdb.Error):
+        topic_activity.refresh(feed[1].with_name("missing.duckdb"))
+    assert activity.get(url).json["topics"]["ai-general"]["count"] == 0

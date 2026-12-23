@@ -28,8 +28,10 @@ PAYWALL = re.compile(
     ACCESS_REQUEST + r" (?:the rest of )?(?:(?:the|this) )?(?:full )?"
     r"(?:article|story|report|content|analysis|post|piece)\b"
     r"|\bsubscribers? only|only available to subscribers|unlock this article", re.I)
-SHORT_REQUEST = re.compile(ACCESS_REQUEST + r"(?: (?:the rest|more|on))?(?=[.!…?:]|$)", re.I | re.M)
-DISCUSSION = re.compile(r"\b(?:comments?|discussion|conversation|replies|forum)\b", re.I)
+SHORT_REQUEST = re.compile(ACCESS_REQUEST + r"(?: (?:the rest|more|on))?(?= *[.!…?:]|$)", re.I | re.M)
+DISCUSSION = re.compile(
+    r"[\s.!…?:]*(?:(?:join|read|view|post|write|participate in) )?"
+    r"(?:(?:the|this|our|a|your) )?(?:comments?|discussion|conversation|replies|forum)\b", re.I)
 
 
 def _gates_article(block):
@@ -39,9 +41,15 @@ def _gates_article(block):
     panel = lines.replace("\n", " ")
     if PAYWALL.search(panel):
         return True
-    if DISCUSSION.search(panel):
-        return False
-    return bool(SHORT_REQUEST.search(lines) or SHORT_REQUEST.search(panel))
+    for notice in (lines, panel):
+        for request in SHORT_REQUEST.finditer(notice):
+            # Only the immediate purpose of a generic request disambiguates
+            # it. A list of other subscriber benefits cannot cancel a gate.
+            if request.group().casefold().endswith(" reading"):
+                return True
+            if not DISCUSSION.match(notice, request.end()):
+                return True
+    return False
 
 
 def enabled():

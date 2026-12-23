@@ -22,9 +22,11 @@ PROMPT_CHARS = 6000
 # Require reading or article access. Publishers also gate comments and rewards.
 PAYWALL = re.compile(
     r"\b(?:subscribe|sign in|log in|register) (?:now )?to "
-    r"(?:(?:continue|keep) reading\b|read (?:more|on|the rest)\b|"
-    r"(?:read|unlock) (?:(?:the|this) )?(?:full )?(?:article|story|report|content)\b|"
-    r"(?:continue|read|unlock)(?=[.!…]|$))"
+    r"(?:continue(?: reading)?|keep reading|read|unlock|access|view)"
+    # Short prompts must end here. Otherwise require an article-specific object.
+    r"(?:(?: (?:the rest|more|on))?(?=[.!…?:]|$)"
+    r"| (?:the rest of )?(?:(?:the|this) )?(?:full )?"
+    r"(?:article|story|report|content|analysis|post|piece)\b)"
     r"|\bsubscribers? only|only available to subscribers|unlock this article", re.I | re.M)
 
 
@@ -68,8 +70,11 @@ class _Article(HTMLParser):
     def _boundary(self, tag):
         if tag in self.BLOCKS:
             self._finish_paragraph()
-        if tag in self.NOTICE_BOUNDARIES and self.visible[-1]:
+        block = self.visible[-1]
+        if tag in self.NOTICE_BOUNDARIES and block:
             self.visible.append([])
+        elif tag in self.BLOCKS and block and block[-1] != "\n":
+            block.append("\n")
 
     def _skipping(self, tag, *, closing):
         if not self.skip:
@@ -140,9 +145,13 @@ def extract(html):
     paragraphs = parser.paragraphs["article"] or parser.paragraphs["main"]
     text = "\n".join(dict.fromkeys(paragraphs))
     # Subscription controls often follow a substantial preview outside its paragraphs.
-    visible = "\n".join(" ".join(block) for block in parser.visible)
-    if PAYWALL.search(text) or PAYWALL.search(visible):
+    if PAYWALL.search(text):
         return {"error": "paywall"}
+    for block in parser.visible:
+        # Check standalone headings as well as notices split across siblings.
+        segments = " ".join(block).replace(" \n", "\n").replace("\n ", "\n")
+        if PAYWALL.search(segments) or PAYWALL.search(" ".join(segments.split())):
+            return {"error": "paywall"}
     words = text.casefold().split()
     if len(words) < 80 or len(set(words)) < 35:
         return {"error": "too_short" if text else "no_article"}

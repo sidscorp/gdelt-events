@@ -80,6 +80,9 @@ def test_do_not_join_multiple_teasers_or_use_hidden_text():
     "<aside>Subscribe to continue reading</aside>",
     "<div>Sign in <strong>to keep reading</strong></div>",
     "<button>Subscribe to read the rest.</button>",
+    "<button>Subscribe to unlock the rest of this story.</button>",
+    "<button>Subscribe to read the rest of the article.</button>",
+    "<section><h2>Subscribe to continue</h2><p>Already a subscriber? Sign in.</p></section>",
     "<section><h2>Subscribe to</h2><p>continue reading</p></section>",
 ])
 def test_paywall_outside_preview_paragraphs(notice):
@@ -89,6 +92,10 @@ def test_paywall_outside_preview_paragraphs(notice):
 
 @pytest.mark.parametrize("extra", [
     "<section><button>Sign in to read comments</button></section>",
+    "<button>Sign in to read the rest of the comments.</button>",
+    "<button>Sign in to read more comments.</button>",
+    "<button>Sign in to continue reading the comments.</button>",
+    "<button>Sign in to unlock the rest of the comments.</button>",
     "<footer hidden>Subscribe to continue reading</footer>",
     '<button aria-hidden="true">Sign in to read this story</button>',
     "<nav>Sign in to unlock rewards</nav>",

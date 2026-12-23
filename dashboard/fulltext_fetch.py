@@ -19,9 +19,13 @@ MAX_FETCH_SECONDS = 5
 MAX_EXTRACTION_SECONDS = 60
 MAX_BODY_CHARS = 24000
 PROMPT_CHARS = 6000
+# Require reading or article access. Publishers also gate comments and rewards.
 PAYWALL = re.compile(
-    r"(subscribe|sign in|log in|register) (now )?to (continue|keep reading|read|unlock)"
-    r"|subscribers? only|only available to subscribers|unlock this article", re.I)
+    r"\b(?:subscribe|sign in|log in|register) (?:now )?to "
+    r"(?:(?:continue|keep) reading\b|read (?:more|on)\b|"
+    r"(?:read|unlock) (?:the rest of )?(?:(?:the|this) )?(?:full )?(?:article|story|report|content)\b|"
+    r"(?:continue|read|unlock)(?=[.!…]|$))"
+    r"|\bsubscribers? only|only available to subscribers|unlock this article", re.I | re.M)
 
 
 def enabled():
@@ -31,8 +35,9 @@ def enabled():
 class _Article(HTMLParser):
     """Prefer visible article paragraphs, falling back to a main region."""
 
-    # HTML permits the closing </p> to be omitted at block boundaries.
     BOILERPLATE = ("nav", "aside", "footer", "header")
+    VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
+    # HTML permits the closing </p> to be omitted at block boundaries.
     BLOCKS = frozenset("""
         address article aside blockquote details div dl fieldset figcaption figure
         footer form h1 h2 h3 h4 h5 h6 header hgroup hr main menu nav ol p pre
@@ -46,7 +51,7 @@ class _Article(HTMLParser):
         self.paragraphs = {"article": [], "main": []}
         self.current = None
         self.skip = []
-        self.visible = []
+        self.visible = [[]]
 
     def _finish_paragraph(self):
         if self.current is not None and self.regions:
@@ -55,22 +60,29 @@ class _Article(HTMLParser):
                 self.paragraphs[self.regions[-1]].append(text)
         self.current = None
 
+    def _boundary(self, tag):
+        if tag in self.BLOCKS:
+            self._finish_paragraph()
+        # Keep inline notice text together without joining unrelated controls.
+        if (tag in self.BLOCKS or tag == "button") and self.visible[-1]:
+            self.visible.append([])
+
     def handle_starttag(self, tag, attrs):
         if self.skip:
             if tag == self.skip[-1]:
                 self.skip.append(tag)
             return
-        if tag in self.BLOCKS:
-            self._finish_paragraph()
+        self._boundary(tag)
         attributes = dict(attrs)
-        hidden = "hidden" in attributes or attributes.get("aria-hidden") == "true"
-        if tag in ("script", "style", "noscript", "template"):
-            self.skip.append(tag)
-        elif hidden and tag in ("article", "main", "section", "div", "span", "p"):
-            self.skip.append(tag)
+        hidden = "hidden" in attributes or (attributes.get("aria-hidden") or "").lower() == "true"
+        if hidden or tag in ("script", "style", "noscript", "template"):
+            if tag not in self.VOID:
+                self.skip.append(tag)
         elif tag in self.BOILERPLATE:
             # Visible subscription notices count here, but exclude the prose.
             self.regions.append(tag)
+        elif self.regions and self.regions[-1] in self.BOILERPLATE:
+            return
         elif tag in self.paragraphs:
             if tag == "article":
                 self.articles += 1
@@ -83,7 +95,7 @@ class _Article(HTMLParser):
     def handle_data(self, data):
         if self.skip:
             return
-        self.visible.append(data)
+        self.visible[-1].extend(data.split())
         if self.current is not None:
             self.current.append(data)
 
@@ -92,8 +104,7 @@ class _Article(HTMLParser):
             if tag == self.skip[-1]:
                 self.skip.pop()
             return
-        if tag in self.BLOCKS:
-            self._finish_paragraph()
+        self._boundary(tag)
         if self.regions and self.regions[-1] == tag:
             self.regions.pop()
 
@@ -107,7 +118,7 @@ def extract(html):
     paragraphs = parser.paragraphs["article"] or parser.paragraphs["main"]
     text = "\n".join(dict.fromkeys(paragraphs))
     # Subscription controls often follow a substantial preview outside its paragraphs.
-    visible = " ".join(" ".join(parser.visible).split())
+    visible = "\n".join(" ".join(block) for block in parser.visible)
     if PAYWALL.search(text) or PAYWALL.search(visible):
         return {"error": "paywall"}
     words = text.casefold().split()

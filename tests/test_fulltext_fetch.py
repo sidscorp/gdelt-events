@@ -85,6 +85,26 @@ def test_paywall_outside_preview_paragraphs(notice):
     assert ft.extract(preview) == {"error": "paywall"}
 
 
+@pytest.mark.parametrize("extra", [
+    "<section><button>Sign in to read comments</button></section>",
+    "<footer hidden>Subscribe to continue reading</footer>",
+    '<button aria-hidden="true">Sign in to read this story</button>',
+    "<nav>Sign in to unlock rewards</nav>",
+])
+def test_free_report_with_unrelated_or_hidden_gate(extra):
+    article = page("article")
+    assert ft.extract(article.replace("</body>", extra + "</body>")) == ft.extract(article)
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_sidebar_article_cannot_replace_report(wrapped):
+    article = page("article")
+    if not wrapped:
+        article = article.replace("<article>", "").replace("</article>", "")
+    sidebar = "<aside><article><p>Related story</p></article></aside>"
+    assert ft.extract(article.replace("</main>", sidebar + "</main>")) == ft.extract(article)
+
+
 def test_implicit_paragraph_end_keeps_all_prose():
     article = page("article")
     assert ft.extract(article.replace("</p>", "")) == ft.extract(article)

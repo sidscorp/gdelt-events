@@ -5,7 +5,7 @@ import sys
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from pipeline.sec_copy_quality import check_mirrors, check_observations, check_text
+from pipeline.sec_copy_quality import check_shared_source, check_observations, check_text
 from pipeline.sec_explain import observations
 from dashboard.sec_dates import format_date_context
 
@@ -39,7 +39,7 @@ def test_sec_templates_pass_portable_copy_contract():
     template = (root / "dashboard/templates/sec_analysis.html").read_text(encoding="utf-8")
     issues = check_text(template, label="sec template")
     assert not issues, issues
-    assert not check_mirrors(root)
+    assert not check_shared_source(root)
 
 
 def test_emitted_observations_pass_the_copy_and_basis_contract():

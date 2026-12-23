@@ -17,6 +17,18 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-23 — Share SEC explanations with the dashboard (#32)
+
+**What** — Load pipeline.sec_explain from the route and enforce a single source.
+
+**Why** — A second dashboard copy could diverge from the tested rules.
+
+**How it was verified** — 46 SEC tests passed. A clean interpreter in dashboard failed before the fix and now verifies identity for all three helpers.
+
+**Files** — dashboard/_paths.py, dashboard/routes/sec_analysis.py, dashboard/sec_explain.py, pipeline/sec_copy_quality.py, tests/test_sec_explain.py, tests/test_sec_quality.py, CHANGELOG.md.
+
+**Notes** — Ship pipeline with the dashboard and remove the obsolete copy.
+
 ## 2026-12-23 — Limit reader analytics to 100,000 rows and 30 days (#66)
 
 **What** — Store route patterns and referring hosts, scope address hashes to

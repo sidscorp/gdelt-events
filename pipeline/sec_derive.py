@@ -8,6 +8,13 @@ This exists so the observations layer never has to compute anything at render
 time and never has to invent anything: if a number is not in `derived`, no
 sentence on the page is allowed to state it.
 
+Build in connection-local TEMP tables and publish by transactional replacement.
+This keeps batch commits private and preserves the live schema, including
+migrated column order. Avoid persistent WAL sidecars because the dev snapshot
+job copies sec.db as a single file. Budget scratch and rollback journal space.
+Readers can still wait during the final bulk copy, and separate statements
+can straddle publication. Ingest and derive must still run sequentially.
+
     python -m pipeline.sec_derive --data-dir <dir>
 """
 from __future__ import annotations
@@ -219,7 +226,6 @@ def rebuild_fts(con) -> int:
                                  WHERE t.cik = c.cik), c.ticker), c.cik
         FROM companies c WHERE c.name IS NOT NULL
     """)
-    con.commit()
     return con.execute("SELECT count(*) FROM companies_fts").fetchone()[0]
 
 
@@ -255,7 +261,11 @@ def main() -> int:
     try:
         ciks = [r[0] for r in con.execute("SELECT DISTINCT cik FROM snapshots")]
         log.info("deriving for %d companies", len(ciks))
-        con.execute("DELETE FROM derived")
+        # SQLite resolves unqualified names to TEMP first. The existing
+        # derivation and sector queries therefore operate only on this build.
+        con.execute("CREATE TEMP TABLE derived AS SELECT * FROM main.derived WHERE 0")
+        con.execute("CREATE UNIQUE INDEX temp.by_period ON derived(cik, period_end, fp)")
+        con.execute("CREATE TEMP TABLE sector_stats AS SELECT * FROM main.sector_stats WHERE 0")
         for i, cik in enumerate(ciks, 1):
             rows = [dict(r) for r in con.execute(
                 "SELECT * FROM snapshots WHERE cik=? ORDER BY period_end DESC", (cik,))]
@@ -272,11 +282,18 @@ def main() -> int:
 
         log.info("sector stats: %d", build_sector_stats(con))
         log.info("sector positions: %d", attach_sector_position(con))
+        # Swap both contents in one transaction. Never commit inside rebuild_fts.
+        con.execute("BEGIN IMMEDIATE")
+        for table in ("derived", "sector_stats"):
+            con.execute(f"DELETE FROM main.{table}")
+            con.execute(f"INSERT INTO main.{table} SELECT * FROM temp.{table}")
         log.info("fts rows: %d", rebuild_fts(con))
         sec_schema.set_meta(con, "derived_at",
                             datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S"))
+        con.commit()
         note = "ok"
     except Exception as e:
+        con.rollback()
         note = f"error: {e}"
         log.exception("derive failed")
 

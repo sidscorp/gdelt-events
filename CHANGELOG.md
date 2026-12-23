@@ -40,6 +40,26 @@ tests/test_daily_bounds.py, tests/cic/event-card-canonical.md, CHANGELOG.md.
 
 **Notes** — The shared aggregator list misses wire copies on unlisted hosts.
 
+## 2026-12-23 — Restore feed filters from shared URLs and history (#5)
+
+**What** — Parse feed controls on load and history traversal. Push user
+changes, including debounced search, and keep explicit windows fixed.
+Standalone date sorts select Everything and skip the ranked first paint.
+
+**Why** — Shared searches opened empty. Back could leave the requested
+topic because filter changes replaced the current history entry.
+
+**How it was verified** — Offline Playwright reproduced an empty search
+field, then passed deep links, control changes, Back, Forward and malformed
+inputs with intercepted fixture responses. Both standalone date sorts
+failed the SSR check before the change. All 46 focused tests passed.
+
+**Files** — dashboard/routes/pages.py, dashboard/templates/index.html,
+dashboard/static/{js/dashboard.js,sw.js}, tests/{test_ssr_server.py,
+e2e_smoke.mjs,cic/004-deep-links.md}, CHANGELOG.md.
+
+**Notes** — Reader CiC pending. The older sort=recent link selects newest.
+
 ## 2026-12-23 — Resolve backfill ranges in UTC (#46)
 
 **What** — Both backfill CLIs sample UTC once for relative defaults and document

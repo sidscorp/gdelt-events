@@ -23,7 +23,7 @@ SITE_DESC = (
     "semantic search over world news."
 )
 
-_VALID_HOURS = {3, 6, 24, 72, 168, 720}
+_VALID_HOURS = {"3", "6", "24", "72", "168", "720"}
 
 
 def _resolve_view_hours():
@@ -31,11 +31,10 @@ def _resolve_view_hours():
     client: curated view's default_hours, else the briefing's 24h window."""
     view_id = (request.args.get("view") or "").strip()
     view = find_view(view_id) if view_id else None
-    try:
-        hours = int(request.args.get("hours", 0))
-    except (TypeError, ValueError):
-        hours = 0
-    if hours not in _VALID_HOURS:
+    requested = request.args.get("hours")
+    if requested in _VALID_HOURS:
+        hours = int(requested)
+    else:
         # The briefing covers 24h; the feed defaults to the same window so the
         # page does not describe stories the article list is hiding.
         hours = (view.get("default_hours") if view else None) or 24
@@ -222,6 +221,10 @@ def _briefing_html(view_id, hours):
 def index():
     view, hours = _resolve_view_hours()
     view_id = view["id"] if view else ""
+    initial_view = view_id
+    if request.args.get("view", "").strip().startswith("custom-"):
+        from articles import _resolve_view
+        initial_view = (_resolve_view(request) or {}).get("id", "")
 
     # SSR only for the clean shareable shapes the cache is warmed for:
     # curated views / global, English, page 1. Anything else (custom pills,
@@ -231,10 +234,12 @@ def index():
         and request.args.get("en_only") != "0"
         and not any(request.args.get(k) for k in (
             "q", "person", "org", "location", "theme", "domain", "outlet",
-            "date_from", "date_to", "page"))
+            "language", "date_from", "date_to", "page"))
     )
     # The warmed feed is ranked. Everything fetches individual articles by date.
-    feed = _ssr_feed(view_id, hours) if ssr_ok and request.args.get("order") != "date" else None
+    date_order = (request.args.get("order") == "date"
+                  or request.args.get("sort") in ("oldest", "newest", "recent"))
+    feed = _ssr_feed(view_id, hours) if ssr_ok and not date_order else None
     briefing, briefing_generated_at = _now_html(view_id) if ssr_ok else (None, None)
 
     if view:
@@ -258,7 +263,7 @@ def index():
         ssr_briefing=briefing,
         ssr_briefing_key=f"{view_id}|now",
         ssr_briefing_generated_at=briefing_generated_at,
-        ssr_view=view_id,
+        ssr_view=initial_view,
         ssr_hours=hours,
     )
 

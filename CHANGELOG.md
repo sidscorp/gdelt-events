@@ -17,18 +17,22 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
-## 2026-12-23 — Limit reader analytics to 30 days (#66)
+## 2026-12-23 — Limit reader analytics to 100,000 rows and 30 days (#66)
 
 **What** — Store route patterns and referring hosts, scope address hashes to
 UTC days, count visitor-days and expire rows at startup and hourly.
+Enforce the shared 100,000-row cap before each insert commits and during cleanup.
 
 **Why** — Static hashes linked readers across days. Full URLs could retain
 searches and a row cap left old activity indefinitely on quiet sites.
+Age expiry alone allowed bursts of fresh beacons to grow the table without limit.
 
 **How it was verified** — All four privacy fixtures failed on main and
 passed after the change. The job removed two expired rows out of four,
-retained the exact cutoff and removed zero on retry. All 14 privacy and
-admin metrics tests passed.
+retained the exact cutoff and removed zero on retry. Both cap regressions
+failed before enforcement. All 16 privacy and admin metrics tests passed.
+After 101,000 synthetic inserts, SQLite retained IDs 1,001 through 101,000
+using a primary-key range delete.
 
 **Files** — dashboard/{PAGEVIEWS.md,pageviews.py,serve.py,metrics.py},
 dashboard/routes/api_briefing.py, dashboard/templates/{about,admin_metrics}.html,

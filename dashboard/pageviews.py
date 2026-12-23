@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 from flask import current_app, request
 from werkzeug.exceptions import HTTPException
 
+MAX_PAGEVIEW_ROWS = 100_000
+
 
 def client_ip():
     peer = request.remote_addr or ""
@@ -53,6 +55,15 @@ def referrer_host(referrer):
     return ""
 
 
+def enforce_pageview_cap(db):
+    """Keep at most one cap's worth of IDs in the caller's write transaction."""
+    # INTEGER PRIMARY KEY supports both the maximum lookup and the range delete.
+    return db.execute(
+        "DELETE FROM pageview_log WHERE id <= (SELECT max(id) FROM pageview_log) - ?",
+        (MAX_PAGEVIEW_ROWS,),
+    ).rowcount
+
+
 def prune_pageviews(now="now"):
     """Delete expired rows even on idle sites. SQLite timestamps are UTC."""
     from models import get_user_db
@@ -61,8 +72,9 @@ def prune_pageviews(now="now"):
         if not db.execute("PRAGMA table_info(pageview_log)").fetchone():
             return 0  # Before the first beacon.
         db.execute("CREATE INDEX IF NOT EXISTS pageview_ts ON pageview_log(ts)")
-        return db.execute("DELETE FROM pageview_log WHERE ts < datetime(?, '-30 days')",
-                          (now,)).rowcount
+        expired = db.execute("DELETE FROM pageview_log WHERE ts < datetime(?, '-30 days')",
+                             (now,)).rowcount
+        return expired + enforce_pageview_cap(db)
 
 
 def _retention_loop():

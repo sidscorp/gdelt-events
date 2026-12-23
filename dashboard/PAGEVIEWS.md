@@ -2,10 +2,14 @@
 
 The home dashboard posts pageviews and feed opens to `/api/pageview`.
 Each accepted beacon adds one row to SQLite `users.db`, table `pageview_log`.
-**Every field below expires with its row after 30 days.** The production
-server starts a cleanup worker at boot. It runs immediately and hourly,
+**We retain up to 100,000 rows total for up to 30 days.** Pageviews and
+feed opens share the cap. Every insert deletes IDs at or below the highest
+ID minus 100,000 before committing, so even a burst of fresh events evicts
+the oldest inserts first. Gaps in the ID sequence can leave fewer rows.
+
+The production server starts a cleanup worker at boot. It runs immediately and hourly,
 deleting rows strictly older than the cutoff by indexed UTC timestamp,
-including feed opens. The next run catches up after downtime. Development
+then applying the same row cap. The next run catches up after downtime. Development
 instances with `GDELT_DISABLE_WORKERS=1` skip this job.
 
 | Field | Source and purpose |

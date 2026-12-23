@@ -1030,7 +1030,7 @@ def api_pageview():
     """Record a lightweight, privacy-safe pageview. Fire-and-forget — the
     client sends this via sendBeacon and never waits for a response."""
     from models import get_user_db
-    from pageviews import ip_hash, referrer_host, route_pattern
+    from pageviews import enforce_pageview_cap, ip_hash, referrer_host, route_pattern
     payload = request.get_json(force=True, silent=True) or {}
     uc = None
     try:
@@ -1092,6 +1092,7 @@ def api_pageview():
                 event_type,
             ),
         )
+        enforce_pageview_cap(uc)
         uc.commit()
     except Exception:
         pass  # never affect the user's experience

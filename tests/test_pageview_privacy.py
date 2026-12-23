@@ -80,6 +80,30 @@ def test_store_only_route_and_hostname(beacon, tmp_path):
     assert unknown["referrer"] == ""
 
 
+def test_fresh_beacons_evict_oldest_at_row_cap(beacon, tmp_path, monkeypatch):
+    import pageviews
+
+    monkeypatch.setattr(pageviews, "MAX_PAGEVIEW_ROWS", 3)
+    with sqlite3.connect(tmp_path / "users.db") as db:
+        for i in range(6):
+            beacon(view_id=str(i), event_type="feed_expand" if i % 2 else "pageview")
+            rows = db.execute("SELECT view_id FROM pageview_log ORDER BY id").fetchall()
+            assert rows == [(str(j),) for j in range(max(0, i - 2), i + 1)]
+
+
+def test_retention_job_caps_existing_fresh_rows(beacon, tmp_path, monkeypatch):
+    import pageviews
+
+    for i in range(5):
+        beacon(view_id=str(i))
+    monkeypatch.setattr(pageviews, "MAX_PAGEVIEW_ROWS", 2)
+    assert pageviews.prune_pageviews() == 3
+    assert pageviews.prune_pageviews() == 0
+    with sqlite3.connect(tmp_path / "users.db") as db:
+        assert db.execute("SELECT view_id FROM pageview_log ORDER BY id").fetchall() == [
+            ("3",), ("4",)]
+
+
 def test_retention_by_age_including_feed_events(beacon, tmp_path):
     from pageviews import prune_pageviews
 

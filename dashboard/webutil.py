@@ -11,7 +11,7 @@ def _phase(name, fn):
     try:
         return fn()
     finally:
-        g._req_phases[name] = time.perf_counter() - t0
+        g.setdefault("_req_phases", {})[name] = time.perf_counter() - t0
 
 
 # --- structural non-article filter -------------------------------------------

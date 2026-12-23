@@ -190,6 +190,12 @@ def _build_gal_where(request):
         conditions.append("(title ILIKE ? OR description ILIKE ? OR domain ILIKE ? OR outlet_name ILIKE ?)")
         params.extend([f"%{q}%"] * 4)
 
+    # SEC news needs linked headlines. Apply before both the count and LIMIT
+    # so description-only matches cannot crowd usable stories off the page.
+    if request.args.get("linked_headlines") == "1":
+        conditions.append(r"regexp_matches(title, '\S')")
+        conditions.append(r"regexp_matches(url, '^https?://[^/?#:\s]+(:[0-9]+)?([/?#]\S*)?$', 'i')")
+
     title = request.args.get("title", "").strip()
     if title:
         conditions.append("title ILIKE ?")
@@ -317,7 +323,7 @@ _FEED_CACHE_MAX = 256
 _FEED_KEYS = (
     "view", "hours", "page", "per_page", "match_types", "q", "title", "description",
     "person", "org", "location", "theme", "domain", "outlet", "language",
-    "date_from", "date_to", "sort", "order", "rollup", "source", "en_only",
+    "date_from", "date_to", "sort", "order", "rollup", "source", "en_only", "linked_headlines",
 )
 
 _DATA_VERSION_PATH = None

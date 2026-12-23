@@ -11,11 +11,10 @@ Three things do that, and all are computed rather than generated:
                     numbers, so the page cannot state a figure nobody computed
   * charts        - inline SVG built here, no JS and no library, so they appear
                     in the HTML a crawler sees
-  * news          - what was being written about the company over the period,
-                    from the GDELT feed this system already runs. That pairing
-                    is the thing a generic financials site cannot do.
+  * news          - recent keyword matches from the rolling GDELT feed.
 """
 import logging
+import re
 import sqlite3
 from datetime import date, timedelta
 
@@ -329,24 +328,37 @@ def _line_chart(periods: list[dict], key: str, width=560, height=118) -> dict | 
             "take": line_takeaway(vals)}
 
 
-# DEFERRED: pairing filings with news coverage.
-#
-# This is the differentiator - nobody else has SEC financials and a 44,000-source
-# news feed in one system - but two things block it and neither is a quick fix:
-#
-#   1. articles._api_articles_inner() reads g._req_phases, which app.py's
-#      before_request hook installs. Calling it from a synthetic
-#      test_request_context raises AttributeError: _req_phases. It needs either a
-#      real request or a refactor to make the timing helper optional.
-#   2. The feed keeps a rolling ~60-day window, so a quarter ending three months
-#      ago has no coverage left. Querying a filing period returned 0 while the
-#      last 30 days returned 2,194 - so this can only ever show RECENT coverage,
-#      which needs saying on the page rather than implying it matches the period.
-#
-# Also note `org=` is broken (adding it increases the result count), so whatever
-# is built should match on `q=` instead.
-def _news_for(company_name: str) -> list[dict]:
-    return []
+NEWS_DAYS = 7  # Stays within the indexed gal_recent window.
+
+
+def _news_for(company_name: str) -> list[dict] | None:
+    """Search the resolved SEC name. None means the local feed was unavailable."""
+    import duckdb
+    from flask import current_app, g
+
+    from routes.api_feed import api_articles
+
+    # Headlines commonly omit the legal suffix. Keep a short or ambiguous
+    # remainder intact with its original suffix instead of widening the query.
+    name = (company_name or "").strip()
+    query = re.sub(r"[, ]+\b(incorporated|inc|corporation|corp|limited|ltd|plc)\.?$",
+                   "", name, flags=re.I)
+    if len(query) < 3:
+        query = name
+    if not query or "%" in query or "_" in query:
+        return []
+    params = dict(q=query, hours=NEWS_DAYS * 24, order="date", rollup=0,
+                  per_page=NEWS_LIMIT, linked_headlines=1)
+    with current_app.test_request_context("/api/articles", query_string=params):
+        g.setdefault("_req_phases", {})  # Cache hits also record a phase.
+        try:
+            response = current_app.make_response(api_articles())
+        except duckdb.Error:
+            log.exception("Recent coverage unavailable")
+            return None
+        if response.status_code != 200:
+            return None
+        return response.get_json()["articles"]
 
 
 def _derive_rows(con, cik: int) -> dict:
@@ -461,7 +473,7 @@ def sec_analysis():
     ctx = {
         "ticker": term, "suggested": SUGGESTED, "company": None, "periods": [],
         "latest": None, "error": None, "as_of": None, "alternatives": [],
-        "observations": [], "matched_by": None, "news": [],
+        "observations": [], "matched_by": None, "news": [], "news_days": NEWS_DAYS,
         "rev_chart": None, "ni_chart": None, "margin_chart": None,
         "metric_rows": [], "missing_metrics": [], "filer_label": None,
         "filer_framing": None, "bs": None,
@@ -586,11 +598,12 @@ def sec_analysis():
         best["leveraged_by_design"] = bool(spec.get("leveraged_by_design"))
         ctx["observations"] = observations(periods[0], der.get(
             (periods[0]["period_end"], periods[0]["fp"]), {}), best, limit=4)
-        ctx["news"] = _news_for(best["name"])
     except sqlite3.Error as e:
         log.warning("sec.db read failed: %s", e)
         ctx["error"] = "Financial data is temporarily unavailable."
     finally:
         con.close()
 
+    if ctx["latest"] and not ctx["error"]:
+        ctx["news"] = _news_for(ctx["company"]["name"])
     return render_template("sec_analysis.html", **ctx)

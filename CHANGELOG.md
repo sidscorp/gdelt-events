@@ -123,6 +123,18 @@ tests/test_backfill_range.py, CHANGELOG.md.
 
 **Notes** — Rollback is confined to argument handling.
 
+## 2026-12-23 — Pair SEC financials with recent name matches (#34)
+
+**What** — Use the feed q filter for five recent linked headlines after resolving the ticker, with separate unavailable and empty states.
+
+**Why** — The news stub always returned zero. The feed can cover a rolling window even when the filing predates it.
+
+**How it was verified** — Four new cases failed before the change. All 54 SEC tests passed including the synthetic request, actual DuckDB search, busy database and both detail modes. Two additional regressions failed before filtering early. Both cache orders now return the five newest usable stories behind 12 unusable matches.
+
+**Files** — dashboard/articles.py, dashboard/routes/sec_analysis.py, dashboard/templates/sec_analysis.html, dashboard/webutil.py, tests/test_sec_history.py, CHANGELOG.md.
+
+**Notes** — Seven days keeps the search within gal_recent. Name matches may be ambiguous.
+
 ## 2026-12-23 — Remove unused SEC rules from About styles (#37)
 
 **What** — Remove 45 .sec-* rules and their comments from about.css.

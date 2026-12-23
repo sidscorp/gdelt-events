@@ -91,6 +91,24 @@ JavaScript and server renderer, plus existing SSR and briefing regressions.
 **Files** — dashboard/routes/pages.py, dashboard/static/js/markdown.js,
 tests/test_citation_links.py, tests/js/citation_links.mjs, requirements.txt.
 
+## 2026-12-23 — Match SEC History to the filer's metric cards (#38)
+
+**What** — The Research table uses the same ordered metrics, labels and
+formatting as the cards. Each period supplies its own values.
+
+**Why** — Bank histories showed operating-company columns even when the cards
+highlighted returns, assets and equity. Older filings can also carry values
+that the latest filing lacks.
+
+**How it was verified** — Bank and operating-company Flask renders failed
+on the old headings. All 44 SEC tests and Ruff passed after the fix. The two
+renders check zeros, missing values, per-share dollars, percentages and counts.
+
+**Files** — dashboard/routes/sec_analysis.py, dashboard/templates/sec_analysis.html,
+tests/test_sec_history.py, CHANGELOG.md.
+
+**Notes** — The dashboard caches the template and needs a restart on release.
+
 ## 2026-12-23 — Harden dashboard identity and browser writes
 
 **What** — Require CSRF tokens for signed-in writes, make logout POST-only, bound

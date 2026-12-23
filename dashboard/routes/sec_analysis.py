@@ -175,6 +175,18 @@ def _filer_class(sic: str | None) -> dict:
     return OPERATING
 
 
+def _fmt_metric(key, value):
+    if value is None:
+        return "—"
+    if key == "eps_basic":
+        return f"${value:,.2f}"
+    if key in ("return_on_equity", "return_on_assets"):
+        return _fmt_pct(value, 2)
+    if key == "shares_outstanding":
+        return _fmt_num(value)
+    return _fmt_usd(value)
+
+
 def _metric_rows(latest: dict, spec: dict) -> tuple[list[dict], list[str]]:
     """(rows worth showing, names of the ones this filer never reports)."""
     shown, missing = [], []
@@ -184,14 +196,7 @@ def _metric_rows(latest: dict, spec: dict) -> tuple[list[dict], list[str]]:
         if v is None:
             missing.append(name)
             continue
-        if key == "eps_basic":
-            value = f"${v:,.2f}"
-        elif key in ("return_on_equity", "return_on_assets"):
-            value = _fmt_pct(v, 2)
-        elif key == "shares_outstanding":
-            value = _fmt_num(v)
-        else:
-            value = _fmt_usd(v)
+        value = _fmt_metric(key, v)
         row = {"name": name, "definition": definition, "value": value, "key": key}
         if key == "revenue" and latest.get("revenue_yoy") is not None:
             row["delta"] = _fmt_signed_pct(latest["revenue_yoy"]) + " vs a year ago"
@@ -555,6 +560,9 @@ def sec_analysis():
         ctx["filer_label"] = spec["label"]
         ctx["filer_framing"] = spec.get("framing")
         ctx["metric_rows"], ctx["missing_metrics"] = _metric_rows(periods[0], spec)
+        # A metric missing from the latest filing may exist in an earlier period.
+        ctx["history_metrics"] = [(key, METRIC_INFO[key][0]) for key in spec["metrics"]]
+        ctx["fmt_metric"] = _fmt_metric
 
         # Balance sheet as proportions: a single bar showing liabilities and
         # equity as shares of total assets teaches the accounting identity far

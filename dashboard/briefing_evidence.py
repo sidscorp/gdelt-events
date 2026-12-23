@@ -499,6 +499,11 @@ def _story_block(event, evidence, now, window_start, lead=False):
 def writer_prompt(selected, evidence, view_name, hours, previous, previous_at):
     now = datetime.utcnow()
     window_start = now - timedelta(hours=hours)
+    grounded = any(c.get("bodies") for c in selected)
+    implication_rule = (fulltext_fetch.SPECULATION_RULE if grounded else
+                        "Keep facts and implications separate. An implication is fine, framed as a "
+                        "possibility ('could', 'may', 'raises the question'), never as an established outcome.")
+    why = "one directly supported sentence" if grounded else "one sentence, implication framed as possibility"
     blocks = [_story_block(c, evidence[c["n"]], now, window_start, lead=(i == 0))
               for i, c in enumerate(selected)]
     compared = ("No previous briefing has been supplied for this run, so return an empty array."
@@ -519,8 +524,7 @@ def writer_prompt(selected, evidence, view_name, hours, previous, previous_at):
         "stories merely because they appear in the same briefing. Only link stories listed under "
         "'supported relationships'. When no meaningful connection exists, present them "
         "independently and say nothing about each other.\n"
-        "3. Keep facts and implications separate. An implication is fine, framed as a "
-        "possibility ('could', 'may', 'raises the question'), never as an established outcome.\n"
+        f"3. {implication_rule}\n"
         "4. The absence of an obvious policy implication does not require inventing one. A story "
         "can matter for human, cultural, scientific or historical reasons.\n"
         "5. Preserve uncertainty. If a story is single-source or rests on a party's claim, say "
@@ -542,7 +546,7 @@ def writer_prompt(selected, evidence, view_name, hours, previous, previous_at):
         '  "big_picture": [{"text": "<paragraph>", "cites": [<ids>]}, ...],\n'
         '  "what_matters_now": [{"id": <int>, "headline": "<concise, <=90 chars>", '
         '"what_happened": "<one sentence, attribution preserved>", '
-        '"why_it_matters": "<one sentence, implication framed as possibility>", '
+        f'"why_it_matters": "<{why}>", '
         '"uncertainty": "<as supplied>", "cites": [<ids>]}],\n'
         '  "what_changed": [{"id": <int>, "headline": "<short>", "change": "<one sentence>", '
         '"cites": [<ids>]}]\n'

@@ -186,6 +186,18 @@ main byte for byte, including the note form and td.up and td.down rules.
 
 **Notes** — Estimates use headlines and GAL descriptions capped at 300 characters. Exact titles can mask distinct reporting and edits can hide copies. Short headlines, ambiguous assignments and incomplete snapshots retain legacy article-count scoring. Selected-event bodies from #55 could refine those events later, after feed ranking.
 
+## 2026-12-23 — Require source wording for speculative consequences (#57)
+
+**What** — Full-text writers must cite the complete modal claim. The validator checks the specific passage and counts rejected speculation in history.
+
+**Why** — A model can add an unstated consequence to an otherwise supported fact.
+
+**How it was verified** — All eight new tests failed on the citation branch. All 268 focused tests passed with mocked judgments, including a wrong subject, missing citation and a calendar date.
+
+**Files** — dashboard/{briefing,briefing_evidence,briefing_entailment,fulltext_fetch}.py, tests/test_no_speculation.py.
+
+**Notes** — Conservative matching can remove valid paraphrases. Revert this prompt and validator change independently of #56.
+
 ## 2026-12-23 — Explain Top stories and offer the full article feed (#12)
 
 **What** — Show the existing coverage, velocity and recency contributions on

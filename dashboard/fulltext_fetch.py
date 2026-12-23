@@ -349,6 +349,12 @@ def failure_detail(records):
     return "insufficient full text (usable/2): " + counts
 
 
+SPECULATION_RULE = (
+    "Do not infer consequences. For forecasts or modal claims (could, may, likely, risks), "
+    "copy the complete sentence verbatim from a cited report or omit it."
+)
+
+
 def prompt_block(event):
     if not event.get("bodies"):
         return ""

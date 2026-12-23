@@ -6,11 +6,7 @@ import re
 
 from .parse import Source, Unit
 
-# Syndication/aggregator hosts: a story known ONLY through one of these has no
-# original reporting behind it in the briefing's inputs.
-AGGREGATORS = {"article.wn.com", "wn.com", "msn.com", "news.google.com", "newsbreak.com",
-               "flipboard.com", "ground.news", "yahoo.com", "news.yahoo.com", "headtopics.com",
-               "newsnow.co.uk", "inkl.com", "dailyhunt.in", "newsbreakapp.com"}
+from pipeline.source_policy import AGGREGATORS
 
 # A source hedging and a sentence NOT hedging is the H-1B pattern
 # ("US Signals Total Shutdown" -> "has moved to shut down").

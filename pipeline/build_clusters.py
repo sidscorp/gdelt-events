@@ -43,6 +43,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402
 import embedding_store  # noqa: E402
 import cluster_schema  # noqa: E402
+from source_policy import authority  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("build_clusters")
@@ -60,19 +61,6 @@ MEMBERS_CAP = 400           # cap members_json entries (size counter still count
 FLUSH_EVERY = 3000          # flush to DB every N processed articles
 CHUNK = 20_000              # gal cursor page size
 LOCK_FILE = config.DATA_DIR / ".cluster.lock"
-
-# Source authority tiers for representative selection.
-TIER1 = {
-    "reuters.com", "apnews.com", "bloomberg.com", "nytimes.com", "wsj.com",
-    "washingtonpost.com", "bbc.com", "bbc.co.uk", "theguardian.com", "ft.com",
-    "cnn.com", "npr.org", "aljazeera.com", "abcnews.go.com", "cnbc.com",
-    "politico.com", "axios.com", "economist.com", "apnews.com",
-}
-TIER2 = {
-    "forbes.com", "businessinsider.com", "thehill.com", "usatoday.com",
-    "latimes.com", "time.com", "newsweek.com", "fortune.com", "nbcnews.com",
-    "cbsnews.com", "theverge.com", "techcrunch.com", "arstechnica.com",
-}
 
 _OUTLET_SUFFIX = re.compile(r"\s*[\|\-–—:]\s*[^|\-–—:]{1,40}$")
 _NONWORD = re.compile(r"[^a-z0-9 ]+")
@@ -173,15 +161,6 @@ def unit(v):
     v = np.asarray(v, dtype="float32")
     n = float(np.linalg.norm(v))
     return v / n if n > 0 else v
-
-
-def authority(domain):
-    d = (domain or "").lower()
-    if d in TIER1:
-        return 3
-    if d in TIER2:
-        return 2
-    return 1
 
 
 def rep_score(m):

@@ -17,6 +17,24 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-23 — Match SEC History to the filer's metric cards (#38)
+
+**What** — The Research table uses the same ordered metrics, labels and
+formatting as the cards. Each period supplies its own values.
+
+**Why** — Bank histories showed operating-company columns even when the cards
+highlighted returns, assets and equity. Older filings can also carry values
+that the latest filing lacks.
+
+**How it was verified** — Bank and operating-company Flask renders failed
+on the old headings. All 44 SEC tests and Ruff passed after the fix. The two
+renders check zeros, missing values, per-share dollars, percentages and counts.
+
+**Files** — dashboard/routes/sec_analysis.py, dashboard/templates/sec_analysis.html,
+tests/test_sec_history.py, CHANGELOG.md.
+
+**Notes** — The dashboard caches the template and needs a restart on release.
+
 ## 2026-12-23 — Cache-bust the dashboard security release
 
 **What** — Bump the service-worker shell cache (`gdelt-shell-v45`) and the script

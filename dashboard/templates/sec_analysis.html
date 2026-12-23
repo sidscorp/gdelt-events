@@ -276,16 +276,17 @@
 <h2>History</h2>
 <div class="sec-scroll">
 <table class="sec-table">
-  <thead><tr><th>Period</th><th>Revenue</th><th>YoY</th><th>Operating income</th><th>Net income</th><th>Net margin</th></tr></thead>
+  <thead><tr>
+    <th scope="col">Period</th>
+    {% for key, name in history_metrics %}<th scope="col">{{ name }}</th>{% endfor %}
+  </tr></thead>
   <tbody>
   {% for p in periods %}
     <tr>
       <td>{{ p.short }}<span class="sec-end">{{ p.period_end }}</span></td>
-      <td>{{ fmt_usd(p.revenue) }}</td>
-      <td class="{{ 'up' if p.revenue_yoy and p.revenue_yoy >= 0 else ('down' if p.revenue_yoy else '') }}">{{ fmt_signed_pct(p.revenue_yoy) or '—' }}</td>
-      <td>{{ fmt_usd(p.operating_income) }}</td>
-      <td>{{ fmt_usd(p.net_income) }}</td>
-      <td>{{ fmt_pct(p.net_margin) }}</td>
+      {% for key, name in history_metrics %}
+      <td>{{ fmt_metric(key, p.get(key)) }}</td>
+      {% endfor %}
     </tr>
   {% endfor %}
   </tbody>

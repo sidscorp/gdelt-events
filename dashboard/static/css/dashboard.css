@@ -1103,6 +1103,27 @@ body.dark .lang-toggle.active { color: #1a1714; }
   cursor: pointer; margin-right: 0.5rem;
 }
 .briefing-info-btn:hover { color: var(--accent-brand); border-color: var(--accent-brand); }
+#feedMode {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+#feedMode button {
+  background: transparent;
+  color: var(--text-secondary);
+  border: 0;
+  padding: .35rem .55rem;
+  cursor: pointer;
+  font: inherit;
+  font-size: .8rem;
+}
+#feedMode button[aria-pressed="true"] { background: var(--text); color: var(--bg); }
+#feedMode button:disabled { opacity: .6; cursor: default; }
+.filter-group:has(#feedMode) { flex-wrap: wrap; gap: .25rem; }
+.rank-why { color: var(--text-secondary); font-size: .76rem; line-height: 1.5; }
+.rank-why[open] { flex-basis: 100%; }
+.rank-why summary { cursor: pointer; color: var(--accent-brand); }
+
 .sort-info-btn {
   background: none; border: none; color: var(--text-tertiary);
   font-size: 0.85rem; cursor: pointer; padding: 0 0.25rem;

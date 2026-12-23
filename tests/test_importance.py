@@ -1,18 +1,25 @@
-"""Unit tests for the pure importance scorer (dashboard/importance.py).
+"""Importance scoring, feed payloads and reader controls.
 
-No server / DB needed — this exercises the ranking math directly.
+Uses synthetic windows, Flask request contexts and the shipped JavaScript.
 
 Run with:
     pytest tests/test_importance.py -v
 """
+import json
+import subprocess
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from flask import Flask, render_template
+
 # Make the dashboard package importable without installing it.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dashboard"))
 
+import articles  # noqa: E402
 from importance import compute_importance  # noqa: E402
+
+DASH = Path(__file__).resolve().parents[1] / "dashboard"
 
 
 def _ts(dt):
@@ -80,3 +87,63 @@ def test_empty_and_junk_timestamps_do_not_crash():
     ranked = compute_importance(events, now=now)
     assert len(ranked) == 2
     assert all("_imp" in e for e in ranked)
+
+
+def test_explanation_matches_normalized_contributions_and_score():
+    now = datetime(2026, 7, 1, 12)
+    events = [
+        {"id": "burst", "n_sources": 8, "first_seen": _ts(now - timedelta(hours=3)),
+         "latest_seen": _ts(now - timedelta(hours=1))},
+        {"id": "recent", "crawled_at": _ts(now)},
+        {"id": "old", "crawled_at": _ts(now - timedelta(hours=6))},
+    ]
+    ranked = compute_importance(events, now=now)
+    assert [e["id"] for e in ranked] == ["burst", "recent", "old"]
+    burst = ranked[0]["importance"]
+    assert burst["source_count"] == 8
+    assert burst["per_hour"] == 4
+    assert burst["age_hours"] == 1
+    assert burst["coverage"] == 0.5
+    assert burst["velocity"] == 0.2
+    assert 0 < burst["recency"] < 0.3
+    for event in ranked:
+        why = event["importance"]
+        total = why["coverage"] + why["velocity"] + why["recency"]
+        assert round(total, 6) == event["_imp"] == why["score"]
+    assert ranked[-1]["importance"]["score"] == 0
+
+
+def test_feed_explains_the_whole_window_before_pagination(monkeypatch):
+    cards = [{"n_sources": n, "url": f"https://example.test/{n}", "source": "Example",
+              "title": f"Fixture article {n}", "time_ago": "now"} for n in (1, 4)]
+    monkeypatch.setattr(articles, "_global_window_events", lambda *args, **kwargs: cards)
+    app = Flask(__name__, template_folder=str(DASH / "templates"))
+    with app.test_request_context("/?per_page=1"):
+        card, = articles._api_articles_inner(None).get_json()["articles"]
+        assert "_imp" not in card
+        assert card["importance"]["score"] == 0.7
+        assert card["importance"]["age_hours"] is None
+        html = render_template("index.html", ssr_articles=[card])
+    assert "Top stories" in html and "Everything" in html
+    assert "Why this rank?" in html
+    assert card["importance"]["explanation"] in html
+    assert "4 articles" in html and "70.0" in html
+
+    js = (DASH / "static/js/dashboard.js").read_text(encoding="utf-8")
+    render = js[js.index("function esc("):js.index("function renderPagination(")]
+    params = js[js.index("function buildArticleParams("):js.index("function _viewLabel(")]
+    script = render + params + """
+        const card = JSON.parse(process.argv[1]);
+        console.log(JSON.stringify([
+          renderArticle(card), renderArticle({...card, importance: undefined}),
+          Object.fromEntries(buildArticleParams({order:'date', sort:'oldest'})),
+          Object.fromEntries(buildArticleParams({order:'importance'}))
+        ]));
+    """
+    ranked, raw, date_params, top_params = json.loads(subprocess.check_output(
+        ["node", "-e", script, json.dumps(card)], text=True))
+    assert "Why this rank?" in ranked and card["importance"]["explanation"] in ranked
+    assert "Why this rank?" not in raw
+    assert date_params["order"] == "date" and date_params["rollup"] == "0"
+    assert date_params["sort"] == "oldest"
+    assert "order" not in top_params and "rollup" not in top_params

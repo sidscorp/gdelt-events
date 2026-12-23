@@ -233,7 +233,8 @@ def index():
             "q", "person", "org", "location", "theme", "domain", "outlet",
             "date_from", "date_to", "page"))
     )
-    feed = _ssr_feed(view_id, hours) if ssr_ok else None
+    # The warmed feed is ranked. Everything fetches individual articles by date.
+    feed = _ssr_feed(view_id, hours) if ssr_ok and request.args.get("order") != "date" else None
     briefing, briefing_generated_at = _now_html(view_id) if ssr_ok else (None, None)
 
     if view:

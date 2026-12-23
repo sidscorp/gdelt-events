@@ -61,6 +61,22 @@ dashboard scripts, plus citation, SSR and briefing regression tests.
 **Files** — dashboard/static/js/dashboard.js, tests/js/source_links.mjs,
 tests/test_source_links.py.
 
+## 2026-12-23 — Derive revenue growth from adjacent fiscal quarters (#36)
+
+**What** — Look up the previous quarter by fiscal period and year. Leave
+revenue_qoq empty for annual rows and missing quarterly predecessors.
+
+**Why** — Comparing Q1 revenue of 100 with annual revenue of 400 produced
+a spurious 75% decline. FY and Q4 can also share an end date.
+
+**How it was verified** — Both regressions failed before the fix. All 44 SEC
+tests and Ruff passed afterward. Q1 of 125 against Q4 of 100 now yields
+25% growth in either ordering of the two year-end rows.
+
+**Files** — pipeline/sec_derive.py, tests/test_sec_explain.py, CHANGELOG.md.
+
+**Notes** — Existing derived rows pick up the correction when recomputed.
+
 ## 2026-12-23 — Validate briefing citation destinations
 
 **What** — Apply the same URL allowlist and attribute escaping to server- and

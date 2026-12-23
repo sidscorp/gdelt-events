@@ -53,6 +53,29 @@ def test_yoy_compares_like_quarter_not_previous_quarter():
     assert abs(d["2026-06-30"]["revenue_qoq"] - (-0.4)) < 1e-9   # vs Q1, separately
 
 
+def test_qoq_never_compares_to_a_fiscal_year_or_bridges_a_missing_quarter():
+    rows = [
+        _snap(period_end="2026-09-30", fp="Q3", revenue=130),
+        _snap(period_end="2026-03-31", fp="Q1", revenue=100),
+        _snap(period_end="2025-12-31", fp="FY", fy=2025, revenue=400),
+        _snap(period_end="2025-09-30", fp="Q3", fy=2025, revenue=90),
+    ]
+    derived = {r["period_end"]: r for r in compute_for_company(rows)}
+    assert derived["2026-03-31"]["revenue_qoq"] is None
+    assert derived["2025-12-31"]["revenue_qoq"] is None
+    assert derived["2026-09-30"]["revenue_qoq"] is None
+
+
+def test_qoq_uses_prior_q4_even_when_fy_has_the_same_end_date():
+    q1 = _snap(period_end="2026-03-31", fp="Q1", revenue=125)
+    q4 = _snap(period_end="2025-12-31", fp="Q4", fy=2025, revenue=100)
+    annual = _snap(period_end="2025-12-31", fp="FY", fy=2025, revenue=400)
+    for rows in ([q1, q4, annual], [q1, annual, q4]):
+        derived = {r["fp"]: r for r in compute_for_company(rows)}
+        assert derived["Q1"]["revenue_qoq"] == 0.25
+        assert derived["FY"]["revenue_qoq"] is None
+
+
 def test_decline_streak_counts_consecutive_yoy_falls():
     rows = [
         _snap(period_end="2026-06-30", fp="Q2", fy=2026, revenue=80),

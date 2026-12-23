@@ -288,6 +288,7 @@ def test_pipeline_failure_keeps_the_previous_text(users_db, client, monkeypatch)
 
 def test_sources_payload_carries_server_labels(users_db, client, monkeypatch):
     events = [event(1)]
+    events[0]["report_label"] = "12 outlets · ~1 original report"
     monkeypatch.setattr(route, "_fetch_now_events", lambda view: (events, "Global News", ""))
     monkeypatch.setattr(route.briefing_evidence, "generate",
                         lambda *a, **k: pipeline_result(events))
@@ -296,6 +297,7 @@ def test_sources_payload_carries_server_labels(users_db, client, monkeypatch):
     assert row["chosen"] is True
     assert row["section"] == "BROKE_IN_WINDOW"
     assert row["discovery"] == "BROKE_IN_WINDOW"
+    assert row["report_label"] == "12 outlets · ~1 original report"
 
 
 def test_quiet_feed_widens_once_instead_of_failing(users_db, client, monkeypatch):

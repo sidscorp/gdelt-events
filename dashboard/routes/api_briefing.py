@@ -230,6 +230,7 @@ def _now_sources_payload(candidates, selected, evidence, window_start):
             "outlet": c.get("outlet"),
             "title": c.get("title"),
             "n_sources": c.get("n_sources", 1),
+            "report_label": c.get("report_label"),
             "chosen": n in chosen,
             "section": label,
             "first_seen": str(c.get("first_seen") or "") or None,
@@ -671,6 +672,7 @@ def _generate_daily(view_id, recap_date):
     sources_payload = [
         {"n": i + 1, "link": s["link"], "outlet": s.get("outlet"),
          "title": s.get("title"), "n_sources": s.get("n_sources", 1),
+         "report_label": s.get("report_label"),
          "chosen": (i + 1) in chosen_ns,
          "first_seen": s.get("first_seen"), "latest_seen": s.get("latest_seen")}
         for i, s in enumerate(events)

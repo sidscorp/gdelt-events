@@ -62,7 +62,8 @@ function setBriefingCoverage(sources, quiet) {
   const selected = candidates.filter(s => s.chosen);
   const eventList = rows => rows.map(s => {
     const outlet = esc(typeof s.outlet === 'string' && s.outlet || 'source');
-    const sourcesLabel = s.n_sources > 1 ? ` · ${esc(String(s.n_sources))} sources` : '';
+    const count = s.report_label || (s.n_sources > 1 ? `${s.n_sources} sources` : '');
+    const sourcesLabel = count ? ` · ${esc(count)}` : '';
     const link = renderBriefingSource(s, 'Untitled event');
     const latest = Array.isArray(s.latest_coverage) ? s.latest_coverage : [];
     const evidence = latest.length
@@ -607,7 +608,8 @@ function renderArticle(a) {
 
   let rollupHtml = '';
   if (a.size > 1 && a.source_domains?.length && a.event_url) {
-    const label = a.source_count === 1 ? '1 source' : `${a.source_count} sources`;
+    const sources = a.source_count === 1 ? '1 source' : `${a.source_count} sources`;
+    const label = a.report_label ? esc(a.report_label) : sources;
     const domains = a.source_domains.map(domain => `<li>${esc(domain)}</li>`).join('');
     rollupHtml = `
       <div class="rollup">
@@ -1083,7 +1085,7 @@ function showSortInfo(ev) {
       <div style="font-size:0.84rem;line-height:1.55;">
         <p>Events are scored relative to others in your view and time window.</p>
         <ul style="margin:0 0 .6rem 1.1rem;">
-          <li><strong>Coverage (50%)</strong> — how many articles cover the event</li>
+          <li><strong>Coverage (50%)</strong> — estimated original reports, or article count when unavailable</li>
           <li><strong>Recency (30%)</strong> — newer events score higher (12h decay)</li>
           <li><strong>Velocity (20%)</strong> — how fast coverage is growing</li>
         </ul>

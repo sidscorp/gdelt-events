@@ -209,7 +209,7 @@
         {% if a.size and a.size > 1 and a.source_domains and a.event_url %}
         <div class="rollup">
           <details>
-            <summary>{% if a.coverage_partial %}At least {% endif %}{{ a.source_count }} source{% if a.source_count != 1 %}s{% endif %}</summary>
+            <summary>{% if a.report_label %}{{ a.report_label }}{% else %}{% if a.coverage_partial %}At least {% endif %}{{ a.source_count }} source{% if a.source_count != 1 %}s{% endif %}{% endif %}</summary>
             <ul>{% for domain in a.source_domains %}<li>{{ domain }}</li>{% endfor %}</ul>
           </details>
           <a href="{{ a.event_url }}">View event &rarr;</a>

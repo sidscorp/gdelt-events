@@ -231,3 +231,27 @@ def test_feed_path_without_end_keeps_existing_lifetime_metadata(con):
     feed_topic = articles._window_events(con, find_view("europe"), start)
     late = next(c for c in feed_topic if c.get("cluster_id") == "c_midnight")
     assert late["latest_seen"] == ts(dt(0, 10, offset_days=1))
+
+
+def test_daily_wire_match_compares_the_same_description_prefix(con):
+    start, end, _, _ = bounds()
+    title = "City council approves new railway station after long debate"
+    description = (
+        "The new station will serve commuters from the northern suburbs and connect "
+        "the university with the airport for the first time in nearly thirty years. "
+        "Work on the project is expected to begin by the end of the year, with the "
+        "first trains scheduled to run in early spring two years later. The transportation "
+        "committee released the final cost breakdown shortly after the hearing and "
+        "promised monthly updates on construction and road closures."
+    )
+    snapshot = [{"url": "https://local.test/story", "title": title,
+                 "desc": description[:300], "crawled_at": ts(dt(9))}]
+    url = "https://reuters.com/report"
+    con.execute("INSERT INTO cluster_members VALUES (?, 'wire', 0.95, ?)", [url, ts(dt(10))])
+    con.execute("INSERT INTO gal_recent VALUES (?, ?, NULL, NULL, ?, NULL, ?, 'en')",
+                [url, ts(dt(10)), title + " today", description])
+    row = ("wire", None, None, None, 2, ts(dt(9)), ts(dt(10)), json.dumps(snapshot))
+    card = articles._inday_cluster_card(con, row, start, end)
+    assert card["n_sources"] == 2
+    assert card["original_reports"] == 1
+    assert articles.compute_importance([card])[0]["importance"]["source_count"] == 1

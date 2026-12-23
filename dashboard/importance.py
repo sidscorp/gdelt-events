@@ -10,8 +10,8 @@ window), and sentiment/severity — fused into a single relevance value.
 Here we implement the first two axes plus a recency decay, using signals we
 already materialize:
 
-  * coverage  = log1p(n_sources)          — clusters.size (articles in the event)
-  * velocity  = n_sources / span_hours    — burst: coverage per hour of the event's life
+  * coverage  = log1p(count)              — estimated reports, else cluster size
+  * velocity  = count / span_hours    — burst: coverage per hour of the event's life
   * recency   = exp(-age_hours / TAU)      — keeps the ranking live, not just historical
 
 Each axis is min-max normalized *within the candidate set for a window/view*
@@ -75,7 +75,8 @@ def compute_importance(events, now=None):
     list sorted by it (descending, most important first).
 
     Each event may carry:
-        n_sources    int   coverage count supplied by the caller (default 1)
+        original_reports int  optional independent-report estimate
+        n_sources    int   legacy article count (default 1)
         first_seen   int   YYYYMMDDHHMMSS of earliest coverage (clusters)
         latest_seen  int   YYYYMMDDHHMMSS of newest coverage (clusters)
         crawled_at   int   fallback recency timestamp for un-clustered singletons
@@ -90,7 +91,9 @@ def compute_importance(events, now=None):
 
     coverage_raw, velocity_raw, recency_raw = [], [], []
     for e in events:
-        n = e.get("n_sources") or 1
+        estimate = e.get("original_reports")
+        estimated = type(estimate) is int and estimate > 0
+        n = estimate if estimated else e.get("n_sources") or 1
         try:
             n = max(1, int(n))
         except (ValueError, TypeError):
@@ -105,6 +108,7 @@ def compute_importance(events, now=None):
         recency_raw.append(math.exp(-age_h / IMP_TAU_HOURS))
         e["importance"] = {
             "source_count": n,
+            "estimated": estimated,
             "per_hour": velocity_raw[-1],
             "age_hours": age_h if latest else None,
         }
@@ -130,12 +134,13 @@ def compute_importance(events, now=None):
 def explain_importance(signals):
     """Reader copy shared by first paint and the client, for visible cards only."""
     count = signals["source_count"]
-    articles = "article" if count == 1 else "articles"
+    unit = "original report" if signals.get("estimated") else "article"
+    articles = unit if count == 1 else unit + "s"
     age = signals["age_hours"]
     seen = f"latest coverage {age:.1f} h ago" if age is not None else "time unavailable"
     return (
         f"{signals['score'] * 100:.1f}/100 in this view. "
         f"Coverage {signals['coverage'] * 100:.1f} points ({count} {articles}), "
-        f"velocity {signals['velocity'] * 100:.1f} ({signals['per_hour']:.1f} articles/h), "
+        f"velocity {signals['velocity'] * 100:.1f} ({signals['per_hour']:.1f} {unit}s/h), "
         f"recency {signals['recency'] * 100:.1f} ({seen})."
     )

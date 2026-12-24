@@ -172,17 +172,25 @@ def test_scan_builds_one_ranked_operational_candidate(social_modules):
         "INSERT INTO clusters VALUES (?, ?, ?, ?, ?, 'active')",
         ["cfeed123", "Hospitals report ransomware disruption", first, latest, json.dumps(members)],
     )
+    con.execute(
+        "INSERT INTO clusters VALUES "
+        "('cold123', ?, ?, ?, ?, 'active'), ('cinactive123', ?, ?, ?, ?, 'inactive')",
+        ["Hospitals report ransomware disruption",
+         int((now - timedelta(hours=25)).strftime("%Y%m%d%H%M%S")), latest, json.dumps(members),
+         "Hospitals report ransomware disruption", first, latest, json.dumps(members)],
+    )
     con.executemany(
-        "INSERT INTO cluster_members VALUES (?, 'cfeed123')",
-        [(m["url"],) for m in members],
+        "INSERT INTO cluster_members VALUES (?, ?)",
+        [(m["url"], cid) for cid in ("cfeed123", "cold123", "cinactive123") for m in members],
     )
     con.executemany(
         "INSERT INTO article_tags VALUES (?, 'gal', 'cyber_attacks')",
-        [(m["url"],) for m in members[:3]],
+        [(m["url"],) for m in [*members[:3], members[0]]],
     )
     con.close()
     candidates = publisher.scan_candidates()
     assert len(candidates) == 1
+    assert candidates[0]["cluster_id"] == "cfeed123"
     assert candidates[0]["topic_name"] == "Cybersecurity"
     assert candidates[0]["source_count"] == 4
     assert candidates[0]["member_tags"] == 3
@@ -213,6 +221,40 @@ def test_one_judged_member_can_assign_topic_to_multisource_cluster(social_module
     assert candidates[0]["topic_name"] == "FDA"
     assert candidates[0]["source_count"] == 3
     assert candidates[0]["member_tags"] == 1
+
+
+@pytest.mark.parametrize("failing_stage", ["scan", "publish", "both"])
+def test_worker_preserves_other_stage_when_one_fails(social_modules, monkeypatch, failing_stage):
+    store, publisher, _ = social_modules
+    monkeypatch.setattr(sys, "argv", ["social_publisher.py"])
+    calls = []
+
+    def publish():
+        calls.append("publish")
+        if failing_stage in {"publish", "both"}:
+            raise OSError("publication unavailable")
+        return 1
+
+    def scan(*, dry_run):
+        calls.append("scan")
+        assert not dry_run
+        if failing_stage in {"scan", "both"}:
+            raise duckdb.OutOfMemoryException("discovery memory limit")
+        return 4, 2
+
+    monkeypatch.setattr(publisher, "publish_one", publish)
+    monkeypatch.setattr(publisher, "queue_candidates", scan)
+    assert publisher.main() == 1
+    assert calls == ["publish", "scan"]
+    with store.get_social_db() as con:
+        outcome, scanned, queued, published, error = con.execute(
+            "SELECT outcome, scanned, queued, published, error_message FROM social_runs"
+        ).fetchone()
+    assert outcome == "error"
+    assert (scanned, queued) == ((4, 2) if failing_stage == "publish" else (0, 0))
+    assert published == int(failing_stage == "scan")
+    assert ("scan: discovery memory limit" in error) == (failing_stage != "publish")
+    assert ("publish: publication unavailable" in error) == (failing_stage != "scan")
 
 
 def test_calibration_requires_real_pilot_data(social_modules):

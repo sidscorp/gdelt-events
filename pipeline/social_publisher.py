@@ -657,24 +657,37 @@ def scan_candidates() -> list[dict]:
     first_cutoff = int((_utcnow() - timedelta(hours=MAX_EVENT_LIFE_H)).strftime("%Y%m%d%H%M%S"))
     placeholders = ",".join("?" for _ in PILOT_TOPICS)
     query = f"""
-        WITH tagged AS (
+        WITH recent AS MATERIALIZED (
+            SELECT cluster_id, latest_seen
+            FROM clusters
+            WHERE status='active' AND latest_seen >= ? AND first_seen >= ?
+        ),
+        recent_members AS MATERIALIZED (
+            SELECT cm.cluster_id, cm.article_url
+            FROM recent r JOIN cluster_members cm USING (cluster_id)
+        ),
+        tagged AS (
             SELECT cm.cluster_id, t.category, count(DISTINCT t.article_id) AS tag_members
-            FROM cluster_members cm
+            FROM recent_members cm
             JOIN article_tags t ON t.article_id=cm.article_url AND t.source_type='gal'
             WHERE t.category IN ({placeholders})
             GROUP BY cm.cluster_id, t.category
+        ),
+        selected AS (
+            SELECT r.cluster_id, tagged.category, tagged.tag_members
+            FROM recent r JOIN tagged USING (cluster_id)
+            ORDER BY r.latest_seen DESC, r.cluster_id, tagged.category
+            LIMIT 600
         )
         SELECT c.cluster_id, c.title, c.first_seen, c.latest_seen, c.members_json,
-               tagged.category, tagged.tag_members
-        FROM clusters c JOIN tagged USING(cluster_id)
-        WHERE c.status='active' AND c.latest_seen >= ? AND c.first_seen >= ?
-        ORDER BY c.latest_seen DESC
-        LIMIT 600
+               selected.category, selected.tag_members
+        FROM selected JOIN clusters c USING (cluster_id)
+        ORDER BY c.latest_seen DESC, c.cluster_id, selected.category
     """
     con = _connect_news_db()
     try:
         rows = con.execute(
-            query, [*PILOT_TOPICS.keys(), latest_cutoff, first_cutoff]
+            query, [latest_cutoff, first_cutoff, *PILOT_TOPICS.keys()]
         ).fetchall()
     finally:
         con.close()
@@ -1132,9 +1145,25 @@ def main() -> int:
         expire_stale()
         mode = setting("mode", "review")
         if mode != "off":
-            scanned, queued = queue_candidates(dry_run=args.dry_run)
+            errors = []
             if not args.dry_run:
-                published = publish_one()
+                try:
+                    # Drain one eligible approval before the expensive discovery
+                    # scan; discovery failures must not strand approved work.
+                    published = publish_one()
+                except Exception as exc:
+                    LOG.exception("social publication failed")
+                    errors.append(f"publish: {exc}")
+            try:
+                scanned, queued = queue_candidates(dry_run=args.dry_run)
+            except Exception as exc:
+                LOG.exception("social discovery failed")
+                errors.append(f"scan: {exc}")
+            if errors:
+                detail = " | ".join(errors)
+                finish_run(run_id, "error", scanned, queued, published, detail)
+                print(f"PROBLEMS: social publisher published={published}: {detail[:240]}")
+                return 1
         finish_run(run_id, "ok", scanned, queued, published)
         setup = _credentials()
         suffix = ""

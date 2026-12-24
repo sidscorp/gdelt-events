@@ -67,6 +67,23 @@ verification against prod checks fresh and returning contexts.
 
 **Notes** — Builds on the archive view filtering in the entry below.
 
+## 2026-12-24 — Keep Bluesky publishing through a discovery failure
+
+**What** — Scope the tag aggregation to recent active clusters, run approved
+publication before discovery, and record the result of each stage even when
+the other fails.
+
+**Why** — Discovery exhausted its memory limit 173 times in 246 runs on
+December 24 and prevented approved candidates from reaching publication.
+
+**How it was verified** — 30 social tests passed on macOS and in an
+isolated Windows checkout using the production interpreter, including
+independent stage failures. On synthetic data with 300,000 clusters and 1.5 million
+members, both queries returned the same rows with the default memory budget.
+At 64 MB the old scan failed and the new query returned all 100 expected rows.
+
+**Files** — `pipeline/social_publisher.py`, `tests/test_social.py`, `CHANGELOG.md`.
+
 ## 2026-12-23 — Correct reader guidance, global Daily Recap and offline Home
 
 **What** — Explain briefing windows and schedules, topic review, measured

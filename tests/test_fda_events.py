@@ -8,8 +8,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
-from urllib.error import URLError
-from urllib.parse import urlsplit
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlsplit
 
 import duckdb
 import pytest
@@ -70,6 +70,39 @@ def test_upsert_replays_without_replacing_unchanged_indexes(tmp_path, monkeypatc
         assert con.execute(
             "SELECT rowid FROM fda_regulatory_events WHERE event_id = '12'"
         ).fetchone()[0] == row_id
+
+
+def test_no_matches_and_full_final_pages_are_successful(tmp_path, monkeypatch):
+    requests = []
+
+    def urlopen(request, timeout):
+        url = urlsplit(request.full_url)
+        skip = int(parse_qs(url.query)["skip"][0])
+        requests.append((url.path, skip))
+        total = {"/device/recall.json": 0, "/device/510k.json": 100,
+                 "/device/enforcement.json": 200}[url.path]
+        if skip >= total:
+            body = b'{"error":{"code":"NOT_FOUND","message":"No matches found!"}}'
+            raise HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO(body))
+        rows = [{"k_number": f"K{i}", "event_id": f"E{i}"} for i in range(skip, skip + 100)]
+        return io.BytesIO(json.dumps({"results": rows, "meta": {"results": {"total": total}}}).encode())
+
+    monkeypatch.setattr(fda_events, "urlopen", urlopen)
+    assert fda_events.ingest_fda_events(tmp_path / "fixture.duckdb") == {
+        "recalls": 0, "clearances_510k": 100, "enforcement": 200, "errors": 0,
+    }
+    assert requests == [
+        ("/device/recall.json", 0), ("/device/510k.json", 0),
+        ("/device/enforcement.json", 0), ("/device/enforcement.json", 100),
+    ]
+
+
+def test_unrelated_http_errors_remain_visible(monkeypatch):
+    body = b'{"error":{"code":"NOT_FOUND","message":"Unknown endpoint"}}'
+    error = HTTPError("https://fixture.invalid", 404, "Not Found", {}, io.BytesIO(body))
+    monkeypatch.setattr(fda_events, "urlopen", Mock(side_effect=error))
+    with pytest.raises(HTTPError):
+        list(fda_events._fetch_recalls())
 
 
 def test_failed_page_preserves_earlier_rows_and_other_endpoints(tmp_path, monkeypatch):

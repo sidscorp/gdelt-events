@@ -18,6 +18,7 @@ import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from .config import DB_PATH
@@ -33,8 +34,22 @@ MAX_PAGES = 5  # cap at 500 results per endpoint per run
 
 def _fetch_json(url: str) -> dict:
     req = Request(url, headers={"User-Agent": "gdeltmonitor/1.0 (research)"})
-    with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-        return json.loads(resp.read())
+    try:
+        with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+            return json.load(resp)
+    except HTTPError as exc:
+        # OpenFDA uses a specific 404 for an empty search. A missing endpoint
+        # or a proxy's error page must still count as a failed request.
+        with exc:
+            if exc.code == 404:
+                try:
+                    payload = json.load(exc)
+                except ValueError:
+                    payload = {}
+                no_matches = {"code": "NOT_FOUND", "message": "No matches found!"}
+                if isinstance(payload, dict) and payload.get("error") == no_matches:
+                    return {"results": []}
+        raise
 
 
 def _fetch_results(endpoint: str, date_field: str, days: int,
@@ -51,9 +66,11 @@ def _fetch_results(endpoint: str, date_field: str, days: int,
             f"?search={date_field}:[{since}+TO+{until}]"
             f"&limit={RESULTS_PER_PAGE}&skip={page * RESULTS_PER_PAGE}"
         )
-        results = _fetch_json(url)["results"]
+        response = _fetch_json(url)
+        results = response["results"]
         yield from results
-        if len(results) < RESULTS_PER_PAGE:
+        total = response.get("meta", {}).get("results", {}).get("total")
+        if len(results) < RESULTS_PER_PAGE or total == (page + 1) * RESULTS_PER_PAGE:
             break
 
 

@@ -39,13 +39,18 @@ The exact Windows failure point is unknown.
 **How it was verified** — On Linux with Python 3.13 and DuckDB 1.5.1, the
 original writer blocked read-only opens during 15 of 15 mocked requests per
 poll. The child’s fetch path blocked zero. Each identical replay changed
-1,500 row IDs before the fix and zero after it. All 11 offline FDA tests
+1,500 row IDs before the fix and zero after it. All 13 offline FDA tests
 passed. An abrupt exit and a timeout during an uncommitted write both left
 pruned data, a published topic snapshot, a completion log and a released PID
-lock. The next poll succeeded in both cases.
+lock. The next poll succeeded in both cases. A mocked poll with 0, 100 and
+200 records across the endpoints now reports zero errors instead of three.
+The pager stops at the reported total and recognizes OpenFDA's specific
+no-match response. Other HTTP errors still count as failures.
 
 **Files** — pipeline/gdelt_ingest.py, pipeline/fda_events.py,
-tests/test_fda_events.py, CHANGELOG.md.
+tests/test_fda_events.py, CHANGELOG.md. A test-only CI fix also updates
+tests/test_admin_metrics.py, tests/test_pill_judge_resilience.py and
+tests/test_social_digest.py.
 
 **Notes** — Endpoints commit independently. A failed or skipped poll can
 leave some FDA data stale until a later scheduled poll. Reverting this

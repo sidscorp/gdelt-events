@@ -143,8 +143,9 @@ if mode in ("crash", "timeout"):
         con = open_db(path)
         con.execute("BEGIN")
         con.execute("INSERT INTO fda_regulatory_events (event_id) VALUES ('uncommitted')")
+        (root / "write-started").touch()
         if mode == "timeout":
-            time.sleep(10)
+            time.sleep(30)
         os._exit(73)
     loader._open_connection = interrupted_open
 """
@@ -194,7 +195,7 @@ def test_ingest_finishes_with_real_worker(cycle, mode, expected, monkeypatch, ca
     monkeypatch.setenv("TEST_FDA_MODE", mode)
     monkeypatch.chdir(root)
     if mode == "timeout":
-        monkeypatch.setattr(ingest, "FDA_EVENTS_TIMEOUT_S", 1)
+        monkeypatch.setattr(ingest, "FDA_EVENTS_TIMEOUT_S", 5)
 
     ingest.run_ingest()
 
@@ -211,7 +212,9 @@ def test_ingest_finishes_with_real_worker(cycle, mode, expected, monkeypatch, ca
         )
     if mode != "success":
         assert "non-fatal" in caplog.text
-    if mode == "crash":
+    if mode in ("crash", "timeout"):
+        # A timeout during interpreter startup would never exercise writer cleanup.
+        assert (root / "write-started").exists()
         assert "FDA events opening DuckDB" in caplog.text
     if mode == "error":
         assert "'errors': 3" in caplog.text

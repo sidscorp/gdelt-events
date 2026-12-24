@@ -85,6 +85,7 @@
     <h3 class="briefing-label">AI recap</h3>
     <span id="dailyRecapSubtitle"></span>
   </div>
+  <p id="dailyRecapNotice" class="daily-recap-status" hidden></p>
   <div id="dailyRecapBody" class="briefing-body" aria-live="polite"></div>
   <div class="daily-recap-facts">
     <span id="dailyRecapPeriod"></span>
@@ -278,6 +279,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=36"></script>
+<script src="/static/js/dashboard.js?v=38"></script>
 <script src="/static/js/markdown.js?v=40"></script>
 {% endblock %}

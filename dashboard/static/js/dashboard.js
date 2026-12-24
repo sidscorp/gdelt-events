@@ -923,15 +923,29 @@ function selectBriefingTab(daily) {
   syncPageTitle();
 }
 
+function _setDailyRecapNotice(text) {
+  const el = document.getElementById('dailyRecapNotice');
+  if (!el) return;
+  el.textContent = text || '';
+  el.hidden = !text;
+}
 function _paintDailyRecap(view, entry) {
   if (_dailyViewKey(((typeof state !== 'undefined' && state.view) || '')) !== _dailyViewKey(view)) return;
   const latest = entry.latest;
   const data = entry.data;
   const count = Number(data.article_count == null ? (latest.article_count || 0) : data.article_count);
   const expected = _previousUTCRecapDate();
-  const dayLabel = data.recap_date === expected ? 'Previous completed UTC day' : 'Latest available UTC recap';
+  const recapDate = data.recap_date || latest.recap_date;
+  const dayLabel = recapDate === expected ? 'Previous completed UTC day' : 'Latest available UTC recap';
   document.getElementById('dailyRecapSubtitle').textContent =
     `${dayLabel} · ${count} ${count === 1 ? 'story' : 'stories'}`;
+  if (recapDate && recapDate !== expected) {
+    const when = data.next_prewarm_at
+      ? ` around ${_dailyLocalDateTime(data.next_prewarm_at)}` : '';
+    _setDailyRecapNotice(`The ${expected} recap is still pending. It will retry automatically at the next scheduled update${when}.`);
+  } else {
+    _setDailyRecapNotice('');
+  }
   const full = document.getElementById('dailyRecapFullPage');
   full.href = latest.href;
   full.hidden = false;
@@ -959,6 +973,7 @@ function resetDailyRecap() {
   document.getElementById('dailyRecapGenerated').textContent = '';
   document.getElementById('dailyRecapBody').innerHTML = '';
   document.getElementById('dailyRecapSubtitle').textContent = '';
+  _setDailyRecapNotice('');
   document.getElementById('dailyRecapArchive').href = _dailyArchiveHref(state.view);
 }
 async function showDailyRecap() {
@@ -986,6 +1001,7 @@ async function _loadDailyRecap(view) {
   document.getElementById('dailyRecapPeriod').textContent = '';
   document.getElementById('dailyRecapGenerated').textContent = '';
   document.getElementById('dailyRecapSubtitle').textContent = '';
+  _setDailyRecapNotice('');
   document.getElementById('dailyRecapBody').innerHTML =
     '<p class="daily-recap-status">Loading the latest recap…</p>';
   try {
@@ -999,6 +1015,7 @@ async function _loadDailyRecap(view) {
     if (!latest) {
       document.getElementById('dailyRecapSubtitle').textContent =
         'Previous completed UTC day · no recap yet';
+      _setDailyRecapNotice('The recap for the previous completed UTC day is still pending. It will retry automatically at the next scheduled update.');
       document.getElementById('dailyRecapBody').innerHTML =
         '<p class="daily-recap-status">There is no Daily Recap for this topic yet. Read Latest or browse the archive below.</p>';
       return;
@@ -1012,6 +1029,7 @@ async function _loadDailyRecap(view) {
       if (resp.status === 404) {
         document.getElementById('dailyRecapSubtitle').textContent =
           'Previous completed UTC day · no recap yet';
+        _setDailyRecapNotice('That recap is still pending. It will retry automatically at the next scheduled update.');
         document.getElementById('dailyRecapBody').innerHTML =
           '<p class="daily-recap-status">That recap is not available yet. Browse the archive for other completed UTC days.</p>';
         return;
@@ -1024,6 +1042,7 @@ async function _loadDailyRecap(view) {
   } catch (err) {
     if (!current() || err.name === 'AbortError') return;
     full.hidden = true;
+    _setDailyRecapNotice('');
     document.getElementById('dailyRecapSubtitle').textContent =
       'Previous completed UTC day · unavailable';
     document.getElementById('dailyRecapBody').innerHTML =

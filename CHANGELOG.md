@@ -17,6 +17,29 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-23 — Keep the latest available Daily Recap and show its next update
+
+**What** — Keep the latest available global Daily Recap visible when the
+previous UTC day is not ready yet, and show a pending notice with the next
+scheduled prewarm time. `/api/daily` now returns `next_prewarm_at`; the Daily
+tab adds a `dailyRecapNotice` line; dashboard JS is v38 and the service worker
+v57.
+
+**Why** — A failed global Daily generation on 2026-12-23 left global's newest
+ready recap at 2026-12-22. The page fell to "no recap yet" instead of showing
+that available day and telling readers when the next attempt runs.
+
+**How it was verified** — `node tests/js/daily_tabs.mjs` asserts the pending
+notice and reset clearing; `tests/test_daily_recap.py` checks the stamp length.
+Offline pytest and JS suites run on the combined release candidate; browser
+verification against prod checks fresh and returning contexts.
+
+**Files** — `dashboard/routes/api_briefing.py`, `dashboard/static/js/dashboard.js`,
+`dashboard/templates/index.html`, `dashboard/static/sw.js`,
+`tests/js/daily_tabs.mjs`, `tests/test_daily_recap.py`.
+
+**Notes** — Builds on the archive view filtering in the entry below.
+
 ## 2026-12-23 — Correct reader guidance, global Daily Recap and offline Home
 
 **What** — Explain briefing windows and schedules, topic review, measured

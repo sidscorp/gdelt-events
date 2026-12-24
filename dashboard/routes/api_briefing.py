@@ -23,7 +23,7 @@ import fulltext_fetch
 from briefing_evidence import temporal_label
 
 from db import get_db
-from pipeline.prewarm_briefings import fresh_s, now_ttl_s, prewarm_due
+from pipeline.prewarm_briefings import CADENCE_HOURS, fresh_s, next_run_at, now_ttl_s, prewarm_due
 from briefing import (
     BRIEFING_MODEL,
     _build_daily_prompt, _chat, _daily_fulltext,
@@ -643,6 +643,7 @@ def _daily_payload(view_id, recap_date, cached, state=None):
         "canonical": True,
         "last_attempt_outcome": (state or {}).get("last_attempt_outcome"),
         "completed_at": (state or {}).get("completed_at"),
+        "next_prewarm_at": next_run_at(CADENCE_HOURS).strftime("%Y-%m-%d %H:%M:%S"),
         "meta": {
             "model": meta.get("model"),
             "n_candidates": meta.get("n_candidates"),

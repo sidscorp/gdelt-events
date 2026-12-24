@@ -34,8 +34,9 @@ const elements = new Map();
 for (const id of [
   'briefingTabs', 'latestTab', 'briefingPanel', 'dailyRecapTab', 'dailyRecapPanel', 'dailyRecapSubtitle',
   'dailyRecapFullPage', 'dailyRecapArchive', 'dailyRecapPeriod',
-  'dailyRecapGenerated', 'dailyRecapBody',
+  'dailyRecapGenerated', 'dailyRecapBody', 'dailyRecapNotice',
 ]) elements.set(id, new Element(id));
+elements.get('dailyRecapNotice').hidden = true;
 elements.get('dailyRecapTab').setAttribute('aria-selected', 'false');
 elements.get('dailyRecapTab').setAttribute('aria-controls', 'dailyRecapPanel');
 elements.get('dailyRecapPanel').hidden = true;
@@ -66,6 +67,7 @@ const context = {
       return response(200, {
         recap_date: '2026-11-24', period: '2026-11-24 00:00–23:59 UTC',
         generated_at: '2026-11-25 01:30:00', article_count: 2,
+        next_prewarm_at: '2026-11-25 05:00:00',
         briefing: `## ${view || 'Global'} — Daily Recap, 2026-11-24\n\nA cited day [1]`,
         sources: [{ n: 1, link: 'https://example.test/story' }],
       });
@@ -116,6 +118,8 @@ assert.equal(el('dailyRecapPeriod').textContent, 'Coverage: 2026-11-24 00:00–2
 assert.match(el('dailyRecapBody').innerHTML, /europe.*CITES:1/is);
 assert.match(el('dailyRecapGenerated').textContent, /20:30 EST/);
 assert.match(el('dailyRecapSubtitle').textContent, /2 stories/);
+assert.equal(el('dailyRecapNotice').hidden, false, 'older than the previous UTC day shows the pending note');
+assert.match(el('dailyRecapNotice').textContent, /still pending.*next scheduled update.*00:00 EST/);
 
 latest.listeners.click();
 assert.equal(el('dailyRecapPanel').hidden, true);
@@ -135,6 +139,7 @@ const viewSwitchCleared = el('dailyRecapPanel').hidden === true &&
   el('dailyRecapTab').getAttribute('aria-selected') === 'false' &&
   el('dailyRecapBody').innerHTML === '';
 assert.equal(viewSwitchCleared, true);
+assert.equal(el('dailyRecapNotice').hidden, true, 'reset clears the pending note');
 assert.equal(context.document.title, 'Asia — GDELT Monitor');
 assert.equal(el('dailyRecapArchive').href, '/daily?view=asia');
 await daily.listeners.click();
@@ -149,6 +154,8 @@ await daily.listeners.click();
 assert.match(el('dailyRecapSubtitle').textContent, /no recap yet/);
 assert.equal(context.document.title, 'Daily Recap — GDELT Monitor');
 assert.match(el('dailyRecapBody').innerHTML, /no Daily Recap/);
+assert.equal(el('dailyRecapNotice').hidden, false);
+assert.match(el('dailyRecapNotice').textContent, /still pending.*next scheduled update/);
 latest.listeners.click();
 assert.equal(context.document.title, 'World news — GDELT Monitor');
 mode = 'error';
@@ -163,6 +170,8 @@ assert.equal(requests.at(-1).url, '/api/daily?date=2026-11-24');
 assert.equal(el('dailyRecapFullPage').href, '/daily/2026-11-24');
 assert.equal(el('dailyRecapArchive').href, '/daily?view=');
 assert.match(el('dailyRecapBody').innerHTML, /Global.*CITES:1/is);
+assert.equal(el('dailyRecapNotice').hidden, false);
+assert.match(el('dailyRecapNotice').textContent, /still pending.*next scheduled update/);
 
 process.stdout.write(JSON.stringify({
   requests: cachedRequests,

@@ -222,6 +222,7 @@ def test_archive_visits_never_generate_and_return_the_same_recap(users_db, clien
     assert first.json["briefing"].startswith("## Global News — Daily Recap")
     assert first.json["utc_start"] == 20261120000000
     assert first.json["utc_end"] == 20261120235959
+    assert len(first.json["next_prewarm_at"]) == 19  # YYYY-MM-DD HH:MM:SS UTC stamp
 
     page1 = client.get(f"/daily/{COMPLETED}")
     page2 = client.get(f"/daily/{COMPLETED}")

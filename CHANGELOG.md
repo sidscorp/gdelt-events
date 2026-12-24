@@ -17,6 +17,22 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-24 — Keep published Bluesky evidence links available
+
+**What** — Use the saved publication's evidence when the live event lookup
+cannot return it. If the event library is briefly unavailable and there is
+no published evidence, return a retryable 503 instead of a false 404.
+
+**Why** — Both posts published after the scanner fix had evidence links
+that oscillated between 200 and 404 while the site remained online.
+
+**How it was verified** — 69 focused offline tests passed. The route
+fixture confirms that both a busy library and a missing live row can serve
+the published snapshot, while a pending candidate is never exposed.
+
+**Files** — `dashboard/routes/pages.py`, `dashboard/social_store.py`,
+`dashboard/templates/event_detail.html`, `tests/test_social.py`, `CHANGELOG.md`.
+
 ## 2026-12-23 — Collapsible, resizable Topics sidebar
 
 **What** — Add a collapse button to the Topics panel, a slim right-edge

@@ -566,25 +566,57 @@ def event_detail(cluster_id):
     Renders from the denormalized members_json snapshot so the page survives
     even after the underlying articles age out of the embedding window.
     """
-    con = get_db()
+    from social_store import published_context, record_visit
+
+    con = None
     row = None
-    if con is not None:
-        try:
+    library_unavailable = False
+    try:
+        con = get_db()
+        if con is None:
+            library_unavailable = True
+        else:
             row = con.execute(
                 "SELECT cluster_id, rep_url, title, image, size, first_seen, latest_seen, members_json "
                 "FROM clusters WHERE cluster_id = ?",
                 [cluster_id],
             ).fetchone()
-        except Exception:
-            row = None
-        finally:
+    except duckdb.Error:
+        current_app.logger.warning("Event lookup failed for %s", cluster_id, exc_info=True)
+        library_unavailable = True
+    finally:
+        if con is not None:
             con.close()
-    if not row:
+
+    try:
+        social = published_context(cluster_id)
+    except Exception:
+        social = None
+    archived = False
+    if row:
+        cid, rep_url, title, image, size, first_seen, latest_seen, mjson = row
+        members = json.loads(mjson) if mjson else []
+    elif social:
+        try:
+            members = json.loads(social["members_json"])
+        except (KeyError, TypeError, ValueError):
+            members = []
+        if isinstance(members, list):
+            members = [m for m in members if isinstance(m, dict)
+                       and str(m.get("url", "")).startswith(("https://", "http://"))]
+        else:
+            members = []
+        if members:
+            archived = True
+            cid, rep_url, image, size = cluster_id, None, None, len(members)
+            title, first_seen, latest_seen = social["title"], social["first_seen"], social["latest_seen"]
+    if not row and not archived:
+        if library_unavailable:
+            return render_template("event_detail.html", cluster=None,
+                                   error="Event evidence is temporarily unavailable."), 503, {"Retry-After": "15"}
         return render_template("event_detail.html", cluster=None,
                                error="Event not found"), 404
 
-    cid, rep_url, title, image, size, first_seen, latest_seen, mjson = row
-    members = json.loads(mjson) if mjson else []
     members.sort(key=lambda m: m.get("crawled_at") or 0, reverse=True)
     for m in members:
         m["when"] = _fmt_event_ts(m.get("crawled_at"))
@@ -598,16 +630,13 @@ def event_detail(cluster_id):
         "latest_seen": _fmt_event_ts(latest_seen),
         "members": members,
     }
-    social = None
     try:
-        from social_store import published_context, record_visit
-        social = published_context(cluster_id)
         record_visit(cluster_id, request.args.get("src", ""))
     except Exception:
-        # Social attribution/context must never make an evidence page fail.
-        social = None
+        pass  # Attribution must never make an evidence page fail.
     return render_template(
         "event_detail.html", cluster=cluster, social=social, error=None,
+        archived=archived,
         canonical=f"{CANON_BASE}/event/{cid}",
         og_image=f"{CANON_BASE}/static/og-card.png",
     )

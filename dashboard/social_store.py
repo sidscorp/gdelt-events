@@ -626,7 +626,8 @@ def published_context(cluster_id: str) -> dict | None:
     con = get_social_db()
     row = con.execute(
         "SELECT c.topic_name, c.explanation, c.explanation_kind, c.source_count, "
-        "p.record_uri, p.published_at FROM social_candidates c "
+        "p.record_uri, p.published_at, c.title, c.first_seen, c.latest_seen, c.members_json "
+        "FROM social_candidates c "
         "JOIN social_publications p USING(cluster_id) "
         "WHERE c.cluster_id=? AND p.record_uri IS NOT NULL",
         (cluster_id,),

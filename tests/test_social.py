@@ -257,6 +257,51 @@ def test_worker_preserves_other_stage_when_one_fails(social_modules, monkeypatch
     assert ("publish: publication unavailable" in error) == (failing_stage != "scan")
 
 
+@pytest.mark.parametrize("published", [True, False])
+def test_event_evidence_remains_public_only_after_publication(social_modules, monkeypatch, published):
+    from flask import Flask
+    from routes import pages
+
+    store, _, _ = social_modules
+    candidate = _candidate()
+    candidate["members"] = [{
+        "url": "https://example.test/original", "title": "Hospital confirms disruption",
+        "outlet": "Example News", "crawled_at": candidate["latest_seen"],
+    }, {
+        "url": "javascript:invalid", "title": "Invalid source",
+    }]
+    assert store.upsert_candidate(candidate)
+    cid = candidate["cluster_id"]
+    if published:
+        store.mark_publishing(candidate, "3example-test", candidate["post_text"])
+        store.mark_published(cid, "at://fixture/app.bsky.feed.post/3example-test", "cid")
+
+    app = Flask(__name__, template_folder=str(Path(pages.__file__).resolve().parents[1] / "templates"))
+    app.register_blueprint(pages.bp)
+    monkeypatch.setattr(pages, "get_db", lambda: None)
+    with app.test_client() as client:
+        response = client.get(f"/event/{cid}?src=bsky")
+        body = response.get_data(as_text=True)
+        if published:
+            assert response.status_code == 200
+            assert "https://example.test/original" in body
+            assert f'rel="canonical" href="https://gdeltmonitor.com/event/{cid}"' in body
+            assert "reporting saved for this published signal" in body
+            assert "javascript:invalid" not in body
+        else:
+            assert response.status_code == 503
+            assert response.headers["Retry-After"] == "15"
+            assert "Hospital confirms disruption" not in body
+
+        con = duckdb.connect()
+        con.execute("""CREATE TABLE clusters AS SELECT
+            'other' AS cluster_id, 'https://paper.test/' AS rep_url, 'Other' AS title,
+            NULL AS image, 1 AS size, NULL AS first_seen, NULL AS latest_seen,
+            '[]' AS members_json""")
+        monkeypatch.setattr(pages, "get_db", lambda: con)
+        assert client.get(f"/event/{cid}").status_code == (200 if published else 404)
+
+
 def test_calibration_requires_real_pilot_data(social_modules):
     _, publisher, _ = social_modules
     ready, report = publisher.calibrate()

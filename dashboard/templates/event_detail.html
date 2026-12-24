@@ -87,6 +87,7 @@
         </div>
       </div>
       {% endif %}
+      {% if archived %}<p class="meta">Showing the reporting saved for this published signal.</p>{% endif %}
       {% if cluster.image %}<img class="event-img" src="{{ cluster.image }}" alt="" loading="lazy">{% endif %}
 
       <div class="variants-title">Showing {{ cluster.members|length }} of {{ cluster.size }} article{{ '' if cluster.size == 1 else 's' }}</div>

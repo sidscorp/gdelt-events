@@ -1,14 +1,14 @@
 ﻿// GDELT Monitor service worker — instant app-shell open via stale-while-revalidate.
 // Root HTML is network-first. Static assets refresh in the background.
 // API/data requests always go to the network.
-const CACHE = 'gdelt-shell-v54';
+const CACHE = 'gdelt-shell-v55';
 // Use the exact URLs requested by the dashboard. Cache matching includes the query.
 const SHELL = [
   '/',
   '/static/manifest.json?v=2', '/static/favicon.svg?v=2',
   '/static/icon-192.png?v=2', '/static/icon-512.png?v=2',
   '/static/css/base.css', '/static/css/dashboard.css?v=33', '/static/css/daily.css?v=1',
-  '/static/js/rum.js?v=18', '/static/js/dashboard.js?v=35', '/static/js/markdown.js?v=39',
+  '/static/js/rum.js?v=18', '/static/js/dashboard.js?v=36', '/static/js/markdown.js?v=40',
 ];
 
 // Version RSS discovery independently of the shell layout.
@@ -36,39 +36,33 @@ self.addEventListener('fetch', (e) => {
   // Data + the SW itself: always network (fresh).
   if (url.pathname.startsWith('/api/') || url.pathname === '/sw.js') return;
 
-  // Navigations: ONLY the root is cache-assisted; all other pages (/login,
-  // /about, /portal, /event/...) go straight to the network — serving the
-  // shell for every navigation once rendered the dashboard at /login AND
-  // poisoned the '/' cache slot with whatever page came back.
-  //
-  // Root strategy: NETWORK-FIRST with a 1.5s cached fallback. The shell HTML
-  // is ~100-300ms via Cloudflare, so this stays imperceptibly fast while
-  // guaranteeing a stale/poisoned cached shell can never be shown when the
-  // network is healthy. Cache is only a slow-network/offline fallback.
+  // Only clean Home can use the Home snapshot. Topic and filtered URLs
+  // have their own server-rendered content and go straight to the network.
   if (req.mode === 'navigate') {
-    if (url.pathname === '/') {
-      e.respondWith((async () => {
-        const cache = await caches.open(SHELL_CACHE);
-        const network = fetch(req).then((res) => {
-          if (res && res.status === 200) cache.put('/', res.clone());
-          return res;
-        });
-        try {
-          return await Promise.race([
-            network,
-            new Promise((_, rej) => setTimeout(() => rej(new Error('shell-timeout')), 1500)),
-          ]);
-        } catch (_) {
-          // Slow or offline: cached shell (background fetch keeps revalidating).
-          const cached = await cache.match('/');
-          return cached || network;
-        }
-      })());
-    }
+    if (url.pathname !== '/' || url.search) return;
+    const network = fetch(req);
+    // Keep revalidation alive even if the caller takes the 1.5s fallback.
+    e.waitUntil(network.then(res => {
+      if (res.status !== 200 || res.redirected) return;
+      const copy = res.clone();
+      return caches.open(SHELL_CACHE).then(cache => cache.put('/', copy));
+    }).catch(() => {}));
+    e.respondWith((async () => {
+      try {
+        return await Promise.race([
+          network,
+          new Promise((_, reject) => setTimeout(() => reject(new Error('shell-timeout')), 1500)),
+        ]);
+      } catch (_) {
+        const cached = await caches.open(SHELL_CACHE).then(cache => cache.match('/')).catch(() => null);
+        return cached && !cached.redirected ? cached : network;
+      }
+    })());
     return;
   }
 
   // Static assets: stale-while-revalidate.
+  if (!url.pathname.startsWith('/static/')) return;
   e.respondWith(
     caches.open(SHELL_CACHE).then(async (cache) => {
       const cached = await cache.match(req);

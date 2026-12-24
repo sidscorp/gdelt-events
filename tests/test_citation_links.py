@@ -24,7 +24,7 @@ CASES = [
     ([{"link": "https://news.example/?a=1&b=2", "outlet": "A & B",
        "title": """<News> "Today" 'Here'""", "n_sources": 3}],
      anchor("https://news.example/?a=1&amp;b=2",
-            "A &amp; B · 3 sources — &lt;News&gt; &quot;Today&quot; &#x27;Here&#x27;")),
+            "A &amp; B · 3 articles — &lt;News&gt; &quot;Today&quot; &#x27;Here&#x27;")),
     *[([{"link": link}], MARKER) for link in (
         "", None, 123, [], "mailto:reader@example.test", "event/42",
         "javascript:alert(1)", "data:text/html,<script>alert(1)</script>",

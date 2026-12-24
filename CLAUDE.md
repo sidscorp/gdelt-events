@@ -83,7 +83,8 @@ So, for any change that reaches prod:
 
 ## Keys (under data/, gitignored)
 - `data/.openrouter_key` — **misnamed**: holds a LiteLLM *virtual key* for the self-hosted
-  gateway at llm.internal, which routes briefings and the pill judge to Fireworks.
+  gateway at llm.internal. Briefings and the pill judge use gateway aliases.
+  Check the resolved route in the gateway for the current provider and billing.
   OpenRouter is not in the path at all (the real OpenRouter key is parked at
   `.openrouter_key.orig`).
 - `data/.langfuse_key` — env-style `LANGFUSE_PUBLIC_KEY`/`LANGFUSE_SECRET_KEY`/`LANGFUSE_HOST`. Briefing tracing is no-op if absent. Project: "GDELT Monitor" on langfuse.internal.

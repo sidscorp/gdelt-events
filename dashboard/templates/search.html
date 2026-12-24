@@ -5,7 +5,7 @@
 
 <header>
   <h1>Semantic Search</h1>
-  <p class="subtitle">Find articles by meaning, not keywords. Describe what you're looking for in plain English.</p>
+  <p class="subtitle">Describe what you’re looking for in plain English. Search takes the closest matches in the index, then filters them by English language, date and source domain. Higher scores indicate a closer match. A narrow filter can leave few results.</p>
   <div class="nav">
     <a href="/">Dashboard</a>
     <a href="/about">About</a>
@@ -27,7 +27,7 @@
     <div>
       <label for="hours">Time range</label>
       <select id="hours" style="width:100%">
-        <option value="">All available (60 days)</option>
+        <option value="">All indexed dates</option>
         <option value="24">Last 24 hours</option>
         <option value="72">Last 3 days</option>
         <option value="168" selected>Last 7 days</option>
@@ -58,4 +58,4 @@
 <div id="results"></div>
 <div id="pagination" class="pagination" style="display:none"></div>
 {% endblock %}
-{% block scripts %}<script src="/static/js/search.js"></script>{% endblock %}
+{% block scripts %}<script src="/static/js/search.js?v=2"></script>{% endblock %}

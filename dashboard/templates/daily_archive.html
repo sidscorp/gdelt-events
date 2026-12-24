@@ -1,11 +1,11 @@
 {% extends "base.html" %}
-{% block title %}Recap archive{% if view_id %} · {{ view_label }}{% endif %} — GDELT Monitor{% endblock %}
+{% block title %}Recap archive{% if selected is not none %} · {{ view_label }}{% endif %} — GDELT Monitor{% endblock %}
 {% block meta %}
-<meta name="description" content="Browse daily news recaps{% if view_id %} for {{ view_label }}{% endif %} by date, with links to the original reporting.">
+<meta name="description" content="Browse daily news recaps{% if selected is not none %} for {{ view_label }}{% endif %} by date, with links to the original reporting.">
 <link rel="canonical" href="{{ canonical }}">
 {% endblock %}
 {% block page_css %}
-<link rel="stylesheet" href="/static/css/about.css?v=3">
+<link rel="stylesheet" href="/static/css/about.css?v=4">
 <link rel="stylesheet" href="/static/css/daily.css?v=1">
 {% endblock %}
 {% block content %}
@@ -13,7 +13,7 @@
 <p class="recap-kicker"><a href="/">GDELT Monitor</a></p>
 <h1>Daily Recaps</h1>
 <p class="subtitle">
-  {% if view_id %}{{ view_label }}{% else %}All topics{% endif %} &middot; Each recap covers one completed day in UTC.
+  {% if selected is not none %}{{ view_label }}{% else %}All topics{% endif %} &middot; Each recap covers one completed day in UTC.
 </p>
 
 <p class="recap-filter">
@@ -30,18 +30,18 @@
   <li>
     <a href="{{ day.href }}">{{ day.date }}</a>
     <span class="recap-list-meta">
-      {% for v in day.views %}<a class="recap-view-link" href="{{ v.href }}">{{ v.view or 'global' }}{% if v.article_count %} ({{ v.article_count }}){% endif %}</a>{% if not loop.last %} &middot; {% endif %}{% endfor %}
+      {% for v in day.views %}<a class="recap-view-link" href="{{ v.href }}">{{ v.label }}{% if v.article_count %} ({{ v.article_count }}){% endif %}</a>{% if not loop.last %} &middot; {% endif %}{% endfor %}
     </span>
   </li>
   {% endfor %}
 </ul>
-<p class="recap-note">{{ total }} canonical recap{{ '' if total == 1 else 's' }} across {{ date_count }} date{{ '' if date_count == 1 else 's' }}. Older dates are preserved; nothing is pruned.</p>
+<p class="recap-note">Showing {{ total }} recap{{ '' if total == 1 else 's' }} across {{ date_count }} date{{ '' if date_count == 1 else 's' }}. Numbers in parentheses count selected stories.</p>
 {% if has_more and next_before %}
 <p class="recap-more"><a href="/daily?{% if selected is not none %}view={{ view_id }}&amp;{% endif %}before={{ next_before }}">Older recaps &rarr;</a></p>
 {% endif %}
 {% else %}
 <div class="recap-card">
-  <p>No canonical recaps exist yet for {{ view_label }}. The first one is written shortly after the next UTC day closes.</p>
+  <p>No recaps are available here yet. <a href="/">Read the latest news</a>.</p>
 </div>
 {% endif %}
 

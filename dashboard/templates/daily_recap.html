@@ -9,7 +9,7 @@
 <meta property="og:url" content="{{ canonical }}">
 {% endblock %}
 {% block page_css %}
-<link rel="stylesheet" href="/static/css/about.css?v=3">
+<link rel="stylesheet" href="/static/css/about.css?v=4">
 <link rel="stylesheet" href="/static/css/daily.css?v=1">
 {% endblock %}
 {% block content %}
@@ -21,26 +21,25 @@
 {% if error %}
 <div class="recap-card">
   <p>{{ error }}</p>
-  {% if state == 'pending' %}<p class="recap-note">A generation is in progress. Reload in a few minutes.</p>{% endif %}
+  {% if state == 'pending' %}<p class="recap-note">This recap is being prepared. Check again in a few minutes.</p>{% endif %}
   <p><a href="/daily{% if view_id %}?view={{ view_id }}{% endif %}">Browse available recaps &rarr;</a></p>
 </div>
 {% else %}
 <div class="recap-card">
   <div class="recap-head">
-    <span class="recap-label">&#10022; Daily Recap</span>
-    <span class="recap-meta">{{ recap.article_count }} stories &middot; {{ recap.model or 'open-weights model' }}</span>
+    <span class="recap-label">AI recap</span>
+    <span class="recap-meta">{{ recap.article_count }} {{ 'story' if recap.article_count == 1 else 'stories' }}{% if recap.model %} &middot; {{ recap.model }}{% endif %}</span>
   </div>
   <div class="recap-body">{{ recap.html|safe }}</div>
   <div class="recap-foot">
-    Covers the completed UTC day {{ recap_date }}, 00:00–23:59.
-    {% if recap.n_candidates %}Chosen from {{ recap.n_candidates }} candidate events.{% endif %}
-    Citations link to the numbered stories the model was given.
+    {% if recap.n_candidates %}Selected from {{ recap.n_candidates }} candidate event{{ '' if recap.n_candidates == 1 else 's' }}.{% endif %}
+    Follow the numbered citations to check the reporting.
     <a href="/methodology">How this is made</a>.
   </div>
 </div>
 <p class="recap-nav">
-  <a href="/daily{% if view_id %}?view={{ view_id }}{% endif %}">All {{ view_label }} recaps</a>
-  &middot; <a href="/?view={{ view_id }}">Live dashboard</a>
+  <a href="/daily?view={{ view_id }}">All {{ view_label }} recaps</a>
+  &middot; <a href="/{% if view_id %}?view={{ view_id }}{% endif %}">Live dashboard</a>
 </p>
 {% endif %}
 
@@ -52,7 +51,8 @@
   const d = new Date(el.dataset.utc.replace(' ', 'T') + 'Z');
   if (isNaN(d.getTime())) return;
   try {
-    el.textContent = 'generated ' + d.toLocaleTimeString(undefined, {
+    el.textContent = 'generated ' + d.toLocaleString(undefined, {
+      year: 'numeric', month: 'short', day: 'numeric',
       hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'short',
     });
     el.title = 'Generation time shown in your browser’s local time zone; the recap date and coverage boundaries remain UTC';

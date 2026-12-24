@@ -1,7 +1,7 @@
 """LLM relevance judge for pill membership (the precision layer).
 
 Candidates (keyword hits, FDA name matches, loose semantic net) are judged
-once by cerebras-fast before being tagged: batched 20 articles/call, strict
+in batches of up to 20 articles per call, with strict
 JSON verdicts. Reuses the intents + gateway client from pipeline.pill_eval —
 the SAME judge that measures precision decides membership, so eval and
 production can't drift apart.

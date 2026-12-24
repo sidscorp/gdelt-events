@@ -1,50 +1,48 @@
 {% extends "base.html" %}
 {% block title %}About — GDELT Monitor{% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/about.css?v=3">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/about.css?v=4">{% endblock %}
 {% block content %}
 
 <h1>About GDELT Monitor</h1>
-<p class="subtitle">A global news monitor that reads everything, so you don't have to.</p>
+<p class="subtitle">Read the latest world news, catch up on a day you missed and follow each story back to its sources.</p>
 
-<h2>What it does</h2>
-<p>Every 15 minutes the pipeline pulls the newest batch from GDELT's Global Article List and Global Knowledge Graph — roughly 44,000 news outlets worldwide. Articles land in a DuckDB analytical database and are scanned by three independent systems: keyword pattern matching, entity recognition against reference registries, and semantic embeddings from a neural model running on local hardware.</p>
+<h2>How to read the dashboard</h2>
+<p><a href="/">Latest</a> opens the most recent AI briefing. It highlights important stories and compares them with earlier coverage when a recent briefing is available. Check the generation time to see how current it is.</p>
+<p>Choose <em>Daily Recap</em> for a completed day in UTC, or browse the <a href="/daily">recap archive</a>. Follow the numbered citations to check the reporting behind a claim. AI summaries can miss details or get them wrong.</p>
+<p>Open <em>Articles</em> to explore the reporting. <em>Top stories</em> groups related reports. <em>Everything</em> lists individual articles by the time GDELT found them. The date, language and search controls apply to the articles. Each briefing has its own coverage period.</p>
 
-<p>On top of that sit {% if n_views %}<strong>{{ n_views }}</strong>{% else %}a set of{% endif %} curated topic feeds{% if view_groups %} across {{ view_groups|length }} areas{% endif %}:</p>
+<h2>Where the news comes from</h2>
+<p>We check the <a href="https://www.gdeltproject.org/">GDELT Project</a> for new data every 15 minutes. The reading feed comes from its Global Article List. Publication, discovery by GDELT and the next scheduled briefing can be hours apart.</p>
+<p>We find potential topic matches using keywords and similarity in meaning. An AI judge reviews many of these matches. Articles can also appear on a keyword match alone, including while review is pending. Signed-in readers can create their own keyword or semantic topics.</p>
+{% if eval_pills %}
+<p>In the latest available samples for {{ eval_pills }} topic{{ '' if eval_pills == 1 else 's' }}, the median precision score was <strong>{{ eval_median }}</strong>. Scores ranged from {{ eval_min }} to {{ eval_max }}. The <a href="/methodology#topics">topic results</a> explain how we score relevance and when we took each sample.</p>
+{% else %}
+<p>Topic relevance measurements are temporarily unavailable.</p>
+{% endif %}
 {% if view_groups %}
-<ul style="font-size:0.88rem; margin: 0 0 1rem 1.2rem;">
+<h2>{{ n_views }} curated topics</h2>
+<ul>
 {% for group, views in view_groups.items() %}
-  <li><strong>{{ group }}</strong> — {{ views | map(attribute='name') | join(', ') }}</li>
+  <li><strong>{{ group }}</strong> — {% for view in views %}<a href="/?view={{ view.id }}">{{ view.name }}</a>{{ ", " if not loop.last }}{% endfor %}</li>
 {% endfor %}
 </ul>
 {% endif %}
-<p>Keywords proved out to be too rough for the hard topics: when audited, they scored 11–25% precision. So every candidate article is now read by a language model that answers one question: does this actually belong to this topic? Only approved articles get in, and each one carries its reason. That single change moved the curated feeds to a measured median of {{ eval_median or '76%' }} precision (range {{ eval_min or '56%' }}–{{ eval_max or '95%' }}). Signed-in users can also define their own topics in plain English, matched semantically.</p>
+<p><a href="/methodology">How we group, rank and summarize the news</a></p>
 
-<p>Choose a topic and open <em>Latest</em> to read the Now briefing on what changed since the previous update. <em>Daily Recap</em> covers a completed day in UTC. Both link to the reporting behind each story.</p>
-<p>Open <em>Articles</em> to read the sources, narrow the time range or search. Top stories groups reports of the same event into one shareable card. The time controls apply to the article feed. Each briefing has its own coverage period.</p>
-
-<h2>How it works</h2>
-<p>Articles are scanned using Aho-Corasick automata — a trie-based algorithm that finds all occurrences of thousands of patterns in a single linear pass. Matches are materialized into indexed cache tables so the dashboard serves results in under a second. The system keeps a rolling storage window (its current span is shown on the <a href="/methodology">methodology page</a>) and prunes older data to bound storage. New articles are classified every 15 minutes.</p>
-
- <p>Alongside keyword matching, each English article is embedded with a local neural model (nomic-embed-text via Ollama, on our own GPU — no article text leaves the building for this) and indexed in a FAISS vector store. A leader-clustering pass groups articles whose embeddings are near-duplicates into persistent event clusters — this is what powers the rolled-up event cards and their permalinks. The AI briefings are written by {% if model %}<code>{{ model }}</code>{% else %}an open-weights model{% endif %} through our self-hosted LiteLLM gateway — the gateway is ours, the model hardware is not — by an authorized schedule, then cached so visits are instant and free of model calls. Topic pills are precision-gated by an LLM judge — see the <a href="/methodology">methodology page</a> for the full logic behind everything displayed.</p>
-
-<h2>The tech stack</h2>
+<h2>How the site is built</h2>
 <ul class="tech-list">
-  <li><span>Data source</span> <span>GDELT Project v2 (GKG) + v3 (GAL)</span></li>
-  <li><span>Database</span> <span>DuckDB 1.5.1 (analytical) + SQLite (user data)</span></li>
-  <li><span>Pattern matching</span> <span>Aho-Corasick via pyahocorasick</span></li>
-  <li><span>Embeddings</span> <span>nomic-embed-text v1.5 via Ollama</span></li>
-  <li><span>Event clustering</span> <span>FAISS IVF-PQ + exact-cosine re-rank</span></li>
-  <li><span>AI briefings</span> <span>{{ model or 'open-weights model' }} — via self-hosted LiteLLM gateway</span></li>
-  <li><span>Web framework</span> <span>Flask + Waitress</span></li>
-  <li><span>App</span> <span>Installable PWA (service worker)</span></li>
-  <li><span>Infrastructure</span> <span>Cloudflare Tunnel (zero-trust)</span></li>
-  <li><span>Language</span> <span>Python 3.13</span></li>
-  <li><span>Hosting</span> <span>Self-hosted, NVIDIA RTX 4060</span></li>
+  <li><span>Data</span> <span>GDELT Global Article List and Global Knowledge Graph</span></li>
+  <li><span>Storage</span> <span>DuckDB and SQLite</span></li>
+  <li><span>Keyword matching</span> <span>Aho-Corasick via pyahocorasick</span></li>
+  <li><span>Semantic search</span> <span>Local nomic-embed-text embeddings and FAISS</span></li>
+  <li><span>Scheduled briefings</span> <span>{% if model %}{{ model }} via {% endif %}self-hosted LiteLLM gateway</span></li>
+  <li><span>Web app</span> <span>Flask and Waitress</span></li>
 </ul>
 
 <h2 id="privacy">Reader privacy</h2>
-<p>We keep dashboard pageviews and feed opens for up to 30 days to understand which briefings people read and how they use the feed. We keep at most 100,000 records in total, removing the oldest first. We record the time, page type, topic, time range, briefing, referring hostname, browser user agent, screen width, time zone and available country, region and city. We strip page identifiers, query strings and fragments and discard the rest of the referring URL.</p>
-<p>We count visits using a one-way hash of your IP address that changes at midnight UTC. The analytics table stores only the hash. We use the address from our local Cloudflare tunnel when available and otherwise use the connecting address. An hourly job removes expired records. Older records with full URLs and stable hashes expire on the same schedule.</p>
+<p>We use dashboard pageviews and feed opens to understand what people read. We keep up to 100,000 of these records for up to 30 days, removing the oldest first. An hourly job clears expired records.</p>
+<p>These records include the time, page type, topic, time range, briefing, referring hostname, browser user agent, screen width, time zone and available country, region and city. We strip page identifiers, query strings and fragments and discard the rest of the referring URL.</p>
+<p>For visitor counts we store a one-way hash of the IP address that changes at midnight UTC. We use the address from our local Cloudflare tunnel when available and otherwise use the connecting address. Older records with full URLs and stable hashes expire on the same schedule.</p>
 
 <h2>Built by</h2>
 <p><strong>Sidd Nambiar</strong> — decision scientist by day; this is the hobby version of the same discipline. The mistakes are mine.</p>
@@ -57,11 +55,11 @@
 <p>GDELT Monitor is free to read. The hardware sits in my house and the AI bills are mine — if the site helped you follow a story, you can <a href="https://ko-fi.com/gdeltmonitor" target="_blank" rel="noopener">leave a tip on Ko-fi</a>. Tips go straight to server and model costs.</p>
 
 <h2>Leave a note</h2>
-<p>If you use this, or it broke, or you want something it doesn't do yet — tell me. Goes straight to me; nothing else happens with it.</p>
+<p>Tell me what worked, what broke or what you’d like to see. I receive your note and any contact details you include. The site stores these with the time, your browser user agent and a daily IP hash used to limit spam.</p>
 <form id="noteForm" class="note-form" autocomplete="off">
-  <textarea id="noteText" maxlength="2000" rows="4" required
+  <textarea id="noteText" aria-label="Your note" maxlength="2000" rows="4" required
             placeholder="What's on your mind?"></textarea>
-  <input type="text" id="noteContact" maxlength="200"
+  <input type="text" id="noteContact" aria-label="Email or handle for a reply (optional)" maxlength="200"
          placeholder="Email or handle, if you'd like a reply (optional)">
   <!-- honeypot: hidden from people, irresistible to bots -->
   <input type="text" id="noteWebsite" name="website" tabindex="-1"

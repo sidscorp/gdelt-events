@@ -849,13 +849,14 @@ def api_daily_archive():
     except (TypeError, ValueError):
         limit = 90
     before = (request.args.get("before") or "").strip() or None
-    page = daily_archive_page(view_id or None, limit, before)
+    selected = view_id if "view" in request.args else None
+    page = daily_archive_page(selected, limit, before)
     rows = page["rows"]
 
     def _href(recap_date, vid):
         return f"/daily/{recap_date}" + (f"?view={vid}" if vid else "")
 
-    return jsonify({"view": view_id or None,
+    return jsonify({"view": selected,
                     "recaps": [
                         {"recap_date": r["recap_date"],
                          "view": "" if r["view_id"] == "_all" else r["view_id"],

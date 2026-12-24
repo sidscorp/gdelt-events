@@ -104,7 +104,7 @@
     <span class="fda-panel-toggle" id="fdaPanelToggleLabel">&#9660; collapse</span>
   </button>
   <div id="fdaEventsList"><div style="padding:0.5rem 0.8rem; color:var(--text-tertiary); font-size:0.78rem;">Loading...</div></div>
-  <div class="fda-panel-foot">Straight from FDA feeds — not read by the AI briefing. Clearance IDs link to the FDA's own page; a firm name filters the news to it; click a row for the full text.</div>
+  <div class="fda-panel-foot">Device recalls, 510(k) clearances and enforcement records come from openFDA. The AI briefing uses news coverage and excludes this feed. Expand a row for details, follow a clearance link to the FDA or select a firm to filter the news.</div>
 </div>
 
 <section class="article-section" aria-labelledby="articleHeading">
@@ -125,7 +125,7 @@
 </div>
 
 <details id="sourceArticles" class="source-articles">
-  <summary id="sourceArticlesSummary" aria-live="polite">Explore articles{% if ssr_total %} · {{ "{:,}".format(ssr_total) }} articles{% endif %}</summary>
+  <summary id="sourceArticlesSummary" aria-live="polite">Explore articles{% if ssr_total %} · {{ "{:,}".format(ssr_total) }} {{ 'story' if ssr_total == 1 else 'stories' }}{% endif %}</summary>
   <div class="source-articles-body">
 <div id="mainFilters" class="filters">
   <div class="filter-group">
@@ -254,8 +254,8 @@
       <button id="myTopics" aria-pressed="false" disabled title="Star a topic to save it here">My topics</button>
       <button id="chartToggle" aria-pressed="false" aria-controls="viewsBar">7-day charts</button>
     </div>
-    <p class="topic-key"><span id="countWindow">Articles in 24h</span> · All languages<br>Trend compares 3h with the prior 24h average.</p>
-    <p class="topic-key" id="chartHelp" hidden>Articles/hour across all languages before grouping. Choose a day to open its articles. Use ← and → to move between days.</p>
+    <p class="topic-key"><span id="countWindow">Articles in 24h</span> · All languages<br>Trend compares the last 3h with the average 3h period over the prior 24h.</p>
+    <p class="topic-key" id="chartHelp" hidden>Articles/hour across all languages before grouping. Choose a day to open its articles with your filters applied. Use ← and → to move between days.</p>
     <p class="topic-key" id="activityError" role="status" hidden>Topic activity unavailable. Toggle charts to retry.</p>
     <div class="views-bar" id="viewsBar"></div>
   </div>
@@ -263,7 +263,7 @@
 </div>
 
 <footer>
-  <div>News data from the <a href="https://www.gdeltproject.org">GDELT Project</a> &middot; collected every 15 minutes</div>
+  <div>We check the <a href="https://www.gdeltproject.org">GDELT Project</a> for news every 15 minutes. Coverage can lag publication.</div>
   <div id="stats" class="feed-stats"></div>
   <div style="margin-top:0.3rem;">A hobby project by <a href="https://www.linkedin.com/in/siddnambiar" target="_blank" rel="noopener">Sidd Nambiar</a> &middot; pipeline &amp; site run on personal hardware; AI writing by a hosted open-weights model &middot; <a href="/methodology">how it works</a> &middot; <a href="https://ko-fi.com/gdeltmonitor" target="_blank" rel="noopener">tip jar</a></div>
   <div id="clockWidget" style="margin-top:0.5rem; display:flex; align-items:baseline; gap:0.4rem; justify-content:center;">
@@ -278,6 +278,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=35"></script>
-<script src="/static/js/markdown.js?v=39"></script>
+<script src="/static/js/dashboard.js?v=36"></script>
+<script src="/static/js/markdown.js?v=40"></script>
 {% endblock %}

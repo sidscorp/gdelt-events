@@ -197,6 +197,16 @@ def test_daily_generation_does_not_alter_now_continuity(users_db, client, monkey
 # 10. Archive visits: no generation, same canonical recap
 # ---------------------------------------------------------------------------
 
+def test_reader_sees_model_name_without_the_gateway_route(users_db, client):
+    key = seed_daily(users_db)
+    with sqlite3.connect(users_db) as con:
+        con.execute("UPDATE briefing_cache SET meta_json=? WHERE cache_key=?",
+                    (json.dumps({"model": "gateway/models/example-writer"}), key))
+    html = client.get(f"/daily/{COMPLETED}").get_data(as_text=True)
+    assert "example-writer" in html and "gateway/models" not in html
+    assert client.get(f"/api/daily?date={COMPLETED}").json["meta"]["model"] == "gateway/models/example-writer"
+
+
 def test_archive_visits_never_generate_and_return_the_same_recap(users_db, client, monkeypatch):
     seed_daily(users_db)
 
@@ -219,7 +229,8 @@ def test_archive_visits_never_generate_and_return_the_same_recap(users_db, clien
     assert page1.data == page2.data
     assert f"<title>Daily Recap · {COMPLETED} — GDELT Monitor</title>" in page1.get_data(as_text=True)
     assert b'data-utc="2026-11-21 01:40:00"' in page1.data
-    assert b"toLocaleTimeString" in page1.data
+    assert b"toLocaleString" in page1.data
+    assert b"day: 'numeric'" in page1.data and b"timeZoneName: 'short'" in page1.data
 
     archive = client.get("/api/daily_archive")
     assert archive.status_code == 200
@@ -333,6 +344,33 @@ def test_topic_only_date_links_to_the_topic_recap(users_db, client):
     assert 'href="/daily/%s?view=europe"' % COMPLETED in page
     assert 'href="/daily/%s"' % COMPLETED not in page, (
         "a topic-only date must not link to a global recap that does not exist")
+
+
+def test_global_filter_skips_newer_topic_only_dates(users_db, client):
+    seed_daily(users_db, view="europe", date=COMPLETED)
+    assert client.get("/api/daily_archive?limit=1&view=").json["recaps"] == []
+    # A state record without its saved briefing cannot serve a recap either.
+    orphan = seed_daily(users_db, view="_all", date=COMPLETED)
+    with sqlite3.connect(users_db) as con:
+        con.execute("DELETE FROM briefing_cache WHERE cache_key=?", (orphan,))
+    seed_daily(users_db, view="_all", date="2026-11-19")
+    seed_daily(users_db, view="asia", date="2026-11-19")
+    seed_daily(users_db, view="_all", date="2026-11-18")
+
+    every = client.get("/api/daily_archive?limit=1").json
+    assert every["recaps"][0]["view"] == "europe"
+    latest = client.get("/api/daily_archive?limit=1&view=").json
+    assert latest["view"] == ""
+    assert latest["next_before"] == "2026-11-19"
+    assert [(r["view"], r["recap_date"]) for r in latest["recaps"]] == [("", "2026-11-19")]
+    assert client.get("/api/daily?date=2026-11-19").status_code == 200
+    older = client.get("/api/daily_archive?limit=1&view=&before=2026-11-19").json
+    assert older["recaps"][0]["recap_date"] == "2026-11-18"
+    html = client.get("/daily?view=").get_data(as_text=True)
+    assert "<title>Recap archive · Global News" in html
+    assert html.count('class="recap-view-link"') == 2
+    assert 'href="/daily/2026-11-19"' in html
+    assert 'href="/daily/2026-11-20?view=europe"' not in html
 
 
 def test_twenty_views_on_one_date_is_one_archive_date(users_db, client):

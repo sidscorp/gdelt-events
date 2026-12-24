@@ -157,8 +157,9 @@ header h1 span { color: var(--accent-brand); }
 }
 #topicsCollapse:hover { color: var(--accent-brand); border-color: currentColor; background: var(--accent-soft); }
 @media (min-width: 60.0625rem) {
+  body:has(.dashboard-layout.topics-collapsed) { max-width: none; }
   .dashboard-layout.topics-collapsed { grid-template-columns: minmax(0, 1fr); }
-  .dashboard-layout.topics-collapsed #coverage { padding-right: 2.4rem; }
+  .dashboard-layout.topics-collapsed .coverage-nav { padding-right: 2.4rem; }
   .dashboard-layout.topics-collapsed .topics-resizer,
   .dashboard-layout.topics-collapsed #topics { display: none; }
   .dashboard-layout.topics-collapsed .topics-reveal {

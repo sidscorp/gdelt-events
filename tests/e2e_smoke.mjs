@@ -26,6 +26,42 @@ page.on('pageerror', (e) => ownFailures.push('pageerror: ' + e.message.slice(0, 
 
 const r = { url: TARGET };
 
+async function checkMobileNavigationWithoutScripts() {
+  const phone = await browser.newPage({
+    javaScriptEnabled: false,
+    viewport: { width: 320, height: 754 },
+  });
+  try {
+    await phone.goto(TARGET, { waitUntil: 'load' });
+    assert.ok(await phone.locator('#siteMenu').isHidden());
+    const nav = phone.getByRole('navigation', { name: 'Site' });
+    for (const name of ['Financials', 'About', 'Methodology']) {
+      await nav.getByRole('link', { name, exact: true }).click({ trial: true });
+    }
+  } finally {
+    await phone.close();
+  }
+}
+
+async function checkCoverageLists() {
+  const lists = page.locator('#briefingCoverage > details');
+  if (!await lists.count()) return 'No coverage data';
+  const considered = lists.nth(0);
+  const selected = lists.nth(1);
+  await selected.locator('summary').first().click();
+  await considered.locator('summary').first().press('Enter');
+  const first = await considered.locator(':scope > div').boundingBox();
+  const second = await selected.locator(':scope > div').boundingBox();
+  assert.ok(first && second && first.y + first.height <= second.y, 'Coverage lists must not overlap');
+  for (const list of [considered, selected]) {
+    const links = list.getByRole('link');
+    if (await links.count()) await links.first().click({ trial: true });
+  }
+  await selected.locator('summary').first().click();
+  await considered.locator('summary').first().click();
+  return true;
+}
+
 async function checkReadingOrder() {
   const latest = page.getByRole('tab', { name: 'Latest' });
   const recap = page.getByRole('tab', { name: 'Daily Recap' });
@@ -131,6 +167,9 @@ try {
   r.articlesAfter = await page.locator('#articleList li.article').count();
 
   r.briefingVisible = await page.locator('#briefingPanel').isVisible().catch(() => false);
+  r.coverageLists = await checkCoverageLists();
+  await checkMobileNavigationWithoutScripts();
+  r.mobileNavigationWithoutScripts = true;
   await checkDeepLinks();
   r.deepLinks = true;
 } catch (e) {

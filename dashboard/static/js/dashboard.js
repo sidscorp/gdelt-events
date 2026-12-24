@@ -102,10 +102,10 @@ function setBriefingCoverage(sources, quiet) {
   host.innerHTML =
     `<span class="coverage-label">Coverage:</span>` +
     `<details class="coverage-detail"><summary>${candidates.length} events considered</summary>` +
-      `<div class="coverage-popover"><strong>Ranked distinct events considered</strong><ul>${eventList(candidates)}</ul></div>` +
+      `<div class="coverage-list"><strong>Ranked distinct events considered</strong><ul>${eventList(candidates)}</ul></div>` +
     `</details>` +
     `<details class="coverage-detail"><summary>${selectedLabel}</summary>` +
-      `<div class="coverage-popover"><strong>${selectedHeading}</strong><ul>${eventList(selected)}</ul>` +
+      `<div class="coverage-list"><strong>${selectedHeading}</strong><ul>${eventList(selected)}</ul>` +
       (quiet ? '' : `<button type="button" class="coverage-more" onclick="showBriefingInfo()">See editorial reasons</button>`) + `</div>` +
     `</details>`;
 }
@@ -1521,6 +1521,9 @@ siteMenu.addEventListener('click', () => {
   setTopicMenu(false);
   siteMenu.setAttribute('aria-expanded', String(siteMenu.getAttribute('aria-expanded') !== 'true'));
 });
+// Keep server-rendered navigation links visible until both buttons work.
+topicMenu.hidden = false;
+siteMenu.hidden = false;
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || !topicMenu.offsetWidth || document.querySelector('dialog[open]')) return;
   for (const button of [topicMenu, siteMenu]) {
@@ -2151,7 +2154,8 @@ function toggleDarkMode() {
 }
 
 function syncThemeLabel() {
-  document.getElementById('themeBtn').textContent =
-    document.body.classList.contains('dark') ? 'Light mode' : 'Dark mode';
+  const button = document.getElementById('themeBtn');
+  button.textContent = document.body.classList.contains('dark') ? 'Light mode' : 'Dark mode';
+  button.hidden = false;
 }
 syncThemeLabel();

@@ -29,15 +29,21 @@ and 1,405 px down on a 390 px phone. The 19 charts added 133 Tab stops.
 Selecting a day could leave results collapsed and show `NaNh` as the time
 window. Each expanded chart now takes one Tab stop, and choosing a day opens
 the matching articles with exact UTC bounds and retains the reader's filters.
+Review caught two more access problems. The two Coverage lists could cover
+each other, so each now expands in its own row. The mobile header keeps its
+links visible until the menu handlers are ready.
 
 **How it was verified** — On isolated fixtures with workers disabled, the
 first news paragraph started at 229 px on 1280 × 841 and 197 px on 390 × 754.
 Both opening paragraphs fit. Chrome passed all 13 deep-link and chart steps,
 including the full Spanish headline at 320 × 754 after delayed briefing
 growth. Prose contrast measured 15.79:1 in light mode and 14.10:1 in dark.
-The first reload from a cached v52 candidate picked up v53 and its versioned
-assets. Playwright, JavaScript syntax checks and Ruff passed. Offline pytest
-passed 622 tests with one skip. Phone checks used Chrome touch emulation.
+Both Coverage lists worked in either opening order at 1280, 390 and 320 px.
+At both phone widths, Financials, About and Methodology opened with JavaScript
+disabled and with only the dashboard script blocked. Normal reloads upgraded
+cached candidates from v52 to v53 and v53 to v54. Playwright, JavaScript
+syntax checks and Ruff passed. Offline pytest passed 622 tests with one skip.
+Phone checks used Chrome touch emulation.
 
 **Files** — `dashboard/routes/pages.py`, dashboard templates for the base,
 index, About, Methodology, event and Daily pages, dashboard CSS, dashboard

@@ -18,7 +18,8 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=32">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=33">{% endblock %}
+{% block theme_toggle %}{% endblock %}
 {% block content %}
 <a class="skip-link" href="#coverage">Skip to briefing</a>
 <a class="skip-link" id="skipArticles" href="#articleHeading">Skip to articles</a>
@@ -27,8 +28,8 @@
 <header>
   <div class="header-row">
     <h1><a href="/"><img src="/static/favicon.svg?v=2" width="32" height="32" alt="">GDELT <span>Monitor</span></a></h1>
-    <button id="topicMenu" aria-expanded="false" aria-controls="topics">Topics</button>
-    <button id="siteMenu" aria-label="Menu" aria-expanded="false" aria-controls="navBar">
+    <button id="topicMenu" aria-expanded="false" aria-controls="topics" hidden>Topics</button>
+    <button id="siteMenu" aria-label="Menu" aria-expanded="false" aria-controls="navBar" hidden>
       <span aria-hidden="true"></span>
     </button>
     <nav id="navBar" class="header-nav" aria-label="Site">
@@ -37,7 +38,7 @@
       <a href="/methodology">Methodology</a>
       <a href="https://ko-fi.com/gdeltmonitor" target="_blank" rel="noopener">Tip jar</a>
       <span id="navAuth"></span>
-      <button class="theme-toggle" onclick="toggleDarkMode()" id="themeBtn">Dark mode</button>
+      <button class="theme-toggle" onclick="toggleDarkMode()" id="themeBtn" hidden>Dark mode</button>
     </nav>
   </div>
 </header>
@@ -277,6 +278,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=34"></script>
+<script src="/static/js/dashboard.js?v=35"></script>
 <script src="/static/js/markdown.js?v=39"></script>
 {% endblock %}

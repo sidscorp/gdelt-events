@@ -46,12 +46,12 @@ def con():
 
 def add(con, cid, status, topic="us", kind="generated", shadow=None,
         reviewed=None, created="datetime('now','-2 days')"):
+    reviewed_at = "datetime('now','-1 day')" if reviewed else "NULL"
     con.execute(
         f"INSERT INTO social_candidates (cluster_id, topic_name, title, status, "
         f"explanation_kind, review_decision, reviewed_at, created_at) "
-        f"VALUES (?,?,?,?,?,?,?, {created})",
-        (cid, topic, "t", status, kind, reviewed,
-         "2026-11-29 10:00:00" if reviewed else None))
+        f"VALUES (?,?,?,?,?,?, {reviewed_at}, {created})",
+        (cid, topic, "t", status, kind, reviewed))
     if shadow:
         con.execute("INSERT INTO social_shadow (cluster_id, decision, created_at) "
                     "VALUES (?,?, datetime('now'))", (cid, shadow))

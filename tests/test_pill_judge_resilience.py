@@ -52,7 +52,12 @@ def test_missing_or_empty_credential_fails_without_exposing_values(monkeypatch, 
     assert "credential is not configured" in str(caught.value)
 
 
-def test_configuration_failure_makes_no_network_attempt(monkeypatch, tmp_path):
+@pytest.fixture
+def judge_gateway(monkeypatch):
+    monkeypatch.setenv("GDELT_PILL_GATEWAY_URL", "https://gateway.invalid/v1/chat/completions")
+
+
+def test_configuration_failure_makes_no_network_attempt(monkeypatch, tmp_path, judge_gateway):
     _clear_credentials(monkeypatch, tmp_path)
     calls = []
     monkeypatch.setattr(
@@ -64,7 +69,7 @@ def test_configuration_failure_makes_no_network_attempt(monkeypatch, tmp_path):
     assert calls == []
 
 
-def test_authentication_failure_is_not_retried(monkeypatch):
+def test_authentication_failure_is_not_retried(monkeypatch, judge_gateway):
     monkeypatch.setattr(pill_eval, "_get_key", lambda: "secret")
     calls = []
 
@@ -79,7 +84,7 @@ def test_authentication_failure_is_not_retried(monkeypatch):
     assert len(calls) == 1
 
 
-def test_rate_limit_retries_then_succeeds(monkeypatch):
+def test_rate_limit_retries_then_succeeds(monkeypatch, judge_gateway):
     monkeypatch.setattr(pill_eval, "_get_key", lambda: "secret")
     calls = []
     sleeps = []
@@ -97,7 +102,7 @@ def test_rate_limit_retries_then_succeeds(monkeypatch):
     assert sleeps == [2.0]
 
 
-def test_invalid_gateway_json_is_a_response_error(monkeypatch):
+def test_invalid_gateway_json_is_a_response_error(monkeypatch, judge_gateway):
     monkeypatch.setattr(pill_eval, "_get_key", lambda: "secret")
 
     class BadResponse(_Response):

@@ -12,16 +12,15 @@ Usage:
 """
 
 import argparse
+import json
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import time
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
-from pathlib import Path
-
-import sys
 from pathlib import Path
 
 # Run as a script from anywhere: put the repo root on sys.path so the
@@ -39,7 +38,8 @@ from pipeline.pruner import prune
 def setup_logging() -> None:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     handler = RotatingFileHandler(
-        LOG_DIR / "ingest.log", maxBytes=5 * 1024 * 1024, backupCount=3
+        LOG_DIR / "ingest.log", maxBytes=5 * 1024 * 1024, backupCount=3,
+        errors="backslashreplace",
     )
     handler.setFormatter(logging.Formatter(
         "%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -61,6 +61,7 @@ INGEST_TASK_TIME_LIMIT_S = 600.0
 INGEST_CYCLE_TARGET_S = 540.0
 INGEST_LOCK_RESERVE_S = 240.0
 INGEST_LOCK_WAIT_WANT_S = 240.0
+FDA_EVENTS_TIMEOUT_S = 180.0
 DEFER_EXIT_CODE = 3  # non-zero: a deferral is not success (see #42)
 
 
@@ -196,6 +197,47 @@ def print_status() -> None:
     con.close()
 
 
+def _fda_diagnostics(stderr: bytes | None) -> str:
+    # Include the last phase reached even on a native exit with no traceback.
+    return (stderr or b"")[-4096:].decode("utf-8", errors="replace").strip()
+
+
+def _run_fda_events(cycle_started: float) -> None:
+    """Keep a DuckDB fail-fast or a stalled OpenFDA request inside the worker."""
+    log = logging.getLogger("gdelt_ingest")
+    remaining = INGEST_CYCLE_TARGET_S - (time.monotonic() - cycle_started)
+    timeout = min(FDA_EVENTS_TIMEOUT_S, remaining)
+    if timeout <= 0:
+        log.warning("FDA events skipped (non-fatal): cycle time budget exhausted")
+        return
+
+    log.info("FDA events starting (timeout %.1fs)", timeout)
+    python = sys.executable
+    env = os.environ.copy()
+    if sys.platform == "win32" and python != sys._base_executable:
+        # As in multiprocessing.popen_spawn_win32, target the interpreter
+        # directly so a timeout kills the writer, bypassing the venv launcher.
+        env["__PYVENV_LAUNCHER__"] = python
+        python = sys._base_executable
+    try:
+        result = subprocess.run(
+            [python, "-X", "utf8", "-m", "pipeline.fda_events",
+             "--db-path", str(DB_PATH.resolve())],
+            cwd=_REPO_ROOT, env=env, capture_output=True, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        log.error("FDA events timed out after %.1fs (non-fatal): %s",
+                  timeout, _fda_diagnostics(exc.stderr))
+        return
+
+    if result.returncode:
+        log.error("FDA events failed (non-fatal), exit %d (0x%08X): %s",
+                  result.returncode, result.returncode & 0xFFFFFFFF,
+                  _fda_diagnostics(result.stderr))
+        return
+    log.info("FDA events complete: %s", json.loads(result.stdout))
+
+
 def run_ingest(force_prune: bool = False, prune_days: int | None = None) -> None:
     log = logging.getLogger("gdelt_ingest")
 
@@ -305,19 +347,8 @@ def run_ingest(force_prune: bool = False, prune_days: int | None = None) -> None
             except Exception:
                 log.exception("Failed to write data_version.txt (non-fatal)")
 
-        # FDA regulatory events — polls OpenFDA API every 6 hours.
-        # Non-fatal: dashboard view shows cached events if this fails.
-        now_for_fda = datetime.now()
-        if now_for_fda.hour % 6 == 0:
-            try:
-                from pipeline.fda_events import ingest_fda_events
-                fda_ev_summary = ingest_fda_events()
-                log.info("FDA events: %s", fda_ev_summary)
-            except Exception:
-                log.exception("FDA events ingest failed (non-fatal)")
-
-                # Prune: daily or forced
-        now = datetime.now(tz=None)
+        # Decide both schedules in local time before either job can cross a boundary.
+        now = datetime.now()
         should_prune = force_prune or now.hour == 0 and now.minute < 15
         if should_prune:
             is_sunday = now.weekday() == 6
@@ -331,6 +362,16 @@ def run_ingest(force_prune: bool = False, prune_days: int | None = None) -> None
             refresh(DB_PATH)
         except Exception:
             log.exception("Topic activity refresh failed (non-fatal)")
+
+        # Keep the ingest PID lock until the optional writer has exited. Prune
+        # and the snapshot are already complete even if the worker dies in DuckDB.
+        if now.hour % 6 == 0:
+            try:
+                _run_fda_events(cycle_started)
+            except Exception:
+                log.exception("FDA events failed (non-fatal)")
+
+        log.info("Ingest complete in %.1fs", time.monotonic() - cycle_started)
 
     except DbLockTimeout as exc:
         # A held database is not a failure: it is a named deferral. The next cycle

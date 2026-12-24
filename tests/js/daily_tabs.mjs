@@ -71,9 +71,15 @@ const context = {
       });
     }
     if (mode === 'empty') return response(200, { recaps: [] });
-    const view = new URLSearchParams(String(url).split('?')[1]).get('view') || '';
+    const view = new URLSearchParams(String(url).split('?')[1]).get('view');
+    if (view === null) {
+      // The unfiltered archive's newest date only has a Europe recap.
+      return response(200, { recaps: [{
+        view: 'europe', recap_date: '2026-11-25', href: '/daily/2026-11-25?view=europe',
+      }] });
+    }
     return response(200, { recaps: [{
-      recap_date: '2026-11-24', article_count: 2,
+      view, recap_date: '2026-11-24', article_count: 2,
       href: '/daily/2026-11-24' + (view ? '?view=' + encodeURIComponent(view) : ''),
     }] });
   },
@@ -149,6 +155,14 @@ mode = 'error';
 await daily.listeners.click();
 assert.match(el('dailyRecapSubtitle').textContent, /unavailable/);
 assert.match(el('dailyRecapBody').innerHTML, /could not be loaded.*Select Daily Recap again to retry/s);
+
+mode = 'ok';
+await daily.listeners.click();
+assert.equal(requests.at(-2).url, '/api/daily_archive?limit=1&view=');
+assert.equal(requests.at(-1).url, '/api/daily?date=2026-11-24');
+assert.equal(el('dailyRecapFullPage').href, '/daily/2026-11-24');
+assert.equal(el('dailyRecapArchive').href, '/daily?view=');
+assert.match(el('dailyRecapBody').innerHTML, /Global.*CITES:1/is);
 
 process.stdout.write(JSON.stringify({
   requests: cachedRequests,

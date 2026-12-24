@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
+import duckdb
 from flask import Blueprint, render_template, current_app, request, Response
 
 from db import get_db
@@ -153,7 +154,7 @@ def _md_inline(s, sources):
             return m.group(0)
         count = src.get("n_sources")
         cnt = (
-            f" · {int(count)} sources"
+            f" · {int(count)} articles"
             if type(count) in (int, float) and 1 < count <= 2**53 - 1 and count == int(count)
             else ""
         )
@@ -345,7 +346,8 @@ def daily_archive_page():
     before = (request.args.get("before") or "").strip() or None
     from briefing import daily_archive_page as archive_page
     from pipeline.prewarm_briefings import CURATED_VIEWS
-    page = archive_page(view_id or None, 90, before)
+    selected = view_id if "view" in request.args else None
+    page = archive_page(selected, 90, before)
     rows = page["rows"]
 
     def _href(recap_date, vid):
@@ -355,7 +357,7 @@ def daily_archive_page():
     for r in rows:
         vid = "" if r["view_id"] == "_all" else r["view_id"]
         groups.setdefault(r["recap_date"], []).append(
-            {"view": vid, "article_count": r.get("article_count"),
+            {"view": vid, "label": _view_label(vid), "article_count": r.get("article_count"),
              "href": _href(r["recap_date"], vid)})
     days = []
     for date, recaps in groups.items():
@@ -370,7 +372,7 @@ def daily_archive_page():
     return render_template(
         "daily_archive.html",
         view_id=view_id,
-        selected=request.args.get("view"),
+        selected=selected,
         views=views,
         view_label=_view_label(view_id),
         days=days,
@@ -378,7 +380,7 @@ def daily_archive_page():
         date_count=len(page["dates"]),
         has_more=page["has_more"],
         next_before=page["next_before"],
-        canonical=f"{CANON_BASE}/daily" + (f"?view={view_id}" if request.args.get("view") is not None else ""),
+        canonical=f"{CANON_BASE}/daily" + (f"?view={view_id}" if selected is not None else ""),
     )
 
 
@@ -407,7 +409,7 @@ def daily_recap_page(recap_date):
         return render_template(
             "daily_recap.html", recap_date=recap_date, recap=None, view_id=view_id,
             view_label=_view_label(view_id),
-            error="No canonical recap exists for that date and view yet.",
+            error="No recap is available for this date and topic.",
             state=state.get("state"),
             canonical=f"{CANON_BASE}/daily/{recap_date}" + (f"?view={view_id}" if view_id else ""),
         ), 404
@@ -419,7 +421,7 @@ def daily_recap_page(recap_date):
         "generated_at": generated_at,
         "utc_start": start_ts,
         "utc_end": end_ts,
-        "model": meta.get("model"),
+        "model": (meta.get("model") or "").rsplit("/", 1)[-1],
         "n_candidates": meta.get("n_candidates"),
         "sources": sources,
     }
@@ -622,27 +624,35 @@ def event_detail(cluster_id):
 def _doc_facts():
     facts = {}
     try:
-        from briefing import (BRIEFING_MODEL, BRIEFING_EVENT_LIMIT,
-                              BRIEFING_CANDIDATE_LIMIT,
-                              NOW_FRESH_S, NOW_LOOKBACK_H, NOW_MAX_ITEMS,
-                              NOW_CONTINUING_MAX, DAILY_MAX_ITEMS)
-        from pipeline.prewarm_briefings import DAILY_LAG_S
+        from briefing import BRIEFING_MODEL, BRIEFING_CANDIDATE_LIMIT, DAILY_MAX_ITEMS, NOW_LOOKBACK_H
+        from briefing_evidence import MAX_STORIES
+        from pipeline.prewarm_briefings import (
+            CADENCE_HOURS, DAILY_LAG_S, PRIORITY_VIEWS, SECONDARY_CADENCE_HOURS,
+        )
+        from routes.api_briefing import NOW_WINDOW_H, NOW_WIDENED_H
+
         facts["model"] = BRIEFING_MODEL.rsplit("/", 1)[-1]
-        facts["event_limit"] = BRIEFING_EVENT_LIMIT
         facts["candidate_limit"] = BRIEFING_CANDIDATE_LIMIT
-        facts["now_cadence_h"] = NOW_FRESH_S // 3600
+        facts["priority_views"] = [_view_label(v) for v in PRIORITY_VIEWS]
+        facts["now_cadence_h"] = CADENCE_HOURS
+        facts["secondary_cadence_h"] = SECONDARY_CADENCE_HOURS
         facts["now_lookback_h"] = NOW_LOOKBACK_H
-        facts["now_max_items"] = NOW_MAX_ITEMS
-        facts["now_continuing_max"] = NOW_CONTINUING_MAX
+        facts["now_window_h"] = NOW_WINDOW_H
+        facts["now_widened_h"] = NOW_WIDENED_H
+        facts["now_max_items"] = MAX_STORIES
         facts["daily_max_items"] = DAILY_MAX_ITEMS
         facts["daily_lag_min"] = DAILY_LAG_S // 60
     except Exception:
         pass
     try:
-        from importance import IMP_W_COVERAGE, IMP_W_VELOCITY, IMP_W_RECENCY
+        from importance import (
+            IMP_MIN_SPAN_H, IMP_TAU_HOURS, IMP_W_COVERAGE, IMP_W_VELOCITY, IMP_W_RECENCY,
+        )
         facts["w_coverage"] = IMP_W_COVERAGE
         facts["w_velocity"] = IMP_W_VELOCITY
         facts["w_recency"] = IMP_W_RECENCY
+        facts["velocity_min_minutes"] = round(IMP_MIN_SPAN_H * 60)
+        facts["recency_decay_h"] = IMP_TAU_HOURS
     except Exception:
         pass
     try:
@@ -653,9 +663,7 @@ def _doc_facts():
         facts["view_groups"] = by_group
     except Exception:
         pass
-    # The judge is a DIFFERENT model from the briefing writer. The page used to
-    # render BRIEFING_MODEL for both; that was only correct by coincidence and
-    # would have gone quietly wrong the first time either was repointed.
+    # The judge and writer have independently configured gateway aliases.
     try:
         import sys as _sys
         from pathlib import Path as _Path
@@ -676,13 +684,14 @@ def _doc_facts():
 # are measurements rather than constants — and stale ones are worse than none:
 # the "75-94%" figure survived six weeks during which the judge was not running
 # at all. Read them from the newest pill_eval report so the page states what was
-# last actually measured, and degrades to the template defaults if none exists.
+# last actually measured. Omit scores if no measurements are available.
 def _pill_precision_facts(report_dir=None):
     out = {}
     try:
         from _paths import DATA_DIR
         from pipeline.pill_eval import PILL_INTENTS
         reports = sorted((report_dir or DATA_DIR / "pill_eval").glob("*.json"))
+        names = {v["tag_category"]: v["name"] for v in VIEWS if v.get("tag_category")}
         latest = {}
         for path in reports:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -695,7 +704,7 @@ def _pill_precision_facts(report_dir=None):
                 # each category independently instead of hiding every other pill.
                 latest[cat] = {
                     "category": cat,
-                    "name": cat.replace("__v2", "").replace("_", " ").title(),
+                    "name": names.get(cat, cat.replace("__v2", "").replace("_", " ").title()),
                     "precision": row["precision"],
                     "pct": f"{round(row['precision'] * 100)}%",
                     "n": row.get("sampled") or data.get("n"),
@@ -759,7 +768,8 @@ def _storage_facts():
                 "storage_earliest": first.strftime("%Y-%m-%d"),
                 "storage_latest": last.strftime("%Y-%m-%d"),
             })
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, duckdb.Error):
+        # A new database may not have a GKG table yet.
         pass
     finally:
         con.close()

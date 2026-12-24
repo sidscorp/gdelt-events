@@ -66,15 +66,14 @@ async function doSearch(page) {
 
 function renderResults(data) {
   const meta = document.getElementById('metaBar');
-  const t = data.timing_ms || {};
-  meta.innerHTML =
-    `${data.total.toLocaleString()} results · page ${data.page} of ${data.pages}` +
-    `<span>FAISS ${t.faiss}ms · DB ${t.db}ms</span>`;
+  meta.textContent = data.total
+    ? `${data.total.toLocaleString()} ${data.total === 1 ? 'result' : 'results'} · page ${data.page} of ${data.pages}`
+    : 'No results';
   meta.style.display = 'flex';
 
   const results = document.getElementById('results');
   if (data.articles.length === 0) {
-    results.innerHTML = '<div class="empty">No matches found in this time range. Try expanding the time range or rephrasing your query.</div>';
+    results.innerHTML = '<div class="empty">Try changing the filters or describing your topic another way.</div>';
     document.getElementById('pagination').style.display = 'none';
     return;
   }

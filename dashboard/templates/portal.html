@@ -3,7 +3,7 @@
 {% block page_css %}<link rel="stylesheet" href="/static/css/portal.css">{% endblock %}
 {% block content %}
 <h1>My Monitoring Pills</h1>
-<p class="subtitle">Create custom filters to track any topic across 25M+ global news articles</p>
+<p class="subtitle">A pill is a custom topic filter. Follow articles using a list of keywords or a description of your topic.</p>
 
 <h2>Create New Pill</h2>
 <div class="create-form">
@@ -13,42 +13,42 @@
     <button onclick="setType('semantic')">Semantic</button>
   </div>
 
-  <label>Pill Name</label>
+  <label for="pillName">Pill name</label>
   <input type="text" id="pillName" placeholder="e.g. Semiconductor Supply, Pharma M&A, Energy Markets" maxlength="100">
 
   <div id="keywordFields">
-    <label>Keywords</label>
+    <label for="pillKeywords">Keywords</label>
     <textarea id="pillKeywords" placeholder="chip, semiconductor, TSMC, fab, wafer, silicon, foundry, chipmaker"></textarea>
-    <div class="hint">Comma-separated. Articles matching any keyword in their title or description will be captured. Min 2, max 200.</div>
+    <div class="hint">Enter 2 to 200 keywords separated by commas. Any keyword can match a headline. You can also include article descriptions.</div>
     <label style="display:flex;align-items:center;gap:0.4rem;text-transform:none;letter-spacing:0;margin-top:0.5rem;">
       <input type="checkbox" id="pillScanDesc" checked> Also scan article descriptions (recommended)
     </label>
   </div>
 
   <div id="semanticFields" style="display:none;">
-    <label>Description</label>
+    <label for="pillDescription">Description (10 to 2,000 characters)</label>
     <textarea id="pillDescription" placeholder="Articles about geopolitical tensions affecting international trade routes, particularly in the South China Sea and Strait of Hormuz, including naval exercises, shipping disruptions, and diplomatic responses" style="height:90px;"></textarea>
-    <div class="hint">Describe what you want to monitor in natural language. Articles are matched by meaning, not exact keywords. Be specific about the topic, context, and what makes an article relevant.</div>
+    <div class="hint">Describe what makes an article relevant. Semantic matching compares your description with indexed articles by meaning.</div>
     <div class="threshold-row">
-      <label style="margin:0;min-width:fit-content;">Sensitivity</label>
-      <input type="range" id="pillThreshold" min="40" max="70" value="55" oninput="updateThreshold()">
+      <label for="pillThreshold" style="margin:0;min-width:fit-content;">Threshold</label>
+      <input type="range" id="pillThreshold" min="45" max="80" value="55" oninput="updateThreshold()">
       <span class="threshold-val" id="thresholdDisplay">0.55</span>
     </div>
-    <div class="hint">Lower = more articles (broader match), higher = fewer articles (stricter match). 0.55 is a good default. 0.50 for broad monitoring, 0.60+ for high precision.</div>
-    <label>Time Range</label>
+    <div class="hint">Lower the threshold for broader matches. Raise it to require closer matches.</div>
+    <label for="pillScanDays">Initial scan</label>
     <select id="pillScanDays" style="font-family:inherit;font-size:0.85rem;padding:0.35rem;border:1px solid var(--border);background:#fff;width:auto;">
-      <option value="3">Last 3 days (~15 min)</option>
-      <option value="7" selected>Last 7 days (~2 hours)</option>
-      <option value="14">Last 14 days (~4 hours)</option>
-      <option value="30">Last 30 days (~8 hours)</option>
-      <option value="60">Full corpus / 60 days (~20 hours)</option>
+      <option value="3">Last 3 days</option>
+      <option value="7" selected>Last 7 days</option>
+      <option value="14">Last 14 days</option>
+      <option value="30">Last 30 days</option>
+      <option value="60">Last 60 days</option>
     </select>
-    <div class="hint">How far back to scan. Longer ranges find more articles but take longer to build. New articles are tagged automatically going forward.</div>
+    <div class="hint">Choose how far back to look for indexed articles. New articles are checked automatically after setup.</div>
   </div>
 
-  <button onclick="createPillFromPortal()">Create Pill</button>
-  <div id="createError"></div>
-  <div id="createSuccess"></div>
+  <button id="createPill" onclick="createPillFromPortal()">Create Pill</button>
+  <div id="createError" role="alert"></div>
+  <div id="createSuccess" role="status"></div>
 </div>
 
 <h2>Your Pills</h2>
@@ -67,7 +67,7 @@
       {{ p.article_count or 0 }} articles matched
       {% if p.elapsed_seconds %} · built in {{ "%.0f"|format(p.elapsed_seconds) }}s{% endif %}
       {% if p.last_built_at %} · last built {{ p.last_built_at[:16] }}{% endif %}
-      {% if (p.pill_type or 'keyword') == 'semantic' and p.similarity_threshold %} · threshold {{ "%.2f"|format(p.similarity_threshold) }} · {{ p.scan_days or 7 }}d range{% endif %}
+      {% if (p.pill_type or 'keyword') == 'semantic' and p.similarity_threshold %} · threshold {{ "%.2f"|format(p.similarity_threshold) }} · {{ p.scan_days or 7 }}-day initial scan{% endif %}
     </div>
     {% if p.job_status == 'running' and p.progress_pct is not none %}
     <div class="progress-bar"><div class="progress-fill" style="width:{{ p.progress_pct }}%"></div></div>
@@ -105,4 +105,4 @@
   </form>
 </div>
 {% endblock %}
-{% block scripts %}<script src="/static/js/portal.js?v=2"></script>{% endblock %}
+{% block scripts %}<script src="/static/js/portal.js?v=3"></script>{% endblock %}

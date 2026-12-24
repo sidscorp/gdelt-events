@@ -31,7 +31,9 @@ function articleLanguageLabel() {
 function updateSourceSummary(total) {
   const el = document.getElementById('sourceArticlesSummary');
   if (!el) return;
-  const count = Number.isFinite(total) ? `${total.toLocaleString()} ${total === 1 ? 'article' : 'articles'}` : 'Explore articles';
+  const grouped = state.order === 'importance' && !requiresDateOrder(state);
+  const unit = grouped ? (total === 1 ? 'story' : 'stories') : (total === 1 ? 'article' : 'articles');
+  const count = Number.isFinite(total) ? `${total.toLocaleString()} ${unit}` : 'Explore articles';
   el.textContent = `${count} · ${articleWindowLabel()} · ${articleLanguageLabel()}`;
 }
 function openSourceArticles() {
@@ -81,7 +83,7 @@ function setBriefingCoverage(sources, quiet) {
   const selected = candidates.filter(s => s.chosen);
   const eventList = rows => rows.map(s => {
     const outlet = esc(typeof s.outlet === 'string' && s.outlet || 'source');
-    const count = s.report_label || (s.n_sources > 1 ? `${s.n_sources} sources` : '');
+    const count = s.report_label || (s.n_sources > 1 ? `${s.n_sources} articles` : '');
     const sourcesLabel = count ? ` · ${esc(count)}` : '';
     const link = renderBriefingSource(s, 'Untitled event');
     const latest = Array.isArray(s.latest_coverage) ? s.latest_coverage : [];
@@ -627,11 +629,11 @@ function renderArticle(a, rank = 0) {
     const detail = a.inclusion.detail || '';
     if (via === 'judge') {
       const [verdict, sim] = detail.split('|');
-      whyBadge = `<span class="why-badge" title="An LLM judge (gpt-oss-120b) read this article and judged it ${esc(verdict || 'relevant')} to this topic${sim ? ' (semantic similarity ' + esc(sim) + ')' : ''}. See /methodology.">&#10003; AI-judged: ${esc(verdict || 'relevant')}</span>`;
+      whyBadge = `<span class="why-badge" title="An AI judge assessed the headline and available description for relevance to this topic${sim ? ' (semantic similarity ' + esc(sim) + ')' : ''}.">&#10003; AI-judged: ${esc(verdict || 'relevant')}</span>`;
     } else if (via === 'semantic') {
       whyBadge = `<span class="why-badge" title="Matched this pill's description by meaning (cosine similarity ${esc(detail)}). See /methodology.">semantic match ${esc(detail)}</span>`;
     } else {
-      whyBadge = `<span class="why-badge" title="Matched via ${esc(via)}: '${esc(detail)}'. Newly-ingested articles are AI-judged within ~15 minutes; non-English articles keep keyword matching. See /methodology.">${esc(via)}: ${esc(detail)}</span>`;
+      whyBadge = `<span class="why-badge" title="Matched via ${esc(via)}: '${esc(detail)}'. Matches can appear before AI review or without it.">${esc(via)}: ${esc(detail)}</span>`;
     }
   }
 
@@ -890,7 +892,7 @@ let _dailyRecapGeneration = 0;
 
 function _dailyViewKey(view) { return view || '_all'; }
 function _dailyArchiveHref(view) {
-  return '/daily' + (view ? '?view=' + encodeURIComponent(view) : '');
+  return '/daily?view=' + encodeURIComponent(view || '');
 }
 function _previousUTCRecapDate() {
   const d = new Date();
@@ -988,19 +990,19 @@ async function _loadDailyRecap(view) {
     '<p class="daily-recap-status">Loading the latest recap…</p>';
   try {
     const archiveResp = await fetch(
-      '/api/daily_archive?limit=1' + (view ? '&view=' + encodeURIComponent(view) : ''),
+      '/api/daily_archive?limit=1&view=' + encodeURIComponent(view || ''),
       { signal: controller.signal });
     const archive = await archiveResp.json();
     if (!current()) return;
     if (!archiveResp.ok) throw new Error(archive.error || 'The Daily archive could not be loaded.');
-    if (!archive.recaps || !archive.recaps.length) {
+    const latest = archive.recaps?.find(recap => recap.view === (view || ''));
+    if (!latest) {
       document.getElementById('dailyRecapSubtitle').textContent =
         'Previous completed UTC day · no recap yet';
       document.getElementById('dailyRecapBody').innerHTML =
         '<p class="daily-recap-status">There is no Daily Recap for this topic yet. Read Latest or browse the archive below.</p>';
       return;
     }
-    const latest = archive.recaps[0];
     const params = new URLSearchParams({ date: latest.recap_date });
     if (view) params.set('view', view);
     const resp = await fetch('/api/daily?' + params, { signal: controller.signal });
@@ -1068,17 +1070,30 @@ async function showBriefingInfo() {
     data = await resp.json();
     if (!resp.ok) throw new Error(data.error || 'no meta');
   } catch (err) {
-    alert('No generation details available yet — open the briefing first. (' + err.message + ')');
+    alert('Briefing details are currently unavailable.');
     return;
   }
   const m = data.meta || {};
-  const age = data.age_s != null ? (data.age_s < 90 ? `${data.age_s}s ago` : `${Math.round(data.age_s / 60)}m ago`) : '?';
+  const model = typeof m.model === 'string' ? m.model.split('/').pop() : '';
+  const schedule = m.cache_ttl_s > 0 ? `Scheduled every ${m.cache_ttl_s / 3600} hours` : '';
+  const details = [
+    data.generated_at && `Generated ${esc(data.generated_at)} UTC`,
+    schedule,
+    model && `Requested model ${esc(model)}`,
+  ].filter(Boolean).join(' · ');
+  const baseline = m.baseline_generated_at || m.baseline_observed_at;
+  let comparison = '';
+  if (m.delta_mode === 'since' && m.baseline_kind === 'headlines') {
+    comparison = `The writer compared this coverage with headlines from the previous update${baseline ? ' generated ' + esc(baseline) + ' UTC' : ''}. This comparison can miss changes.`;
+  } else if (m.delta_mode === 'since' && baseline) {
+    comparison = `This update compares coverage with an earlier snapshot from ${esc(m.baseline_observed_at || baseline)} UTC.`;
+  } else if (m.delta_mode === 'asof') {
+    comparison = 'Without a recent comparison, this briefing describes the situation at the time of writing.';
+  }
   const sources = briefingSourceRows(data.sources);
   const srcRows = sources.map(s =>
     `<tr><td style="text-align:right;color:var(--text-tertiary);padding-right:.5rem;">${esc(String(s.n ?? ''))}</td>` +
-    `<td style="padding-right:.5rem;white-space:nowrap;color:var(--accent-brand);">${esc(String(s.n_sources || 1))}&times;</td>` +
-    `<td style="padding-right:.5rem;white-space:nowrap;color:var(--text-tertiary);">${esc(String(s.discovery || ''))}` +
-    (s.new_coverage_count ? ` +${esc(String(s.new_coverage_count))}` : '') + `</td>` +
+    `<td style="padding-right:.5rem;color:var(--accent-brand);">${esc(s.report_label || (s.n_sources ? s.n_sources + (s.n_sources === 1 ? ' article' : ' articles') : ''))}</td>` +
     `<td>${renderBriefingSource(s)}</td></tr>`
   ).join('');
   const cont = (m.continuity_titles || []).map(t => `<li>${esc(t)}</li>`).join('');
@@ -1095,57 +1110,48 @@ async function showBriefingInfo() {
   };
   const vd = (ed && ed.verdicts) || [];
   const PICKED = ['new', 'material', 'continuing'];
-  const SECTION_LABEL = {new: 'newly discovered', material: 'material development', continuing: 'continuing'};
+  const SECTION_LABEL = {new: 'New', material: 'Material update', continuing: 'Ongoing'};
   const chosenRows = vd.filter(v => PICKED.includes(v.verdict)).map(v =>
     `<li><strong>[${v.n}] ${esc(SECTION_LABEL[v.verdict] || v.verdict)}</strong> — ${esc(v.title || titleOf(v.n))}` +
     (v.reason ? `<br><span style="color:var(--text-tertiary);">${esc(v.reason)}</span>` : '') +
     `</li>`).join('');
   const rejectedByGate = ((ed && ed.rejected) || []).map(r =>
     `<li><strong>[${r.n}]</strong> ${esc(r.title || titleOf(r.n))}` +
-    `<br><span style="color:var(--text-tertiary);">wanted ${esc(r.wanted)} — blocked: ${esc(r.why)}</span></li>`
+    `<br><span style="color:var(--text-secondary);">${esc(r.why)}</span></li>`
   ).join('');
   const rejectedRows = vd.filter(v => v.verdict === 'not_news').map(v =>
     `<li><strong>[${v.n}]</strong> ${esc(v.title || titleOf(v.n))}` +
-    (v.reason ? `<br><span style="color:var(--text-tertiary);">not a news article &mdash; ${esc(v.reason)}</span>` : '') +
+    (v.reason ? `<br><span style="color:var(--text-secondary);">${esc(v.reason)}</span>` : '') +
     `</li>`).join('');
-  const judgedNs = new Set(vd.map(v => v.n));
+  const judgedNs = new Set([...vd, ...(ed?.rejected || [])].map(v => v.n));
   const passed = sources.filter(s => !s.chosen && !judgedNs.has(s.n));
   const passedRows = passed.map(s =>
     `<li><strong>[${esc(String(s.n ?? ''))}]</strong> ${esc(briefingSourceTitle(s))}</li>`).join('');
   const editorBlock = !ed ? '' : (
     ed.fell_back
-      ? `<p style="color:var(--text-tertiary);">The editor call failed, so only deterministically newly-discovered stories were used; no older story could enter “newly discovered” or “material developments”.</p>`
-      : `<p><strong>Editorial selection:</strong> ${ed.n_candidates} candidates considered, ${ed.n_chosen} placed in a section.</p>` +
-        (chosenRows ? `<details open><summary style="cursor:pointer;">Chosen, and which section (${vd.filter(v => PICKED.includes(v.verdict)).length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${chosenRows}</ul></details>` : '') +
-        (rejectedByGate ? `<details><summary style="cursor:pointer;">Temporal gates blocked (${((ed && ed.rejected) || []).length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${rejectedByGate}</ul></details>` : '') +
-        (rejectedRows ? `<details><summary style="cursor:pointer;">Rejected as not news (${vd.filter(v => v.verdict === 'not_news').length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${rejectedRows}</ul></details>` : '') +
+      ? '<p>The automated editor was unavailable. The system used its fallback selection rules.</p>'
+      : `<p><strong>Editorial selection</strong> · ${ed.n_chosen} of ${ed.n_candidates} candidate events selected.</p>` +
+        (chosenRows ? `<details open><summary style="cursor:pointer;">Selected stories and reasons</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${chosenRows}</ul></details>` : '') +
+        (rejectedByGate ? `<details><summary style="cursor:pointer;">Removed after further checks (${ed.rejected.length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${rejectedByGate}</ul></details>` : '') +
+        (rejectedRows ? `<details><summary style="cursor:pointer;">Passed over by the editor (${vd.filter(v => v.verdict === 'not_news').length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${rejectedRows}</ul></details>` : '') +
         (passedRows ? `<details><summary style="cursor:pointer;">Considered but not selected (${passed.length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${passedRows}</ul></details>` : '')
   );
 
   showReaderDialog('How this briefing was made', `
-        <p><strong>Model:</strong> ${esc(m.model || 'unknown (generated before metadata capture)')} ·
-           <strong>Generated:</strong> ${esc(data.generated_at || '?')} UTC (${age}) ·
-           <strong>Cadence:</strong> ${m.cache_ttl_s ? Math.round(m.cache_ttl_s / 60) + ' min' : '3 h'}</p>
-        <p>This is <strong>Now</strong>: one briefing per view, refreshed roughly every three hours. It is
-           <strong>not</strong> a summary of the article feed's time window — the feed filter only changes the
-           article list below. Candidates are up to ${m.candidate_lookback_h || 72} hours of coverage
-           activity, ranked by the feed's Importance score (coverage 0.5 &middot; recency 0.3 &middot; velocity 0.2).
-           Each story is assigned to a section by deterministic GDELT crawl times; an editor may only
-           choose among the stories its section allows, and the writer's output is validated against
-           that assignment before it is stored. ${m.delta_mode === 'since'
-             ? `Delta since the previous update's candidate cut-off at ${esc(m.baseline_observed_at || m.baseline_generated_at || '?')} UTC${m.delta_comprehensive ? '' : ' (coverage gaps: not a complete change log)'}.`
-             : `As-of view: no usable previous candidate cut-off (${esc(m.asof_reason || 'none')}), so no change is claimed.`}
-           This update's candidates were read at ${esc(m.candidate_observed_at || '?')} UTC; that is the cut-off the next update compares against.
-           — <a href="/methodology" target="_blank">full methodology</a>.</p>
+        ${details ? `<p>${details}</p>` : ''}
+        <p>${m.window_hours > 0 ? `This update draws on ${Number(m.window_hours)} hours of coverage${m.widened ? ' because the usual window had no matching stories' : ''}.` : ''}
+           The article filters below apply only to the feed. ${comparison}</p>
+        <p>We rank events by coverage, recency and velocity. An AI editor selects stories for the writer to summarize.
+           <a href="/methodology#briefings" target="_blank" rel="noopener">Full methodology</a></p>
         ${editorBlock}
-        ${cont ? `<details><summary style="cursor:pointer;">Continuity: stories the previous briefing covered (${(m.continuity_titles || []).length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${cont}</ul></details>` : ''}
+        ${cont ? `<details><summary style="cursor:pointer;">Sample of earlier headlines (${m.continuity_titles.length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${cont}</ul></details>` : ''}
         ${threads ? `<details><summary style="cursor:pointer;">Ongoing story threads it was tracking (${(m.threads_used || []).length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${threads}</ul></details>` : ''}
-        <details><summary style="cursor:pointer;">All ${sources.length} candidate events (citation numbering)</summary>
+        <details><summary style="cursor:pointer;">Candidate events by citation number (${sources.length})</summary>
           <div style="max-height:220px;overflow-y:auto;margin:.4rem 0;"><table style="font-size:0.9rem;border-collapse:collapse;">${srcRows}</table></div>
         </details>
-        ${m.prompt ? `<details><summary style="cursor:pointer;"><strong>The verbatim prompt</strong> (exactly what the model received)</summary>
+        ${m.prompt ? `<details><summary style="cursor:pointer;"><strong>Writer prompt</strong></summary>
           <pre style="white-space:pre-wrap;font-size:0.875rem;max-height:300px;overflow-y:auto;background:var(--bg);padding:.6rem;border-radius:6px;">${esc(m.prompt)}</pre>
-        </details>` : '<p style="color:var(--text-tertiary);">Prompt not stored for this briefing (generated before metadata capture) — refresh the briefing to capture it.</p>'}
+        </details>` : (m.fulltext ? '<p>We omit the prompt to protect publisher text.</p>' : '<p>The writer prompt is unavailable for this briefing.</p>')}
   `);
 }
 
@@ -1174,11 +1180,11 @@ function showSortInfo(ev) {
         <p>Events are scored relative to others in your view and time window.</p>
         <ul style="margin:0 0 .6rem 1.1rem;">
           <li><strong>Coverage (50%)</strong> — estimated original reports, or article count when unavailable</li>
-          <li><strong>Recency (30%)</strong> — newer events score higher (12h decay)</li>
+          <li><strong>Recency (30%)</strong> — stories with more recent coverage score higher</li>
           <li><strong>Velocity (20%)</strong> — how fast coverage is growing</li>
         </ul>
-        <p>Everything lists individual articles by crawl time. Search and article
-           filters use this order.
+        <p>Everything lists articles by crawl time. Searching or filtering by
+           entity, source or a specific language switches to this order.
            <a href="/methodology" target="_blank">Full methodology &rarr;</a></p>
   `);
 }
@@ -1392,10 +1398,10 @@ async function fetchArticles() {
       // Check if the date range is (partly) outside the data window
       let hint = '';
       if (dataWindow.earliest && dataWindow.latest) {
-        const outsideBefore = state.date_from && state.date_from < dataWindow.earliest;
-        const outsideAfter = state.date_to && state.date_to > dataWindow.latest;
+        const outsideBefore = state.date_from && state.date_from.slice(0, 10) < dataWindow.earliest;
+        const outsideAfter = state.date_to && state.date_to.slice(0, 10) > dataWindow.latest;
         if (outsideBefore || outsideAfter) {
-          hint = `<br><small>Your date range is outside the available data window (${dataWindow.earliest} to ${dataWindow.latest}). The pipeline keeps a rolling 60 days.</small>`;
+          hint = `<br><small>Available articles span ${dataWindow.earliest} to ${dataWindow.latest} UTC.</small>`;
         }
       }
       list.innerHTML = `<li class="loading">No articles match these filters.${hint}</li>`;
@@ -1461,31 +1467,24 @@ async function fetchStats() {
   try {
     const resp = await fetch('/api/stats');
     const data = await resp.json();
-    if (data.error) {
-      document.getElementById('stats').innerHTML = `<span>backfill in progress — loading initial 60 days of data</span>`;
+    if (!resp.ok || data.error || !data.gal_earliest_date || !data.gal_latest_date) {
+      document.getElementById('stats').textContent = 'Article statistics unavailable';
       return;
     }
+    dataWindow.earliest = data.gal_earliest_date;
+    dataWindow.latest = data.gal_latest_date;
     document.getElementById('stats').innerHTML =
-      `<span>${data.total_articles.toLocaleString()} articles</span>` +
-      `<span>${data.sources.toLocaleString()} sources</span>` +
-      `<span>Latest ${data.latest_ago}</span>` +
-      `<span>${data.earliest_display} – ${data.latest_display}</span>`;
-
-    // Source tab counts removed — unified feed
-
-    // Constrain date pickers to the actual data window
-    if (data.earliest_date && data.latest_date) {
-      const df = document.getElementById('dateFrom');
-      const dt = document.getElementById('dateTo');
-      df.min = data.earliest_date;
-      df.max = data.latest_date;
-      dt.min = data.earliest_date;
-      dt.max = data.latest_date;
-      dataWindow.earliest = data.earliest_date;
-      dataWindow.latest = data.latest_date;
+      `<span>${data.gal_articles.toLocaleString()} articles</span>` +
+      `<span>${data.gal_sources.toLocaleString()} source domains</span>` +
+      `<span>Latest crawl ${esc(data.gal_latest_ago)}</span>` +
+      `<span>${esc(dataWindow.earliest)} – ${esc(dataWindow.latest)} UTC</span>`;
+    for (const id of ['dateFrom', 'dateTo']) {
+      const picker = document.getElementById(id);
+      picker.min = dataWindow.earliest;
+      picker.max = dataWindow.latest;
     }
   } catch (err) {
-    document.getElementById('stats').textContent = 'stats unavailable';
+    document.getElementById('stats').textContent = 'Article statistics unavailable';
   }
 }
 
@@ -1910,15 +1909,12 @@ async function showPillInfo(viewId) {
     html += `<h3>${info.name || viewId}</h3>`;
     html += `<p style="color:var(--text-secondary);font-size:0.78rem;">${info.description || ''}</p>`;
     if (info.judge_criteria) {
-      html += `<strong>How articles get in:</strong>` +
-        `<p style="font-size:0.76rem;color:var(--text-secondary);margin:0.3rem 0;">` +
-        `Candidate articles (matched by the keywords below${info.candidate_source ? ', or by ' + esc(info.candidate_source) : ', or by semantic similarity'}) ` +
-        `are each read by an AI judge (${esc(info.judge_model || 'LLM')}) and only included if they match this definition` +
-        `${info.judge_strict ? ' <em>(strict — borderline matches are rejected)</em>' : ''}:</p>` +
-        `<blockquote style="font-size:0.76rem;color:var(--text-secondary);border-left:2px solid var(--accent-brand);margin:0.3rem 0;padding-left:0.6rem;">${esc(info.judge_criteria)}</blockquote>`;
-      if (info.neg_criteria) {
-        html += `<p style="font-size:0.72rem;color:var(--text-tertiary);margin:0.3rem 0;">Explicitly excluded: ${esc(info.neg_criteria)}</p>`;
-      }
+      const candidates = info.candidate_source || 'keywords or similarity to the topic description';
+      html += `<strong>How articles get in</strong>
+        <p>We find candidates through ${esc(candidates)}. An AI judge${info.judge_model ? ' (' + esc(info.judge_model) + ')' : ''} reviews eligible matches.
+        ${info.judge_strict ? 'This topic requires a relevant verdict.' : 'This topic accepts relevant and borderline verdicts.'}
+        Keyword matches can appear before review or when review is unavailable.</p>
+        <blockquote style="border-left:2px solid var(--accent-brand);margin:0.3rem 0;padding-left:0.6rem;">${esc(info.judge_criteria)}</blockquote>`;
     }
     if (info.keywords && info.keywords.length) {
       html += `<strong>Nomination keywords (${info.keywords.length}):</strong><div class="kw-list">`;

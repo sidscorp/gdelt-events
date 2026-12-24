@@ -155,7 +155,7 @@ function linkifyCitations(html, sources) {
       return passageCite(num, s && s.passages);
     }
     if (!s || typeof s !== 'object' || Array.isArray(s) || !_safeCitationLink(s.link)) return m;
-    const cnt = Number.isSafeInteger(s.n_sources) && s.n_sources > 1 ? ` · ${s.n_sources} sources` : '';
+    const cnt = Number.isSafeInteger(s.n_sources) && s.n_sources > 1 ? ` · ${s.n_sources} articles` : '';
     const outlet = typeof s.outlet === 'string' && s.outlet ? s.outlet : 'source';
     const title = typeof s.title === 'string' && s.title ? ' — ' + s.title : '';
     return `<sup class="cite"><a href="${_mdAttr(s.link)}" target="_blank" rel="noopener" title="${_mdAttr(outlet + cnt + title)}">${num}</a></sup>`;
@@ -354,11 +354,12 @@ function updateNowFreshnessBar() {
   let html = '<span class="bf-elapsed">Generated '
     + (_bfLocalClock(d.generatedAt) || _bfAge(elapsed) + ' ago') + '</span>';
   if (d.deltaMode === 'since' && (d.baselineObservedAt || d.baselineGeneratedAt)) {
-    html += sep + '<span class="bf-since">Changes since '
+    const comparison = d.baselineKind === 'headlines' ? 'Compared with headlines from ' : 'Changes since ';
+    html += sep + '<span class="bf-since">' + comparison
       + (_bfLocalClock(d.baselineObservedAt || d.baselineGeneratedAt) || '?')
       + (d.deltaComprehensive ? '' : ' (coverage gaps)') + '</span>';
   } else {
-    html += sep + '<span class="bf-since">As of this update — no change claim</span>';
+    html += sep + '<span class="bf-since">As of this update</span>';
   }
   const a = d.attempt || {};
   if (overdue) {
@@ -378,7 +379,8 @@ function updateNowFreshnessBar() {
     const next = _bfLocalClock(a.nextEligibleAt);
     if (next) html += sep + '<span class="bf-next">next ~' + next + '</span>';
   }
-  if (d.articleCount) html += sep + '<span class="bf-count">' + d.articleCount + ' stories</span>';
+  if (d.articleCount) html += sep + '<span class="bf-count">' + d.articleCount
+    + (d.articleCount === 1 ? ' story' : ' stories') + '</span>';
   el.innerHTML = html;
 }
 
@@ -469,8 +471,7 @@ function showBriefProgress(coldStart, priorGeneratedAt) {
           '</span>' +
         '</div>' +
         '<div class="brief-progress-note">' + priorSentence +
-          'This page reads the cached briefing. A scheduled worker writes a new version ' +
-          'about every three hours; the freshness line below says when it last ran.' +
+          'Briefings update on a schedule that varies by topic. Check the generation time for the latest update.' +
         '</div>';
     };
     _briefProgressRepaint = paint;
@@ -607,7 +608,7 @@ function noteBriefProgressPrior(generatedAt) {
           else if (data.refreshed) label = 'just refreshed';
           else if (data.cached) label = 'cached';
           else label = 'just generated';
-          metaEl.textContent = articleCount ? `${articleCount} stories · ${label}` : label;
+          metaEl.textContent = articleCount ? `${articleCount} ${articleCount === 1 ? 'story' : 'stories'} · ${label}` : label;
           if (window.perfMark) { window.perfMark(data.cached ? 'briefing_done_cached' : 'briefing_done', performance.now() - briefStart); window.perfFlush(); }
           // Start the live freshness countdown: generated_at in UTC, TTL from server.
           // MUST run before saveNowSnapshot(): the snapshot serializes the freshness
@@ -726,13 +727,14 @@ async function loadFdaEvents(hours) {
   try {
     const resp = await fetch(`/api/fda_events?days=${days}`);
     const data = await resp.json();
-    if (!data.events || data.events.length === 0) {
-      list.innerHTML = '<div style="padding:0.5rem 0.8rem; color:var(--text-tertiary); font-size:0.78rem;">No FDA regulatory actions in this period.</div>';
-      countEl.textContent = '';
+    if (!resp.ok || !Array.isArray(data.events)) throw new Error('FDA events unavailable');
+    const visible = data.events.slice(0, 50);
+    countEl.textContent = `(${visible.length} shown · last ${days} days)`;
+    if (!visible.length) {
+      list.textContent = 'No matching FDA actions in this period.';
       return;
     }
-    countEl.textContent = `(${data.events.length})`;
-    list.innerHTML = data.events.slice(0, 50).map(e => {
+    list.innerHTML = visible.map(e => {
       const firm = (e.firm_name || '').substring(0, 40);
       const fullDesc = (e.product_description || '').trim();
       const fullReason = (e.reason_for_recall || '').trim();
@@ -752,7 +754,8 @@ async function loadFdaEvents(hours) {
       </div>`;
     }).join('');
   } catch (err) {
-    list.innerHTML = '<div style="padding:0.5rem 0.8rem; color:var(--text-tertiary); font-size:0.78rem;">Unable to load FDA events.</div>';
+    countEl.textContent = '';
+    list.textContent = 'Unable to load FDA events.';
   }
 }
 

@@ -48,10 +48,7 @@ def _briefing_gateway_url() -> str:
             f"{GATEWAY_URL_FILE}"
         )
     return url
-# Fireworks gpt-oss-120b ($0.15/$0.60 per 1M) — NOT cerebras-fast. Cerebras is
-# not free: its observed blended rate is ~$1.90/1M, which made it 8x pricier
-# per briefing and the single largest line item across the whole LLM fleet.
-# Same reasoning already applied to the pill judge (see pipeline/pill_eval.py).
+# Stable gateway alias. The gateway determines the current provider and pricing.
 BRIEFING_MODEL = "accounts/fireworks/models/gpt-oss-120b"
 # The prewarm planner owns freshness too: its schedule and these TTLs are two
 # halves of one contract and must not drift independently.
@@ -146,7 +143,7 @@ PRODUCT_WINDOW = "window"
 PRODUCT_NOW = "now"
 PRODUCT_DAILY = "daily"
 
-# Now: one briefing per view on the ~3h cadence. NOW_LOOKBACK_H is an INTERNAL
+# Now: one briefing per view on its own cadence. NOW_LOOKBACK_H is an INTERNAL
 # candidate pool (coverage activity), never a user-facing time window.
 NOW_FRESH_S = 3 * 3600
 NOW_LOOKBACK_H = 72
@@ -1428,8 +1425,13 @@ def daily_archive_page(view_id=None, limit=90, before_date=None):
     be only ~18 days of archive; counting dates makes the same number mean a
     year. Rows for the selected dates are fetched afterwards, so a topic-only
     date stays visible and every recap on it can be linked. Read-only.
+
+    An omitted view (None) requests all topics. An explicit empty view selects
+    the global recap, stored as _all, before the date limit is applied.
     """
     import re
+    if view_id == "":
+        view_id = "_all"
     try:
         limit = max(1, min(365, int(limit)))
     except (TypeError, ValueError):
@@ -1451,6 +1453,7 @@ def daily_archive_page(view_id=None, limit=90, before_date=None):
             clause = " AND ".join(where)
             dates = [r[0] for r in con.execute(
                 "SELECT DISTINCT s.recap_date FROM daily_recap_state s "
+                "JOIN briefing_cache c ON c.cache_key = s.cache_key "
                 f"WHERE {clause} ORDER BY s.recap_date DESC LIMIT ?",
                 params + [limit + 1],
             ).fetchall()]
@@ -1470,7 +1473,7 @@ def daily_archive_page(view_id=None, limit=90, before_date=None):
             rows = con.execute(
                 "SELECT s.view_id, s.recap_date, s.completed_at, c.generated_at, "
                 "       c.article_count "
-                "FROM daily_recap_state s LEFT JOIN briefing_cache c "
+                "FROM daily_recap_state s JOIN briefing_cache c "
                 "  ON c.cache_key = s.cache_key "
                 f"WHERE {' AND '.join(row_where)} "
                 "ORDER BY s.recap_date DESC, s.view_id",

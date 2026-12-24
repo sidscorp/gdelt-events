@@ -11,6 +11,8 @@ freshness or a populated database — those belong to the live layer.
 """
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -66,6 +68,7 @@ def warm(monkeypatch):
 def test_home_renders_every_article_server_side(client, warm):
     html = client.get("/").get_data(as_text=True)
     assert html.count('<li class="article">') == 3
+    assert "3 stories" in html
     for i in (1, 2, 3):
         assert f"Server rendered story {i}" in html
     # the client hydrates over this markup, so it must be flagged and keyed
@@ -111,6 +114,14 @@ def test_offline_shell_caches_the_exact_dashboard_assets(client, warm):
     assert assets
     for url in assets:
         assert f"'{url}'" in shell
+
+
+def test_offline_home_does_not_replay_a_topic_or_filter():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is required to exercise the service worker")
+    subprocess.run([node, str(Path(__file__).parent / "js" / "offline_home.mjs")],
+                   check=True, timeout=20)
 
 
 def test_view_page_has_its_own_title_and_canonical(client, warm):

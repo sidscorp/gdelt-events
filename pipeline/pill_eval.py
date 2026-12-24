@@ -81,9 +81,7 @@ def _gateway_url() -> str:
     return url
 
 
-# Fireworks gpt-oss-120b: ~10x cheaper than Cerebras GLM at observed blended
-# rates ($9.35/day burn on 2026-07-08 -> ~$0.10-0.15/day). Validated against
-# Cerebras-judged pills before the switch (agreement eval in pill_eval history).
+# Stable gateway alias. Consult gateway routing and usage records for billing.
 JUDGE_MODEL = "accounts/fireworks/models/gpt-oss-120b"
 KEY_PATH = DATA_DIR / ".gdelt_pill_judge_gateway_key"
 LEGACY_KEY_PATH = DATA_DIR / ".openrouter_key"

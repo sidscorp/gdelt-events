@@ -9,12 +9,12 @@
   <link rel="canonical" href="{{ canonical }}">
   <meta property="og:type" content="article">
   <meta property="og:title" content="{{ cluster.title }}">
-  <meta property="og:description" content="{% if social %}{{ social.topic_name }} · {{ social.source_count }} sources. {{ social.explanation }}{% else %}Covered by {{ cluster.size }} source{{ '' if cluster.size == 1 else 's' }} — {{ cluster.first_seen }} to {{ cluster.latest_seen }}.{% endif %}">
+  <meta property="og:description" content="{% if social %}{{ social.topic_name }} · {{ social.source_count }} sources. {{ social.explanation }}{% else %}{{ cluster.size }} article{{ '' if cluster.size == 1 else 's' }} — {{ cluster.first_seen }} to {{ cluster.latest_seen }}.{% endif %}">
   <meta property="og:url" content="{{ canonical }}">
   <meta property="og:image" content="{{ og_image }}">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="{{ cluster.title }}">
-  <meta name="twitter:description" content="{% if social %}{{ social.topic_name }} · {{ social.source_count }} sources. {{ social.explanation }}{% else %}Covered by {{ cluster.size }} sources.{% endif %}">
+  <meta name="twitter:description" content="{% if social %}{{ social.topic_name }} · {{ social.source_count }} sources. {{ social.explanation }}{% else %}{{ cluster.size }} article{{ '' if cluster.size == 1 else 's' }}.{% endif %}">
   <meta name="twitter:image" content="{{ og_image }}">
   {% endif %}
   <style>
@@ -62,7 +62,7 @@
       <div class="empty">{{ error or "Event not found." }}</div>
     {% else %}
       <div class="event-head">
-        <div class="badge">Event · covered by {{ cluster.size }} source{{ '' if cluster.size == 1 else 's' }}</div>
+        <div class="badge">Event · {{ cluster.size }} article{{ '' if cluster.size == 1 else 's' }}</div>
         <h1>{{ cluster.title }}</h1>
         <div class="meta">
           {% if cluster.first_seen == cluster.latest_seen %}
@@ -80,14 +80,16 @@
         <div class="signal-note-label">{{ social.topic_name }} signal</div>
         <p>{{ social.explanation }}</p>
         <div class="signal-disclosure">
-          {{ 'AI-assisted explanation checked against the sources below.' if social.explanation_kind == 'generated' else 'Deterministic factual fallback.' }}
-          The source set is the evidence; this is not a forecast or recommendation.
+          {% if social.explanation_kind == 'generated' %}AI-assisted summary checked against excerpts from the reporting.
+          {% elif social.explanation_kind == 'edited' %}Edited summary of the reporting.
+          {% else %}Summary based on the coverage data.{% endif %}
+          This describes news coverage only. It makes no forecast or recommendation.
         </div>
       </div>
       {% endif %}
       {% if cluster.image %}<img class="event-img" src="{{ cluster.image }}" alt="" loading="lazy">{% endif %}
 
-      <div class="variants-title">{{ cluster.members|length }} variant{{ '' if cluster.members|length == 1 else 's' }} of this story</div>
+      <div class="variants-title">Showing {{ cluster.members|length }} of {{ cluster.size }} article{{ '' if cluster.size == 1 else 's' }}</div>
       <ul class="variants">
         {% for m in cluster.members %}
           <li class="variant">

@@ -36,7 +36,7 @@ def api_semantic_search():
         domain: filter by source domain (ILIKE substring)
         language: e.g. 'en'
         page, per_page: pagination (default 1, 25)
-        k: candidates to retrieve from FAISS (default 500)
+        k: candidates to retrieve from FAISS (default 2000)
 
     Returns ranked results with similarity scores. Public — no auth required.
     """
@@ -295,16 +295,17 @@ def api_pill_info(view_id):
             info["keywords"] = sorted(cat_conf.get("keywords", []))
             info["gkg_theme_prefixes"] = cat_conf.get("gkg_theme_prefixes", [])
             info["scan_description"] = cat_conf.get("scan_description", False)
-            # Judge-gated pills (July 2026): expose the actual inclusion criteria
-            if cat_conf.get("description"):
-                info["judge_criteria"] = cat_conf["description"]
-                info["judge_model"] = "gpt-oss-120b"
+            from pipeline.pill_eval import JUDGE_MODEL
+            from pipeline.pill_judge import intent_for
+            # The semantic search description and the judge's criteria differ.
+            criteria = intent_for(cat)
+            if cat_conf.get("description") and criteria:
+                info["judge_criteria"] = criteria
+                info["judge_model"] = JUDGE_MODEL.rsplit("/", 1)[-1]
                 info["judge_strict"] = bool(cat_conf.get("judge_strict"))
                 info["neg_criteria"] = cat_conf.get("neg_description")
             if cat_conf.get("candidate_source") == "fda_match_cache":
-                info["candidate_source"] = (
-                    "Name matches against ~8,500 FDA-registered medical device "
-                    "manufacturers (fda_match_cache)")
+                info["candidate_source"] = "name matches against FDA-registered device companies"
         except Exception as e:
             info["keywords"] = []
             info["error_detail"] = str(e)[:120]
@@ -377,7 +378,7 @@ def api_warmstate():
 
 @bp.route("/api/stats")
 def api_stats():
-    """Quick stats for the header."""
+    """Reading feed stats alongside the legacy combined GKG/GAL counters."""
     now = time.time()
     version = _data_version()
     if (_stats_cache["data"] and _stats_cache["version"] == version
@@ -393,20 +394,21 @@ def api_stats():
                    count(DISTINCT "V2SOURCECOMMONNAME")
             FROM gkg
         """).fetchone()
-        # GAL side — just counts + max crawled_at for freshness
+        # Only GAL is browsable in the article feed. Its range can differ from GKG.
         try:
             gal_row = con.execute(
-                "SELECT count(*), max(crawled_at), count(DISTINCT domain) FROM gal"
+                "SELECT count(*), max(crawled_at), count(DISTINCT domain), min(crawled_at) FROM gal"
             ).fetchone()
         except Exception:
-            gal_row = (0, None, 0)
+            gal_row = (0, None, 0, None)
     finally:
         con.close()
 
     latest_dt = format_timestamp(gkg_row[2])
     earliest_dt = format_timestamp(gkg_row[1])
     # Prefer whichever corpus has the newer article for "latest" display.
-    gal_latest = format_timestamp(gal_row[1]) if gal_row[1] else None
+    gal_earliest = format_timestamp(gal_row[3])
+    gal_latest = format_timestamp(gal_row[1])
     if gal_latest and (not latest_dt or gal_latest > latest_dt):
         latest_dt = gal_latest
 
@@ -414,6 +416,9 @@ def api_stats():
         "total_articles": gkg_row[0] + gal_row[0],
         "gkg_articles": gkg_row[0],
         "gal_articles": gal_row[0],
+        "gal_earliest_date": gal_earliest.strftime("%Y-%m-%d") if gal_earliest else None,
+        "gal_latest_date": gal_latest.strftime("%Y-%m-%d") if gal_latest else None,
+        "gal_latest_ago": time_ago(gal_latest),
         "earliest": str(gkg_row[1]),
         "latest": str(gkg_row[2]),
         "earliest_date": earliest_dt.strftime("%Y-%m-%d") if earliest_dt else None,

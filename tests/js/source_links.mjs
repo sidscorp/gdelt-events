@@ -17,6 +17,7 @@ const get = id => {
   return elements.get(id);
 };
 let sources;
+let meta;
 const ctx = vm.createContext({
   document: { getElementById: get, createElement: element, body: element(),
     addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] },
@@ -25,7 +26,7 @@ const ctx = vm.createContext({
   addEventListener() {}, matchMedia: () => ({ matches: false }),
   setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
   fetch: url => url.startsWith('/api/briefing_meta?')
-    ? Promise.resolve({ ok: true, json: async () => ({ sources }) })
+    ? Promise.resolve({ ok: true, json: async () => ({ sources, meta }) })
     : new Promise(() => {}),
 });
 ctx.window = ctx;
@@ -44,6 +45,24 @@ async function render(input) {
     inline: ctx.linkifyCitations('[1]', sources),
   };
 }
+
+// Cached briefings can predate model, schedule and coverage metadata.
+await render([]);
+assert.doesNotMatch(appended.at(-1).innerHTML, /three hours|72 hours|refresh the briefing/i);
+meta = {
+  model: 'gateway/models/fixture-writer', cache_ttl_s: 21600, window_hours: 72,
+  widened: true, baseline_kind: 'headlines', delta_mode: 'since',
+  baseline_generated_at: '2026-12-01 07:00:00', fulltext: {},
+};
+await render([]);
+const dialog = appended.at(-1).innerHTML;
+assert.match(dialog, /fixture-writer/);
+assert.doesNotMatch(dialog, /gateway\/models|candidate cut-off|refresh the briefing/i);
+assert.match(dialog, /6 hours/);
+assert.match(dialog, /72 hours/);
+assert.match(dialog, /headlines/i);
+assert.match(dialog, /2026-12-01 07:00:00/);
+assert.match(dialog, /publisher text/i);
 
 if (process.argv[2]) {
   const output = [];

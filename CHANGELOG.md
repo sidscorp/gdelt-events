@@ -17,6 +17,35 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-23 — Correct reader guidance, global Daily Recap and offline Home
+
+**What** — Explain briefing windows and schedules, topic review, measured
+precision, ranking, search, custom topics, FDA records and reader privacy.
+Show requested model names and use the article feed's own dates and domain
+counts. Select available recaps by view before limiting dates. Cache only
+clean Home navigations as the offline Home page.
+
+**Why** — About supplied fixed scores when measurements were missing.
+Briefing help described a single three-hour cadence, and the footer added
+overlapping feeds. A newer topic-only date hid the latest global recap, and
+visiting a topic could replace offline Home with that topic's HTML.
+
+**How it was verified** — Both navigation failures reproduced in isolated
+fixtures before the fixes. Tests now cover topic-only dates, missing cache
+rows, archive pagination, filtered navigations, redirects and a late network
+response. Offline pytest passed 629 tests with one skip and 36 deselected.
+Ruff, JavaScript syntax checks and four focused Node scripts passed.
+
+**Files** — Dashboard briefing and routes, reader templates, About CSS,
+dashboard, markdown, portal and search scripts, service worker, Python and
+Node regressions, CLAUDE.md and comments in pipeline/pill_eval.py and
+pipeline/pill_judge.py.
+
+**Notes** — An omitted archive view lists all topics. An empty view requests
+global recaps. Ship dashboard code, templates and assets together and restart
+the dashboard for Jinja. Roll back by restoring the previous bundle and
+restarting. Gateway routing is configured separately.
+
 ## 2026-12-23 — Lead with Latest and Daily Recap on desktop and mobile
 
 **What** — Put the latest briefing and a read-only Daily Recap tab directly

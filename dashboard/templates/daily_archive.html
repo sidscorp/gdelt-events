@@ -1,7 +1,7 @@
 {% extends "base.html" %}
-{% block title %}Daily Recaps{% if view_id %} — {{ view_label }}{% endif %} — GDELT Monitor{% endblock %}
+{% block title %}Recap archive{% if view_id %} · {{ view_label }}{% endif %} — GDELT Monitor{% endblock %}
 {% block meta %}
-<meta name="description" content="Archive of canonical daily news recaps{% if view_id %} for {{ view_label }}{% endif %}, one per completed UTC day.">
+<meta name="description" content="Browse daily news recaps{% if view_id %} for {{ view_label }}{% endif %} by date, with links to the original reporting.">
 <link rel="canonical" href="{{ canonical }}">
 {% endblock %}
 {% block page_css %}
@@ -13,8 +13,7 @@
 <p class="recap-kicker"><a href="/">GDELT Monitor</a></p>
 <h1>Daily Recaps</h1>
 <p class="subtitle">
-  {{ view_label }} &middot; one canonical recap per completed UTC day, written after the day closes.
-  Opening this page never generates anything.
+  {% if view_id %}{{ view_label }}{% else %}All topics{% endif %} &middot; Each recap covers one completed day in UTC.
 </p>
 
 <p class="recap-filter">

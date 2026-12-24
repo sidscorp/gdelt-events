@@ -18,11 +18,21 @@ const state = {
 const SOURCE_DISCLOSURE_KEY = 'gdelt-source-articles-open';
 let sourceDisclosureAutomatic = false;
 function sourceArticles() { return document.getElementById('sourceArticles'); }
+function articleLanguageLabel() {
+  if (state.en_only) return 'English only';
+  if (!state.language) return 'All languages';
+  try {
+    return new Intl.DisplayNames('en', { type: 'language' }).of(state.language);
+  } catch {
+    // Shared URLs may contain an unrecognized language code.
+    return state.language.toUpperCase();
+  }
+}
 function updateSourceSummary(total) {
   const el = document.getElementById('sourceArticlesSummary');
   if (!el) return;
-  const count = Number.isFinite(total) ? ` · ${total.toLocaleString()} articles` : '';
-  el.textContent = `Explore source articles · ${_viewLabel()} · ${hoursLabel(parseInt(state.hours, 10))}${count}`;
+  const count = Number.isFinite(total) ? `${total.toLocaleString()} ${total === 1 ? 'article' : 'articles'}` : 'Explore articles';
+  el.textContent = `${count} · ${articleWindowLabel()} · ${articleLanguageLabel()}`;
 }
 function openSourceArticles() {
   const el = sourceArticles();
@@ -33,6 +43,15 @@ function openSourceArticles() {
   }
 }
 
+function jumpToArticles() {
+  openSourceArticles();
+  const heading = document.getElementById('articleHeading');
+  heading.focus({ preventScroll: true });
+  heading.scrollIntoView({ block: 'start' });
+}
+
+document.getElementById('jumpToArticles').addEventListener('click', jumpToArticles);
+document.getElementById('skipArticles').addEventListener('click', openSourceArticles);
 function briefingSourceRows(sources) {
   return Array.isArray(sources)
     ? sources.map(s => s && typeof s === 'object' && !Array.isArray(s) ? s : {})
@@ -116,12 +135,7 @@ function readMatchTypes(p) {
 
 // Restore more-filters drawer state from localStorage
 (function initMoreFilters() {
-  if (localStorage.getItem('moreFiltersOpen') === '1') {
-    const drawer = document.getElementById('moreFiltersDrawer');
-    const btn = document.getElementById('moreFiltersBtn');
-    if (drawer) drawer.style.display = '';
-    if (btn) btn.classList.add('active');
-  }
+  setMoreFiltersOpen(localStorage.getItem('moreFiltersOpen') === '1');
 })();
 
 // The actual data window (populated from /api/stats)
@@ -156,17 +170,15 @@ function syncFeedMode() {
 // Time pills
 document.getElementById('timePills').addEventListener('click', (e) => {
   if (!e.target.classList.contains('time-pill')) return;
-  document.querySelectorAll('.time-pill').forEach(p => p.classList.remove('active'));
-  e.target.classList.add('active');
   state.hours = e.target.dataset.hours;
   state.page = 1;
   state.date_from = '';
   state.date_to = '';
   document.getElementById('dateFrom').value = '';
   document.getElementById('dateTo').value = '';
-  window.scrollTo({ top: 0 }); // make the transition visible
   updateUrl();
   fetchArticles();
+  openSourceArticles();
 });
 
 // Hover-prefetch: warm the snapshot for a time pill before the click lands
@@ -178,18 +190,28 @@ document.getElementById('timePills').addEventListener('pointerenter', (e) => {
 
 // English-only toggle (default on)
 const _enBtn = document.getElementById('enOnlyToggle');
-function syncEnBtn() {
-  _enBtn.classList.toggle('active', state.en_only);
-  _enBtn.setAttribute('aria-pressed', String(state.en_only));
-  _enBtn.textContent = state.en_only ? '🌐 English only' : '🌐 All languages';
+function englishSelected() {
+  return state.en_only || state.language === 'en';
 }
-syncEnBtn();
+function syncLanguageControls() {
+  const english = englishSelected();
+  _enBtn.classList.toggle('active', english);
+  _enBtn.setAttribute('aria-pressed', String(english));
+  const select = document.getElementById('languageSelect');
+  select.value = english ? 'en' : state.language;
+  // A shared URL can use a language outside the top 30 returned by gal_facets.
+  if (state.language && !select.value) {
+    select.add(new Option(articleLanguageLabel(), state.language, false, true));
+  }
+}
 _enBtn.addEventListener('click', () => {
-  state.en_only = !state.en_only;
+  state.en_only = !englishSelected();
+  state.language = '';
   state.page = 1;
-  syncEnBtn();
+  syncLanguageControls();
   updateUrl();
   fetchArticles();
+  openSourceArticles();
 });
 
 // Fast, styled hover tooltip for view pills (shows the view's description).
@@ -205,8 +227,10 @@ document.addEventListener('mouseover', (e) => {
   if (!el) return;
   _pillTip.textContent = el.dataset.tip;
   const r = el.getBoundingClientRect();
-  _pillTip.style.left = Math.min(Math.max(8, r.left), window.innerWidth - 332) + 'px';
-  _pillTip.style.top = (r.bottom + 6) + 'px';
+  _pillTip.style.left = Math.max(8, Math.min(r.left, window.innerWidth - _pillTip.offsetWidth - 8)) + 'px';
+  const top = r.bottom + 6 + _pillTip.offsetHeight > window.innerHeight
+    ? r.top - _pillTip.offsetHeight - 6 : r.bottom + 6;
+  _pillTip.style.top = Math.max(8, top) + 'px';
   _pillTip.classList.add('show');
 });
 document.addEventListener('mouseout', (e) => {
@@ -214,6 +238,9 @@ document.addEventListener('mouseout', (e) => {
 });
 // Any click/tap dismisses the tip (covers hybrid touch+mouse devices too).
 document.addEventListener('click', () => _pillTip.classList.remove('show'));
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') _pillTip.classList.remove('show');
+});
 
 // Filter inputs. Map DOM id -> state field name.
 const FILTER_INPUT_MAP = {
@@ -233,7 +260,6 @@ Object.entries(FILTER_INPUT_MAP).forEach(([id, field]) => {
     openSourceArticles();
     state[field] = val;
     state.page = 1;
-    updateMoreFiltersDot();
     clearTimeout(debounceTimer);
     syncFeedMode();
     // Free-text search hits an ILIKE scan server-side — a 1-2 char prefix is
@@ -251,7 +277,10 @@ Object.entries(FILTER_INPUT_MAP).forEach(([id, field]) => {
 });
 document.getElementById('languageSelect').addEventListener('change', (e) => {
   openSourceArticles();
-  state.language = e.target.value;
+  // The API's English-only flag takes precedence over a language filter.
+  state.en_only = e.target.value === 'en';
+  state.language = state.en_only ? '' : e.target.value;
+  syncLanguageControls();
   state.page = 1;
   updateUrl();
   fetchArticles();
@@ -296,7 +325,7 @@ function restoreFeedUrl() {
   syncTopicRss();
   state.page = 1;
   readMatchTypes(p);
-  state.en_only = p.get('en_only') !== '0';
+  state.en_only = !p.get('language') && p.get('en_only') !== '0';
   const sort = p.get('sort');
   state.sort = sort === 'oldest' ? 'oldest' : 'newest';
   state.order = p.get('order') === 'date' || ['oldest', 'newest', 'recent'].includes(sort)
@@ -307,7 +336,6 @@ function restoreFeedUrl() {
     document.getElementById(id).value = state[field];
   }
   state.language = p.get('language') || '';
-  document.getElementById('languageSelect').value = state.language;
   for (const [id, field] of [['dateFrom', 'date_from'], ['dateTo', 'date_to']]) {
     const input = document.getElementById(id);
     const value = p.get(field) || '';
@@ -318,14 +346,11 @@ function restoreFeedUrl() {
   const hours = p.get('hours');
   state.hours = TIME_LADDER.some(h => String(h) === hours) ? hours : '24';
   if (state.date_from || state.date_to) state.hours = '';
-  document.querySelectorAll('.time-pill').forEach(pill =>
-    pill.classList.toggle('active', pill.dataset.hours === state.hours));
-  document.querySelectorAll('.view-pill').forEach(pill =>
-    pill.classList.toggle('active', pill.dataset.viewId === state.view));
-  syncEnBtn();
+  syncLanguageControls();
   syncFeedMode();
-  updateMoreFiltersDot();
-  if (state.q || state.order === 'date') openSourceArticles();
+  if (exactUtc(state.date_from) || exactUtc(state.date_to)) setMoreFiltersOpen(false);
+  else if (hasMoreFilters()) setMoreFiltersOpen(true);
+  if (requiresDateOrder(state) || state.order === 'date' || state.date_from || state.date_to) openSourceArticles();
 }
 
 function exactUtc(value) {
@@ -337,7 +362,7 @@ window.addEventListener('popstate', () => {
   restoreFeedUrl();
   renderMatchProfile();
   if (oldView !== state.view) {
-    resetDailyRecapDrawer();
+    resetDailyRecap();
     if (typeof fetchBriefing === 'function') fetchBriefing();
   }
   fetchArticles();
@@ -416,6 +441,7 @@ function renderMatchProfile() {
   v.available_match_types.forEach(prof => {
     const btn = document.createElement('button');
     btn.className = 'profile-seg' + (isActive(prof.match_types) ? ' active' : '');
+    btn.setAttribute('aria-pressed', String(isActive(prof.match_types)));
     btn.textContent = prof.label;
     btn.title = prof.description || '';
     btn.dataset.profileId = prof.id;
@@ -425,6 +451,7 @@ function renderMatchProfile() {
       state.page = 1;
       el.querySelectorAll('.profile-seg').forEach(b => {
         b.classList.toggle('active', b.dataset.profileId === prof.id);
+        b.setAttribute('aria-pressed', String(b.dataset.profileId === prof.id));
       });
       updateUrl();
       fetchArticles();
@@ -441,14 +468,7 @@ function renderMatchProfile() {
     state.date_to = document.getElementById('dateTo').value;
     state.page = 1;
     // When picking a specific date range, clear the time pill so they don't conflict
-    if (state.date_from || state.date_to) {
-      state.hours = '';
-      document.querySelectorAll('.time-pill').forEach(p => p.classList.remove('active'));
-    } else {
-      state.hours = '24';
-      document.querySelector('.time-pill[data-hours="24"]').classList.add('active');
-    }
-    updateMoreFiltersDot();
+    state.hours = state.date_from || state.date_to ? '' : '24';
     updateUrl();
     fetchArticles();
   });
@@ -456,57 +476,40 @@ function renderMatchProfile() {
 
 function clearFilters() {
   clearTimeout(debounceTimer);
-  if (!state.hours) {
-    state.hours = '24';
-    document.querySelector('.time-pill[data-hours="24"]').classList.add('active');
-  }
+  if (!state.hours) state.hours = '24';
   state.q = '';
   state.person = ''; state.org = ''; state.location = ''; state.theme = '';
   state.domain = ''; state.outlet = ''; state.language = '';
   state.date_from = ''; state.date_to = '';
   state.view = '';
-  resetDailyRecapDrawer();
+  resetDailyRecap();
   state.page = 1;
   ['searchInput','personInput','orgInput',
    'locationInput','themeInput','domainInput','outletInput','dateFrom','dateTo'
   ].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
-  const ls = document.getElementById('languageSelect');
-  if (ls) ls.value = '';
-  document.querySelectorAll('.view-pill').forEach(p => p.classList.remove('active'));
+  syncLanguageControls();
   renderMatchProfile();
   if (typeof fetchBriefing === 'function') fetchBriefing();
-  updateMoreFiltersDot();
   updateUrl();
   fetchArticles();
 }
 
-function toggleMoreFilters() {
-  const drawer = document.getElementById('moreFiltersDrawer');
+function setMoreFiltersOpen(open) {
+  document.getElementById('moreFiltersDrawer').style.display = open ? '' : 'none';
   const btn = document.getElementById('moreFiltersBtn');
-  if (drawer.style.display === 'none') {
-    drawer.style.display = '';
-    btn.classList.add('active');
-    localStorage.setItem('moreFiltersOpen', '1');
-  } else {
-    drawer.style.display = 'none';
-    btn.classList.remove('active');
-    localStorage.setItem('moreFiltersOpen', '0');
-  }
+  btn.classList.toggle('active', open);
+  btn.setAttribute('aria-expanded', String(open));
 }
 
-function updateMoreFiltersDot() {
-  const adv = ['person','org','location','theme','domain','outlet','date_from','date_to'];
-  const active = adv.some(f => state[f]);
-  const dot = document.getElementById('moreFiltersDot');
-  const btn = document.getElementById('moreFiltersBtn');
-  if (dot) dot.style.display = active ? '' : 'none';
-  if (active) {
-    const drawer = document.getElementById('moreFiltersDrawer');
-    if (drawer && drawer.style.display === 'none') {
-      drawer.style.display = '';
-      if (btn) btn.classList.add('active');
-    }
-  }
+function toggleMoreFilters() {
+  const open = document.getElementById('moreFiltersDrawer').style.display === 'none';
+  setMoreFiltersOpen(open);
+  localStorage.setItem('moreFiltersOpen', open ? '1' : '0');
+}
+
+function hasMoreFilters() {
+  return ['language', 'person', 'org', 'location', 'theme', 'domain', 'outlet', 'date_from', 'date_to']
+    .some(key => state[key]);
 }
 
 function applyFilter(type, value) {
@@ -561,16 +564,15 @@ function renderActiveFilters() {
   if (state.domain)      push(`domain: ${state.domain}`,      'domain',      'domainInput');
   if (state.outlet)      push(`outlet: ${state.outlet}`,      'outlet',      'outletInput');
   if (state.language)    filters.push({
-    label: `lang: ${state.language}`,
+    label: articleLanguageLabel(),
     clear: () => {
       state.language = '';
-      const sel = document.getElementById('languageSelect');
-      if (sel) sel.value = '';
+      syncLanguageControls();
     },
   });
 
   el.innerHTML = filters.map((f, i) =>
-    `<span class="active-filter" data-idx="${i}">${esc(f.label)} &times;</span>`
+    `<button class="active-filter" data-idx="${i}" aria-label="Remove ${esc(f.label)}">${esc(f.label)} &times;</button>`
   ).join('');
 
   el.querySelectorAll('.active-filter').forEach((tag, i) => {
@@ -605,7 +607,7 @@ function renderArticle(a, rank = 0) {
 
   const img = (a.image || '').trim();
   const thumbHtml = img
-    ? `<div class="article-thumb"><img src="${esc(img)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.closest('.article-thumb').remove()"></div>`
+    ? `<div class="article-thumb"><img alt="" src="${esc(img)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.closest('.article-thumb').remove()"></div>`
     : '';
 
   let matchBadge = '';
@@ -724,7 +726,7 @@ function renderPagination(data) {
 function goPage(p) {
   state.page = p;
   fetchArticles();
-  window.scrollTo(0, 0);
+  jumpToArticles();
 }
 
 // Instant-paint: persist the feed and the Now briefing SEPARATELY.
@@ -880,8 +882,8 @@ async function prefetchCombo(view, hours) {
   }
 }
 
-// Daily Recap is a quiet, inline drawer below Now. Expansion performs only the
-// two cache-read GETs; the dated page and archive remain shareable fallbacks.
+// Daily Recap loads the latest stored day on demand. Selecting Latest reveals
+// the same Now panel, even if the read-only recap request is still in flight.
 const _dailyRecapCache = new Map();
 let _dailyRecapRequest = null;
 let _dailyRecapGeneration = 0;
@@ -907,12 +909,18 @@ function _dailyLocalDateTime(stamp) {
     return stamp + ' UTC';
   }
 }
-function _setDailyRecapExpanded(expanded) {
-  const toggle = document.getElementById('dailyRecapToggle');
-  const panel = document.getElementById('dailyRecapPanel');
-  toggle.setAttribute('aria-expanded', String(expanded));
-  panel.hidden = !expanded;
+function selectBriefingTab(daily) {
+  const latestTab = document.getElementById('latestTab');
+  const dailyTab = document.getElementById('dailyRecapTab');
+  latestTab.setAttribute('aria-selected', String(!daily));
+  dailyTab.setAttribute('aria-selected', String(daily));
+  latestTab.tabIndex = daily ? -1 : 0;
+  dailyTab.tabIndex = daily ? 0 : -1;
+  document.getElementById('briefingPanel').hidden = daily;
+  document.getElementById('dailyRecapPanel').hidden = !daily;
+  syncPageTitle();
 }
+
 function _paintDailyRecap(view, entry) {
   if (_dailyViewKey(((typeof state !== 'undefined' && state.view) || '')) !== _dailyViewKey(view)) return;
   const latest = entry.latest;
@@ -920,7 +928,6 @@ function _paintDailyRecap(view, entry) {
   const count = Number(data.article_count == null ? (latest.article_count || 0) : data.article_count);
   const expected = _previousUTCRecapDate();
   const dayLabel = data.recap_date === expected ? 'Previous completed UTC day' : 'Latest available UTC recap';
-  document.getElementById('dailyRecapTitle').textContent = `Daily Recap — ${data.recap_date}`;
   document.getElementById('dailyRecapSubtitle').textContent =
     `${dayLabel} · ${count} ${count === 1 ? 'story' : 'stories'}`;
   const full = document.getElementById('dailyRecapFullPage');
@@ -936,41 +943,28 @@ function _paintDailyRecap(view, entry) {
   document.getElementById('dailyRecapBody').innerHTML =
     linkifyCitations(renderMd(data.briefing), data.sources || []);
 }
-function updateDailyDrawer() {
-  const view = (typeof state !== 'undefined' && state.view) ? state.view : '';
-  document.getElementById('dailyRecapArchive').href = _dailyArchiveHref(view);
-  const cached = _dailyRecapCache.get(_dailyViewKey(view));
-  if (cached) {
-    _paintDailyRecap(view, cached);
-    return;
-  }
-  document.getElementById('dailyRecapTitle').textContent =
-    `Daily Recap — ${_previousUTCRecapDate()}`;
-  document.getElementById('dailyRecapSubtitle').textContent = 'Previous completed UTC day';
-}
-function resetDailyRecapDrawer() {
+function resetDailyRecap() {
   _dailyRecapGeneration++;
   if (_dailyRecapRequest) {
     _dailyRecapRequest.controller.abort();
     _dailyRecapRequest = null;
   }
-  _setDailyRecapExpanded(false);
+  selectBriefingTab(false);
   const panel = document.getElementById('dailyRecapPanel');
   panel.dataset.view = '';
   document.getElementById('dailyRecapFullPage').hidden = true;
   document.getElementById('dailyRecapPeriod').textContent = '';
   document.getElementById('dailyRecapGenerated').textContent = '';
   document.getElementById('dailyRecapBody').innerHTML = '';
-  updateDailyDrawer();
+  document.getElementById('dailyRecapSubtitle').textContent = '';
+  document.getElementById('dailyRecapArchive').href = _dailyArchiveHref(state.view);
 }
-async function toggleDailyRecap() {
-  const toggle = document.getElementById('dailyRecapToggle');
-  const expanded = toggle.getAttribute('aria-expanded') !== 'true';
-  _setDailyRecapExpanded(expanded);
-  if (!expanded) return;
-  const view = (typeof state !== 'undefined' && state.view) ? state.view : '';
+async function showDailyRecap() {
+  selectBriefingTab(true);
+  const view = state.view;
   const cached = _dailyRecapCache.get(_dailyViewKey(view));
-  if (cached) {
+  if (cached && (cached.data.recap_date === _previousUTCRecapDate() ||
+      Date.now() - cached.readAt < 15 * 60 * 1000)) {
     _paintDailyRecap(view, cached);
     return;
   }
@@ -989,8 +983,9 @@ async function _loadDailyRecap(view) {
   full.hidden = true;
   document.getElementById('dailyRecapPeriod').textContent = '';
   document.getElementById('dailyRecapGenerated').textContent = '';
+  document.getElementById('dailyRecapSubtitle').textContent = '';
   document.getElementById('dailyRecapBody').innerHTML =
-    '<p class="daily-recap-status">Loading the latest canonical recap…</p>';
+    '<p class="daily-recap-status">Loading the latest recap…</p>';
   try {
     const archiveResp = await fetch(
       '/api/daily_archive?limit=1' + (view ? '&view=' + encodeURIComponent(view) : ''),
@@ -1002,7 +997,7 @@ async function _loadDailyRecap(view) {
       document.getElementById('dailyRecapSubtitle').textContent =
         'Previous completed UTC day · no recap yet';
       document.getElementById('dailyRecapBody').innerHTML =
-        '<p class="daily-recap-status">No canonical Daily Recap exists for this view yet. The archive remains available above.</p>';
+        '<p class="daily-recap-status">There is no Daily Recap for this topic yet. Read Latest or browse the archive below.</p>';
       return;
     }
     const latest = archive.recaps[0];
@@ -1021,7 +1016,7 @@ async function _loadDailyRecap(view) {
       }
       throw new Error(data.error || 'Daily Recap is unavailable.');
     }
-    const entry = { latest, data };
+    const entry = { latest, data, readAt: Date.now() };
     _dailyRecapCache.set(key, entry);
     _paintDailyRecap(view, entry);
   } catch (err) {
@@ -1032,16 +1027,34 @@ async function _loadDailyRecap(view) {
     document.getElementById('dailyRecapBody').innerHTML =
       '<p class="daily-recap-status">Daily Recap could not be loaded. ' +
       esc(err.message || 'A read-only request failed.') +
-      ' Collapse and reopen to retry, or use the Archive link above.</p>';
+      ' Select Daily Recap again to retry or browse the archive below.</p>';
   } finally {
     if (_dailyRecapRequest && _dailyRecapRequest.controller === controller) {
       _dailyRecapRequest = null;
     }
   }
 }
-function initDailyRecapDrawer() {
-  document.getElementById('dailyRecapToggle').addEventListener('click', toggleDailyRecap);
-  updateDailyDrawer();
+function initBriefingTabs() {
+  const latest = document.getElementById('latestTab');
+  const daily = document.getElementById('dailyRecapTab');
+  latest.addEventListener('click', () => selectBriefingTab(false));
+  daily.addEventListener('click', showDailyRecap);
+  // Manual activation keeps arrow navigation free of network requests.
+  document.getElementById('briefingTabs').addEventListener('keydown', event => {
+    let target;
+    switch (event.key) {
+      case 'ArrowLeft':
+      case 'ArrowRight':
+        target = event.target === latest ? daily : latest;
+        break;
+      case 'Home': target = latest; break;
+      case 'End': target = daily; break;
+      default: return;
+    }
+    event.preventDefault();
+    target.focus();
+  });
+  document.getElementById('dailyRecapArchive').href = _dailyArchiveHref(state.view);
 }
 
 // --- Transparency: "how this was made" for the AI briefing -----------------
@@ -1109,12 +1122,7 @@ async function showBriefingInfo() {
         (passedRows ? `<details><summary style="cursor:pointer;">Considered but not selected (${passed.length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${passedRows}</ul></details>` : '')
   );
 
-  const modal = document.createElement('div');
-  modal.className = 'pill-modal';
-  modal.innerHTML = `
-    <div class="pill-modal-content" style="max-width:760px;max-height:85vh;overflow-y:auto;">
-      <h3>How this briefing was made</h3>
-      <div style="font-size:0.82rem;line-height:1.5;">
+  showReaderDialog('How this briefing was made', `
         <p><strong>Model:</strong> ${esc(m.model || 'unknown (generated before metadata capture)')} ·
            <strong>Generated:</strong> ${esc(data.generated_at || '?')} UTC (${age}) ·
            <strong>Cadence:</strong> ${m.cache_ttl_s ? Math.round(m.cache_ttl_s / 60) + ' min' : '3 h'}</p>
@@ -1133,29 +1141,36 @@ async function showBriefingInfo() {
         ${cont ? `<details><summary style="cursor:pointer;">Continuity: stories the previous briefing covered (${(m.continuity_titles || []).length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${cont}</ul></details>` : ''}
         ${threads ? `<details><summary style="cursor:pointer;">Ongoing story threads it was tracking (${(m.threads_used || []).length})</summary><ul style="margin:.4rem 0 .4rem 1.1rem;">${threads}</ul></details>` : ''}
         <details><summary style="cursor:pointer;">All ${sources.length} candidate events (citation numbering)</summary>
-          <div style="max-height:220px;overflow-y:auto;margin:.4rem 0;"><table style="font-size:0.78rem;border-collapse:collapse;">${srcRows}</table></div>
+          <div style="max-height:220px;overflow-y:auto;margin:.4rem 0;"><table style="font-size:0.9rem;border-collapse:collapse;">${srcRows}</table></div>
         </details>
         ${m.prompt ? `<details><summary style="cursor:pointer;"><strong>The verbatim prompt</strong> (exactly what the model received)</summary>
-          <pre style="white-space:pre-wrap;font-size:0.72rem;max-height:300px;overflow-y:auto;background:var(--bg,rgba(127,127,127,.08));padding:.6rem;border-radius:6px;">${esc(m.prompt)}</pre>
+          <pre style="white-space:pre-wrap;font-size:0.875rem;max-height:300px;overflow-y:auto;background:var(--bg);padding:.6rem;border-radius:6px;">${esc(m.prompt)}</pre>
         </details>` : '<p style="color:var(--text-tertiary);">Prompt not stored for this briefing (generated before metadata capture) — refresh the briefing to capture it.</p>'}
-      </div>
-      <div class="pill-modal-actions">
-        <button class="btn-cancel" onclick="this.closest('.pill-modal').remove()">Close</button>
-      </div>
+  `);
+}
+
+function showReaderDialog(title, body) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'reader-dialog';
+  dialog.setAttribute('aria-label', title);
+  dialog.innerHTML = `
+    <div>
+      <form method="dialog">
+        <h2>${esc(title)}</h2>
+        <button autofocus>Close</button>
+      </form>
+      ${body}
     </div>`;
-  modal.addEventListener('click', (e) => { if (e.target === modal) modal.remove(); });
-  document.body.appendChild(modal);
+  dialog.addEventListener('click', e => { if (e.target === dialog) dialog.close(); });
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.appendChild(dialog);
+  dialog.showModal();
 }
 
 // Transparency: plain-words explanation of the Importance ordering.
 function showSortInfo(ev) {
   ev.stopPropagation();
-  const tip = document.createElement('div');
-  tip.className = 'pill-modal';
-  tip.innerHTML = `
-    <div class="pill-modal-content" style="max-width:460px;">
-      <h3>How Top stories works</h3>
-      <div style="font-size:0.84rem;line-height:1.55;">
+  showReaderDialog('How Top stories works', `
         <p>Events are scored relative to others in your view and time window.</p>
         <ul style="margin:0 0 .6rem 1.1rem;">
           <li><strong>Coverage (50%)</strong> — estimated original reports, or article count when unavailable</li>
@@ -1165,13 +1180,7 @@ function showSortInfo(ev) {
         <p>Everything lists individual articles by crawl time. Search and article
            filters use this order.
            <a href="/methodology" target="_blank">Full methodology &rarr;</a></p>
-      </div>
-      <div class="pill-modal-actions">
-        <button class="btn-cancel" onclick="this.closest('.pill-modal').remove()">Close</button>
-      </div>
-    </div>`;
-  tip.addEventListener('click', (e) => { if (e.target === tip) tip.remove(); });
-  document.body.appendChild(tip);
+  `);
 }
 
 // Skeleton placeholder cards shown while a different view/window loads —
@@ -1236,11 +1245,42 @@ function _viewLabel() {
   return state.view && viewsById[state.view] ? viewsById[state.view].name : 'All topics';
 }
 
+function syncPageTitle() {
+  // Preserve the server-rendered topic while the view list is loading.
+  const topic = viewsById[state.view]?.name;
+  if (state.view && !topic) return;
+  const daily = !document.getElementById('dailyRecapPanel').hidden;
+  const title = daily ? ['Daily Recap', topic].filter(Boolean).join(' · ') : topic || 'World news';
+  document.title = title + ' — GDELT Monitor';
+}
+
+function syncFeedControls() {
+  syncPageTitle();
+  document.getElementById('moreFiltersDot').hidden = !hasMoreFilters();
+  for (const button of document.querySelectorAll('.time-pill, .view-pill')) {
+    const active = button.dataset.hours
+      ? button.dataset.hours === String(state.hours)
+      : button.dataset.viewId === state.view;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  }
+  // Keep the server-rendered topic name until /api/views resolves a shared URL.
+  if (!state.view || viewsById[state.view]) {
+    document.getElementById('currentTopic').textContent = state.view ? _viewLabel() : 'Global news';
+  }
+  const clearTopic = document.getElementById('clearTopic');
+  clearTopic.hidden = !state.view;
+  clearTopic.textContent = `Clear topic · ${_viewLabel()} ×`;
+  document.getElementById('countWindow').textContent = state.hours
+    ? 'Articles in ' + hoursLabel(state.hours) : 'Articles in range';
+  document.getElementById('selectedRegion').textContent = state.hours ? '' :
+    'Dates apply to source articles only.';
+}
+
 async function fetchArticles() {
   if (onlyStarred && state.view && !starredTopics.has(state.view)) showTopics(false);
   refreshTopicActivity();
-  document.getElementById('selectedRegion').textContent =
-    exactUtc(state.date_from) && exactUtc(state.date_to) ? regionLabel(state.date_from, state.date_to) : '';
+  syncFeedControls();
   syncFeedMode();
   renderActiveFilters();
 
@@ -1251,8 +1291,9 @@ async function fetchArticles() {
   //   3. same combo (filters/auto-refresh)     -> keep content, dim as stale
   const list = document.getElementById('articleList');
   const snapKey = _feedSnapKey(); // non-null only for clean page-1 views
-  const effKey = snapKey || `filtered:${state.view}|${state.hours}`;
+  const effKey = snapKey || `filtered:${state.view}|${state.hours}|${state.date_from}|${state.date_to}|${state.en_only}|${state.language}`;
   const prevKey = list.dataset.snapKey || '';
+  if (effKey !== prevKey) updateSourceSummary();
   let painted = false;
   if (snapKey && snapKey !== prevKey) painted = restoreFeedSnapshot();
   if (!painted) {
@@ -1329,7 +1370,7 @@ async function fetchArticles() {
       return;
     }
 
-    meta.textContent = `${_viewLabel()} \u00b7 ${data.total.toLocaleString()} articles`;
+    meta.textContent = '';
     updateSourceSummary(data.total);
 
     if (data.articles.length === 0) {
@@ -1342,7 +1383,6 @@ async function fetchArticles() {
           !state.date_from && !state.date_to && li > -1 && li < TIME_LADDER.length - 1) {
         if (window.__widenFrom == null) window.__widenFrom = curH;
         state.hours = String(TIME_LADDER[li + 1]);
-        document.querySelectorAll('.time-pill').forEach(p => p.classList.toggle('active', p.dataset.hours === state.hours));
         updateUrl(true);
         finishLoading();
         fetchArticles();
@@ -1428,8 +1468,8 @@ async function fetchStats() {
     document.getElementById('stats').innerHTML =
       `<span>${data.total_articles.toLocaleString()} articles</span>` +
       `<span>${data.sources.toLocaleString()} sources</span>` +
-      `<span>window: ${data.earliest_display} → ${data.latest_display}</span>` +
-      `<span>latest: ${data.latest_ago}</span>`;
+      `<span>Latest ${data.latest_ago}</span>` +
+      `<span>${data.earliest_display} – ${data.latest_display}</span>`;
 
     // Source tab counts removed — unified feed
 
@@ -1456,14 +1496,53 @@ async function fetchGalFacets() {
     if (data.error) return;
     const sel = document.getElementById('languageSelect');
     if (!sel) return;
-    const current = state.language;
-    sel.innerHTML = '<option value="">any</option>' +
-      (data.languages || []).map(l =>
-        `<option value="${l.code}">${l.name} (${compact(l.count)})</option>`
-      ).join('');
-    if (current) sel.value = current;
+    const existing = new Set(Array.from(sel.options, option => option.value));
+    for (const language of data.languages || []) {
+      if (!existing.has(language.code)) {
+        sel.add(new Option(`${language.name} (${compact(language.count)})`, language.code));
+      }
+    }
+    syncLanguageControls();
   } catch (_) { /* non-fatal */ }
 }
+
+const topicMenu = document.getElementById('topicMenu');
+const siteMenu = document.getElementById('siteMenu');
+function setTopicMenu(open) {
+  topicMenu.setAttribute('aria-expanded', String(open));
+  if (open) siteMenu.setAttribute('aria-expanded', 'false');
+}
+topicMenu.addEventListener('click', () => {
+  const open = topicMenu.getAttribute('aria-expanded') !== 'true';
+  setTopicMenu(open);
+  if (open) document.getElementById('allTopics').focus({ preventScroll: true });
+});
+siteMenu.addEventListener('click', () => {
+  setTopicMenu(false);
+  siteMenu.setAttribute('aria-expanded', String(siteMenu.getAttribute('aria-expanded') !== 'true'));
+});
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !topicMenu.offsetWidth || document.querySelector('dialog[open]')) return;
+  for (const button of [topicMenu, siteMenu]) {
+    if (button.getAttribute('aria-expanded') !== 'true') continue;
+    button.setAttribute('aria-expanded', 'false');
+    button.focus();
+  }
+});
+for (const id of ['skipTopics', 'backToTopics']) {
+  document.getElementById(id).addEventListener('click', () => setTopicMenu(true));
+}
+document.getElementById('clearTopic').addEventListener('click', () => selectTopic(null));
+
+let showCharts = false;
+const chartToggle = document.getElementById('chartToggle');
+chartToggle.addEventListener('click', () => {
+  showCharts = !showCharts;
+  chartToggle.setAttribute('aria-pressed', String(showCharts));
+  document.getElementById('viewsBar').classList.toggle('show-charts', showCharts);
+  document.getElementById('chartHelp').hidden = !showCharts;
+  refreshTopicActivity();
+});
 
 const STAR_KEY = 'gdelt-starred-topics';
 function readStars() {
@@ -1481,6 +1560,7 @@ function showTopics(starred) {
   const hasStars = choices.some(el => starredTopics.has(el.dataset.topic));
   onlyStarred = starred && hasStars;
   document.getElementById('myTopics').disabled = !hasStars;
+  document.getElementById('myTopics').title = hasStars ? 'Show starred topics' : 'Star a topic to save it here';
   document.getElementById('myTopics').setAttribute('aria-pressed', String(onlyStarred));
   document.getElementById('allTopics').setAttribute('aria-pressed', String(!onlyStarred));
   for (const el of choices) {
@@ -1520,28 +1600,79 @@ function topicChoice(view, button) {
 document.getElementById('myTopics').addEventListener('click', () => showTopics(true));
 document.getElementById('allTopics').addEventListener('click', () => showTopics(false));
 
+function setTopic(view) {
+  state.view = view ? view.id : '';
+  state.page = 1;
+  if (!view) {
+    state.match_types = ['legal'];
+    return;
+  }
+  if (!view.available_match_types?.length) return;
+  const current = new Set(state.match_types);
+  const valid = view.available_match_types.some(profile =>
+    profile.match_types.length === current.size && profile.match_types.every(t => current.has(t)));
+  if (!valid && Array.isArray(view.default_match_types)) state.match_types = [...view.default_match_types];
+}
+
+function selectTopic(view) {
+  setTopicMenu(false);
+  setTopic(view);
+  renderMatchProfile();
+  resetDailyRecap();
+  updateUrl();
+  fetchArticles();
+  if (typeof fetchBriefing === 'function') fetchBriefing();
+  document.getElementById('coverage').focus({ preventScroll: true });
+  window.scrollTo({ top: 0 });
+}
+
 function regionLabel(from, to) {
   const fmt = value => value.slice(0, 19).replace('T', ' ');
+  if (!from) return 'Through ' + fmt(to) + ' UTC';
+  if (!to) return 'From ' + fmt(from) + ' UTC';
   return fmt(from) + ' – ' + fmt(to) + ' UTC';
+}
+
+function articleWindowLabel() {
+  if (state.date_from || state.date_to) return regionLabel(state.date_from, state.date_to);
+  return hoursLabel(state.hours);
 }
 
 function selectRegion(view, from, to) {
   const changed = state.view !== view;
-  Object.assign(state, { view, hours: '', date_from: from, date_to: to, page: 1 });
+  setTopicMenu(false);
+  setTopic(viewsById[view]);
+  Object.assign(state, { hours: '', date_from: from, date_to: to });
   document.getElementById('dateFrom').value = from.slice(0, 10);
   document.getElementById('dateTo').value = to.slice(0, 10);
-  document.querySelectorAll('.time-pill').forEach(pill => pill.classList.remove('active'));
-  document.querySelectorAll('.view-pill').forEach(pill =>
-    pill.classList.toggle('active', pill.dataset.viewId === view));
-  updateMoreFiltersDot();
+  // Keep results in view without changing the reader's saved drawer preference.
+  setMoreFiltersOpen(false);
   updateUrl();
   if (changed) {
     renderMatchProfile();
-    resetDailyRecapDrawer();
+    resetDailyRecap();
     if (typeof fetchBriefing === 'function') fetchBriefing();
   }
   fetchArticles();
-  document.getElementById('timePills').scrollIntoView({ block: 'nearest' });
+  jumpToArticles();
+}
+
+// One Tab stop per chart. Arrow keys move focus without changing the feed.
+function moveChartFocus(event) {
+  const buttons = Array.from(event.currentTarget.querySelectorAll('button'));
+  const index = buttons.indexOf(event.target);
+  const last = buttons.length - 1;
+  const next = {
+    ArrowLeft: index === 0 ? last : index - 1,
+    ArrowRight: index === last ? 0 : index + 1,
+    Home: 0,
+    End: last,
+  }[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  event.target.tabIndex = -1;
+  buttons[next].tabIndex = 0;
+  buttons[next].focus();
 }
 
 function drawTopicVolume(choice, start, hourly) {
@@ -1551,6 +1682,7 @@ function drawTopicVolume(choice, start, hourly) {
   if (!chart) {
     chart = document.getElementById('topicSparkline').content.firstElementChild.cloneNode(true);
     chart.setAttribute('aria-label', name + ' articles per hour, past seven days');
+    chart.onkeydown = moveChartFocus;
     choice.appendChild(chart);
   }
   if (chart.dataset.start === start) return;
@@ -1565,8 +1697,9 @@ function drawTopicVolume(choice, start, hourly) {
     ctx.fillRect(hour * 2, canvas.height - height, 2, height);
   });
 
-  // Give each 24-hour region a native keyboard and pointer target.
+  // The rolling day starts at the snapshot's UTC time, not at midnight.
   const iso = ms => new Date(ms).toISOString().replace('.000Z', 'Z');
+  const dayLabel = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', timeZone: 'UTC' });
   const buttons = chart.querySelectorAll('button');
   for (let day = 0; day < 7; day++) {
     const offset = Date.parse(start) + day * 86400000;
@@ -1574,10 +1707,14 @@ function drawTopicVolume(choice, start, hourly) {
     const to = iso(offset + 86400000 - 1000);
     const total = hourly.slice(day * 24, (day + 1) * 24).reduce((a, b) => a + b, 0);
     const button = buttons[day] || document.createElement('button');
-    button.title = name + ' · ' + total + ' articles · ' + regionLabel(from, to);
+    button.textContent = dayLabel.format(offset);
+    button.title = name + ' · ' + total.toLocaleString() + ' articles · ' + regionLabel(from, to);
     button.setAttribute('aria-label', button.title);
     button.onclick = () => selectRegion(view, from, to);
-    if (!button.parentNode) chart.appendChild(button);
+    if (!button.parentNode) {
+      button.tabIndex = day === 6 ? 0 : -1;
+      chart.appendChild(button);
+    }
   }
 }
 
@@ -1589,7 +1726,7 @@ async function refreshTopicActivity(force = false) {
   for (const key of ['hours', 'date_from', 'date_to']) {
     if (state[key]) params.set(key, state[key]);
   }
-  params.set('hourly', '1');
+  if (showCharts) params.set('hourly', '1');
   const query = params.toString();
   if (!force && activityWindow === query) return;
   if (activityWindow !== query) {
@@ -1601,6 +1738,7 @@ async function refreshTopicActivity(force = false) {
     if (!resp.ok) throw new Error('Activity unavailable');
     const data = await resp.json();
     if (activityWindow !== query) return;
+    document.getElementById('activityError').hidden = true;
     for (const el of choices) {
       const item = data.topics[el.dataset.topic];
       if (!item) continue;
@@ -1608,13 +1746,20 @@ async function refreshTopicActivity(force = false) {
       const trend = item.trend;
       const arrow = trend > 1 ? '↑' : trend < 1 ? '↓' : '→';
       const ratio = trend === null ? (item.recent ? 'new' : '—') : arrow + trend + '×';
-      signal.textContent = item.count.toLocaleString() + ' ' + ratio;
+      signal.textContent = item.count.toLocaleString();
+      const change = document.createElement('span');
+      change.textContent = ratio;
+      signal.appendChild(change);
       signal.title = 'Tagged articles in this window · Last 3h vs previous 24h average · ' +
         new Date(data.generated_at).toLocaleString();
       if (item.hourly) drawTopicVolume(el, data.hourly_start, item.hourly);
     }
   } catch (_) {
-    if (activityWindow === query) activityWindow = '';
+    if (activityWindow === query) {
+      activityWindow = '';
+      document.getElementById('activityError').hidden = false;
+      choices.forEach(el => el.querySelector('.topic-sparkline')?.remove());
+    }
   }
 }
 
@@ -1641,82 +1786,56 @@ async function fetchViews() {
       if (!pills || !pills.length) continue;
       const row = document.createElement('div');
       row.className = 'pill-row topic-row';
-      const rowLabel = document.createElement('div');
+      const rowLabel = document.createElement('h2');
       rowLabel.className = 'pill-row-label';
       rowLabel.textContent = group;
       row.appendChild(rowLabel);
       const rowPills = document.createElement('div');
       rowPills.className = 'pill-row-pills';
       for (const v of pills) {
-      const btn = document.createElement('button');
-      btn.className = 'view-pill' + (state.view === v.id ? ' active' : '');
-      btn.textContent = v.name;
-      if (v.description) btn.dataset.tip = v.description;
-      btn.dataset.viewId = v.id;
+        const btn = document.createElement('button');
+        btn.className = 'view-pill' + (state.view === v.id ? ' active' : '');
+        btn.textContent = v.name;
+        if (v.description) btn.dataset.tip = v.description;
+        btn.dataset.viewId = v.id;
 
-      btn.addEventListener('pointerenter', () => {
-        if (state.view === v.id) return;
-        prefetchCombo(v.id, state.hours);
-      });
+        btn.addEventListener('pointerenter', () => {
+          if (state.view === v.id) return;
+          prefetchCombo(v.id, state.hours);
+        });
 
-      btn.addEventListener('click', () => {
-        if (state.view === v.id) {
-          state.view = '';
-          state.match_types = ['legal'];
-          hideFdaPanel();
-        } else {
-          state.view = v.id;
-          if (Array.isArray(v.available_match_types) && v.available_match_types.length) {
-            const currentSet = new Set(state.match_types);
-            const matchesAny = v.available_match_types.some(p =>
-              p.match_types.length === currentSet.size &&
-              p.match_types.every(t => currentSet.has(t))
-            );
-            if (!matchesAny && Array.isArray(v.default_match_types)) {
-              state.match_types = [...v.default_match_types];
+        btn.addEventListener('click', () => selectTopic(state.view === v.id ? null : v));
+        const choice = topicChoice(v, btn);
+        if (v.custom) {
+          const badge = document.createElement('span');
+          badge.className = 'pill-badge-custom';
+          badge.textContent = v.job_status === 'completed' ? 'custom' : v.job_status || 'building...';
+          btn.appendChild(badge);
+
+          const delBtn = document.createElement('button');
+          delBtn.className = 'pill-delete-btn';
+          delBtn.textContent = '\u00d7';
+          delBtn.title = 'Delete ' + v.name;
+          delBtn.setAttribute('aria-label', delBtn.title);
+          delBtn.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            if (!confirm(`Delete "${v.name}"? This removes all matched articles.`)) return;
+            await fetch(`/api/pills/${v.pill_id}`, {
+              method: 'DELETE',
+              headers: {'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || ''},
+            });
+            fetchViews();
+            if (state.view === v.id) {
+              state.view = '';
+              updateUrl();
+              resetDailyRecap();
+              fetchArticles();
+              if (typeof fetchBriefing === 'function') fetchBriefing();
             }
-          }
-        }
-        state.page = 1;
-        document.querySelectorAll('.view-pill').forEach(p => {
-          p.classList.toggle('active', p.dataset.viewId === state.view);
-        });
-        renderMatchProfile();
-        resetDailyRecapDrawer();
-        updateUrl();
-        window.scrollTo({ top: 0 });
-        fetchArticles();
-        if (typeof fetchBriefing === 'function') fetchBriefing();
-      });
-      if (v.custom) {
-        const badge = document.createElement('span');
-        badge.className = 'pill-badge-custom';
-        badge.textContent = v.job_status === 'completed' ? 'custom' : v.job_status || 'building...';
-        btn.appendChild(badge);
-
-        const delBtn = document.createElement('button');
-        delBtn.className = 'pill-delete-btn';
-        delBtn.textContent = '\u00d7';
-        delBtn.title = 'Delete this pill';
-        delBtn.addEventListener('click', async (e) => {
-          e.stopPropagation();
-          if (!confirm(`Delete "${v.name}"? This removes all matched articles.`)) return;
-          await fetch(`/api/pills/${v.pill_id}`, {
-            method: 'DELETE',
-            headers: {'X-CSRF-Token': document.querySelector('meta[name="csrf-token"]')?.content || ''},
           });
-          fetchViews();
-          if (state.view === v.id) {
-            state.view = '';
-            updateUrl();
-            resetDailyRecapDrawer();
-            fetchArticles();
-            if (typeof fetchBriefing === 'function') fetchBriefing();
-          }
-        });
-        btn.appendChild(delBtn);
-      }
-      rowPills.appendChild(topicChoice(v, btn));
+          choice.appendChild(delBtn);
+        }
+        rowPills.appendChild(choice);
       }
       row.appendChild(rowPills);
       bar.appendChild(row);
@@ -1748,13 +1867,12 @@ async function fetchViews() {
     const requested = (new URLSearchParams(location.search).get('view') || '').trim();
     if (!state.view && viewsById[requested]) {
       state.view = requested;
-      document.querySelectorAll('.view-pill').forEach(pill =>
-        pill.classList.toggle('active', pill.dataset.viewId === state.view));
-      resetDailyRecapDrawer();
+      resetDailyRecap();
       fetchArticles();
       if (typeof fetchBriefing === 'function') fetchBriefing();
     }
 
+    syncFeedControls();
     syncTopicRss();
     // After the pills are in the DOM, render the profile toggle for
     // whichever view is currently active (from URL/localStorage restore).
@@ -1776,7 +1894,7 @@ async function fetchViews() {
       navAuth.innerHTML = '';
     }
   } catch (err) {
-    document.getElementById('viewsBar').innerHTML = '';
+    document.getElementById('viewsBar').textContent = 'Topics unavailable. Reload to try again.';
   }
 }
 
@@ -1941,57 +2059,6 @@ async function createPill() {
   }
 }
 
-// --- Sticky slim toolbar: appears once the filter stack scrolls away -------
-(function initStickyBar() {
-  const bar = document.getElementById('stickyBar');
-  if (!bar) return;
-  const chips = bar.querySelectorAll('#stickyChips button');
-  const topicBtn = document.getElementById('stickyTopic');
-  const metaEl = document.getElementById('stickyMeta');
-
-  function sync() {
-    chips.forEach(c => c.classList.toggle('active', c.dataset.hours === String(state.hours)));
-    const v = state.view && viewsById[state.view];
-    topicBtn.textContent = '↑ ' + (v ? v.name : 'All topics');
-    const meta = document.getElementById('resultsMeta');
-    metaEl.textContent = meta && /articles/.test(meta.textContent) ? meta.textContent : '';
-  }
-
-  // Sticky chips drive the real time pills so every side effect stays in one place.
-  function exactUtc(value) {
-  return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value) && Number.isFinite(Date.parse(value));
-}
-
-window.addEventListener('popstate', sync);
-  chips.forEach(c => c.addEventListener('click', () => {
-    const real = document.querySelector(`.time-pill[data-hours="${c.dataset.hours}"]`);
-    if (real) real.click();
-    sync();
-  }));
-
-  let shown = false, ticking = false;
-  const threshold = () => {
-    const el = document.getElementById('mainFilters');
-    return el ? el.offsetTop + el.offsetHeight : 600;
-  };
-  addEventListener('scroll', () => {
-    if (ticking) return;
-    ticking = true;
-    requestAnimationFrame(() => {
-      ticking = false;
-      const want = window.scrollY > threshold();
-      if (want !== shown) {
-        shown = want;
-        bar.classList.toggle('visible', shown);
-        bar.setAttribute('aria-hidden', shown ? 'false' : 'true');
-        if (shown) sync();
-      } else if (shown) {
-        sync();
-      }
-    });
-  }, { passive: true });
-})();
-
 // --- Clock widget ---
 (function initClock() {
   const tzSel = document.getElementById('clockTz');
@@ -2040,7 +2107,7 @@ if (document.getElementById('articleList').dataset.ssr !== '1') {
 } else if (document.getElementById('articleList').dataset.zone !== state.feedZone) {
   regroupFeed(document.getElementById('articleList'));
 }
-initDailyRecapDrawer();
+initBriefingTabs();
 // renderMatchProfile uses the FDA helpers from the next classic script.
 document.addEventListener('DOMContentLoaded', fetchViews);
 fetchStats();
@@ -2071,15 +2138,20 @@ setInterval(() => {
   }
 }, 60000);
 
-// Auto-refresh briefing every 15 min (matches cache TTL)
+// Recheck the current briefing every 15 minutes.
 setInterval(() => {
   if (document.hidden) return;
-  if (state.q) return;  // briefing is hidden during search; don't refetch
   _briefingView = null;  // force re-fetch
   fetchBriefing();
 }, 900000);
 function toggleDarkMode() {
   const dark = document.body.classList.toggle('dark');
   localStorage.setItem('gdelt-dark', dark ? '1' : '0');
-  document.getElementById('themeBtn').textContent = dark ? 'dark' : 'light';
+  syncThemeLabel();
 }
+
+function syncThemeLabel() {
+  document.getElementById('themeBtn').textContent =
+    document.body.classList.contains('dark') ? 'Light mode' : 'Dark mode';
+}
+syncThemeLabel();

@@ -17,6 +17,39 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-23 — Lead with Latest and Daily Recap on desktop and mobile
+
+**What** — Put the latest briefing and a read-only Daily Recap tab directly
+under a compact masthead. Move topics into a desktop sidebar and phone menu,
+make charts optional, and open search through Articles. Use a shared globe
+icon and lead each browser tab title with the topic or page.
+
+**Why** — On the public dashboard the briefing began 569 px down on desktop
+and 1,405 px down on a 390 px phone. The 19 charts added 133 Tab stops.
+Selecting a day could leave results collapsed and show `NaNh` as the time
+window. Each expanded chart now takes one Tab stop, and choosing a day opens
+the matching articles with exact UTC bounds and retains the reader's filters.
+
+**How it was verified** — On isolated fixtures with workers disabled, the
+first news paragraph started at 229 px on 1280 × 841 and 197 px on 390 × 754.
+Both opening paragraphs fit. Chrome passed all 13 deep-link and chart steps,
+including the full Spanish headline at 320 × 754 after delayed briefing
+growth. Prose contrast measured 15.79:1 in light mode and 14.10:1 in dark.
+The first reload from a cached v52 candidate picked up v53 and its versioned
+assets. Playwright, JavaScript syntax checks and Ruff passed. Offline pytest
+passed 622 tests with one skip. Phone checks used Chrome touch emulation.
+
+**Files** — `dashboard/routes/pages.py`, dashboard templates for the base,
+index, About, Methodology, event and Daily pages, dashboard CSS, dashboard
+and markdown scripts, favicon, app icons, manifest and service worker.
+Updated the corresponding Python, Node, Playwright and browser checks in
+`tests/`.
+
+**Notes** — Promote the templates and static assets together and restart the
+dashboard to invalidate Jinja's template cache. Verify a returning browser
+and a fresh one. For rollback restore the complete prior dashboard bundle
+and restart the dashboard. No data migration is required.
+
 ## 2026-12-23 — Contain the GDELT-Ingest FDA-events native crash
 
 **What** — Run scheduled prune and topic activity refresh before polling

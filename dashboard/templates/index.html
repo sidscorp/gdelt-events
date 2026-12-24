@@ -1,5 +1,5 @@
 ﻿{% extends "base.html" %}
-{% block title %}{{ page_title or "GDELT News" }}{% endblock %}
+{% block title %}{{ page_title or "World news — GDELT Monitor" }}{% endblock %}
 {% block meta %}
 <meta name="description" content="{{ meta_desc }}">
 <link rel="canonical" href="{{ canonical }}">
@@ -18,107 +18,99 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=30">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=32">{% endblock %}
 {% block content %}
+<a class="skip-link" href="#coverage">Skip to briefing</a>
+<a class="skip-link" id="skipArticles" href="#articleHeading">Skip to articles</a>
+<a class="skip-link" id="skipTopics" href="#topics">Skip to topics</a>
 <div id="topProgress"></div>
-
-<div id="stickyBar" aria-hidden="true">
-  <button id="stickyTopic" title="Back to top" onclick="window.scrollTo({top:0,behavior:'smooth'})">&#8593; All topics</button>
-  <div id="stickyChips">
-    <button data-hours="3">3h</button><button data-hours="6">6h</button><button data-hours="24">24h</button><button data-hours="72">3d</button><button data-hours="168">7d</button><button data-hours="720">30d</button>
-  </div>
-  <span id="stickyMeta"></span>
-</div>
-
 <header>
   <div class="header-row">
-    <h1>GDELT Monitor</h1>
-    <div id="navBar" class="header-nav">
+    <h1><a href="/"><img src="/static/favicon.svg?v=2" width="32" height="32" alt="">GDELT <span>Monitor</span></a></h1>
+    <button id="topicMenu" aria-expanded="false" aria-controls="topics">Topics</button>
+    <button id="siteMenu" aria-label="Menu" aria-expanded="false" aria-controls="navBar">
+      <span aria-hidden="true"></span>
+    </button>
+    <nav id="navBar" class="header-nav" aria-label="Site">
       <a href="/sec-analysis" title="Company financials from SEC filings, explained">Financials</a>
       <a href="/about">About</a>
-      <a href="/methodology" title="The logic behind everything displayed">Methodology</a>
-      <a href="https://ko-fi.com/gdeltmonitor" target="_blank" rel="noopener" title="Tips fund the server and AI bills">Tip jar</a>
+      <a href="/methodology">Methodology</a>
+      <a href="https://ko-fi.com/gdeltmonitor" target="_blank" rel="noopener">Tip jar</a>
       <span id="navAuth"></span>
-      <button class="theme-toggle" onclick="toggleDarkMode()" id="themeBtn" title="Toggle dark mode">light</button>
-    </div>
-  </div>
-  <div class="header-sub">
-    <span class="header-tag">Real-time monitoring of 44K global news sources · updated every 15 min</span>
-    <span class="header-stats" id="stats">loading...</span>
+      <button class="theme-toggle" onclick="toggleDarkMode()" id="themeBtn">Dark mode</button>
+    </nav>
   </div>
 </header>
 
-<!-- Source tabs removed — unified feed -->
-
 <template id="topicSparkline">
-  <div class="topic-sparkline" role="group">
+  <div class="topic-sparkline" role="toolbar" aria-describedby="chartHelp">
     <canvas width="336" height="48" aria-hidden="true"></canvas>
   </div>
 </template>
-<div class="topic-tabs" role="group" aria-label="Topic selection">
-  <button id="allTopics" aria-pressed="true">All topics</button>
-  <button id="myTopics" aria-pressed="false" disabled>My topics</button>
-  <span>Articles in window · 3h trend vs previous 24h</span>
-  <span>Articles/hour · last 7 days · select a day to filter</span>
-</div>
-<div style="display:flex; align-items:center; flex-wrap:wrap; gap:0.3rem;">
-  <div class="views-bar" id="viewsBar" style="margin:0;"></div>
-  <div class="match-profile" id="matchProfile">
-    <span class="match-profile-label">Mode</span>
-    <!-- Populated from the view's available_match_types -->
+<div class="dashboard-layout">
+<main id="coverage" tabindex="-1">
+  <h2 class="visually-hidden">News briefings</h2>
+  <div class="coverage-nav">
+    <div id="briefingTabs" role="tablist" aria-label="News briefings">
+      <button type="button" id="latestTab" role="tab" aria-selected="true" aria-controls="briefingPanel">Latest</button>
+      <button type="button" id="dailyRecapTab" role="tab" aria-selected="false" aria-controls="dailyRecapPanel" tabindex="-1">Daily Recap</button>
+    </div>
+    <button id="jumpToArticles" aria-label="Source articles">Articles <span aria-hidden="true">↓</span></button>
   </div>
-</div>
+  <button id="clearTopic" hidden>Clear topic</button>
+  <div class="match-profile" id="matchProfile" role="group" aria-label="Match mode">
+    <span class="match-profile-label">Mode</span>
+  </div>
 
-<div id="briefingPanel" class="briefing-card" {% if not ssr_briefing %}style="display:none;"{% endif %}>
+<section id="briefingPanel" role="tabpanel" aria-labelledby="latestTab" tabindex="0" class="briefing-card"
+         {% if not ssr_briefing %}style="display:none;"{% endif %}>
   <div class="briefing-head">
-    <span class="briefing-label">✦ Now — last 24 hours</span>
-    <span style="flex:1"></span>
-    <button class="briefing-info-btn" onclick="showBriefingInfo()" title="See exactly what this briefing used: model, sources, temporal classification, and the verbatim prompt">&#9432; how this was made</button>
+    <h3 class="briefing-label">AI briefing</h3>
+    <span id="briefingAge"></span>
   </div>
   <div id="briefingText" class="briefing-body"{% if ssr_briefing %} data-key="{{ ssr_briefing_key }}" data-generated-at="{{ ssr_briefing_generated_at }}"{% endif %}>{% if ssr_briefing %}{{ ssr_briefing|safe }}{% endif %}</div>
   <div id="briefingFreshness" class="briefing-freshness"></div>
   <div id="briefingCoverage" class="briefing-coverage" aria-live="polite"></div>
   <div id="briefHist" class="brief-hist"></div>
   <div id="briefHistPanel" class="brief-hist-panel" style="display:none;"></div>
-  <div id="briefingMeta" class="briefing-meta"></div>
-</div>
-
-<section id="dailyRecapDrawer" class="daily-recap-drawer" aria-label="Daily Recap">
-  <button type="button" id="dailyRecapToggle" class="daily-recap-toggle"
-          aria-expanded="false" aria-controls="dailyRecapPanel">
-    <span class="daily-recap-toggle-text">
-      <span id="dailyRecapTitle" class="daily-recap-title">Daily Recap</span>
-      <span id="dailyRecapSubtitle" class="daily-recap-subtitle">Previous completed UTC day</span>
-    </span>
-    <span class="daily-recap-chevron" aria-hidden="true">&#9662;</span>
-  </button>
-  <div id="dailyRecapPanel" class="daily-recap-panel" hidden>
-    <nav class="daily-recap-nav" aria-label="Daily Recap links">
-      <a id="dailyRecapFullPage" href="/daily" hidden>Open full page &rarr;</a>
-      <a id="dailyRecapArchive" href="/daily">Archive &rarr;</a>
-    </nav>
-    <div class="daily-recap-facts">
-      <span id="dailyRecapPeriod"></span>
-      <span id="dailyRecapGenerated"></span>
-    </div>
-    <div id="dailyRecapBody" class="briefing-body daily-recap-body" aria-live="polite"></div>
+  <div class="briefing-meta">
+    <span id="briefingMeta"></span>
+    <button class="briefing-info-btn" onclick="showBriefingInfo()">How this was made</button>
   </div>
+</section>
+
+<section id="dailyRecapPanel" role="tabpanel" aria-labelledby="dailyRecapTab" tabindex="0" class="briefing-card" hidden>
+  <div class="briefing-head">
+    <h3 class="briefing-label">AI recap</h3>
+    <span id="dailyRecapSubtitle"></span>
+  </div>
+  <div id="dailyRecapBody" class="briefing-body" aria-live="polite"></div>
+  <div class="daily-recap-facts">
+    <span id="dailyRecapPeriod"></span>
+    <span id="dailyRecapGenerated"></span>
+  </div>
+  <nav class="daily-recap-nav" aria-label="Daily Recap links">
+    <a id="dailyRecapFullPage" href="/daily" hidden>Open full page &rarr;</a>
+    <a id="dailyRecapArchive" href="/daily">Archive &rarr;</a>
+  </nav>
 </section>
 <noscript><p class="daily-recap-noscript"><a href="/daily">Open the Daily Recap archive</a> for completed UTC days.</p></noscript>
 
 
 <div id="fdaEventsPanel">
-  <div class="fda-panel-header" onclick="toggleFdaPanel()">
+  <button class="fda-panel-header" id="fdaToggle" aria-expanded="true" aria-controls="fdaEventsList" onclick="toggleFdaPanel()">
     <span class="fda-panel-title">Recent FDA Actions <span id="fdaEventCount" style="font-weight:400; text-transform:none; letter-spacing:0;"></span></span>
     <span class="fda-panel-toggle" id="fdaPanelToggleLabel">&#9660; collapse</span>
-  </div>
+  </button>
   <div id="fdaEventsList"><div style="padding:0.5rem 0.8rem; color:var(--text-tertiary); font-size:0.78rem;">Loading...</div></div>
   <div class="fda-panel-foot">Straight from FDA feeds — not read by the AI briefing. Clearance IDs link to the FDA's own page; a firm name filters the news to it; click a row for the full text.</div>
 </div>
 
-<div class="section-label">Articles — coverage seen in the last <span style="text-transform:none; letter-spacing:0; color:var(--text-tertiary); font-size:0.7rem;">— filters the list below</span></div>
-<div class="time-pills" id="timePills">
-  <span id="selectedRegion" aria-live="polite"></span>
+<section class="article-section" aria-labelledby="articleHeading">
+<h2 id="articleHeading" tabindex="-1">Source articles <span id="currentTopic">{{ ssr_view_name or 'Global news' }}</span></h2>
+<p id="selectedRegion" aria-live="polite"></p>
+<div class="time-pills" id="timePills" role="group" aria-label="Article time and language">
+  <div class="time-options">
   {%- set active_h = none if request.args.get('date_from') or request.args.get('date_to') else ssr_hours or 24 %}
   <button class="time-pill{% if active_h == 3 %} active{% endif %}" data-hours="3">3h</button>
   <button class="time-pill{% if active_h == 6 %} active{% endif %}" data-hours="6">6h</button>
@@ -126,77 +118,81 @@
   <button class="time-pill{% if active_h == 72 %} active{% endif %}" data-hours="72">3d</button>
   <button class="time-pill{% if active_h == 168 %} active{% endif %}" data-hours="168">7d</button>
   <button class="time-pill{% if active_h == 720 %} active{% endif %}" data-hours="720">30d</button>
-  <button id="enOnlyToggle" class="lang-toggle active" title="Show only English-language articles (off = all languages)">🌐 English only</button>
+  </div>
+  <button id="enOnlyToggle" class="lang-toggle active" aria-pressed="true">English only</button>
+  <a href="#topics" id="backToTopics">↑ Topics</a>
 </div>
 
 <details id="sourceArticles" class="source-articles">
-  <summary id="sourceArticlesSummary" aria-live="polite">Explore source articles{% if ssr_total %} · {{ "{:,}".format(ssr_total) }} articles{% endif %}</summary>
+  <summary id="sourceArticlesSummary" aria-live="polite">Explore articles{% if ssr_total %} · {{ "{:,}".format(ssr_total) }} articles{% endif %}</summary>
   <div class="source-articles-body">
-<div class="section-label">Refine results</div>
 <div id="mainFilters" class="filters">
-  <div class="filter-group" style="flex:1; min-width:180px;">
-    <span class="filter-label">Search</span>
-    <input type="text" id="searchInput" placeholder="search articles…" autocomplete="off" style="width:100%;">
-  </div>
   <div class="filter-group">
-    <span class="filter-label">Language</span>
-    <select id="languageSelect"><option value="">any</option></select>
+    <label class="filter-label" for="searchInput">Search</label>
+    <input type="search" id="searchInput" placeholder="Search articles…" autocomplete="off">
   </div>
   <div class="filter-group">
     <div id="feedMode" role="group" aria-label="Article order">
       <button type="button" data-order="importance" aria-pressed="true">Top stories</button>
       <button type="button" data-order="date" aria-pressed="false">Everything</button>
     </div>
-    <button type="button" class="sort-info-btn" onclick="showSortInfo(event)" aria-label="How Top stories works">&#9432;</button>
+    <button type="button" class="sort-info-btn" onclick="showSortInfo(event)" aria-label="How Top stories works">?</button>
     <select id="sortSelect" aria-label="Date order" hidden>
       <option value="newest">Newest first</option>
       <option value="oldest">Oldest first</option>
     </select>
   </div>
-  <button class="btn-more-filters" id="moreFiltersBtn" onclick="toggleMoreFilters()">
-    More filters <span id="moreFiltersDot" class="more-filters-dot" style="display:none;">●</span>
+  <button class="btn-more-filters" id="moreFiltersBtn" aria-expanded="false" aria-controls="moreFiltersDrawer" onclick="toggleMoreFilters()">
+    More filters <span id="moreFiltersDot" class="more-filters-dot" hidden>●<span class="visually-hidden"> Active</span></span>
   </button>
-  <button class="btn-clear" onclick="clearFilters()">clear all</button>
+  <button class="btn-clear" onclick="clearFilters()">Clear all</button>
 </div>
 
 <div id="moreFiltersDrawer" class="filters" style="display:none;">
+  <div class="filter-group">
+    <label class="filter-label" for="languageSelect">Language</label>
+    <select id="languageSelect">
+      <option value="en">English only</option>
+      <option value="">All languages</option>
+    </select>
+  </div>
   <div class="filter-group f-entity">
-    <span class="filter-label">Person</span>
+    <label class="filter-label" for="personInput">Person</label>
     <input type="text" id="personInput" placeholder="name…" autocomplete="off">
   </div>
   <div class="filter-group f-entity">
-    <span class="filter-label">Org</span>
+    <label class="filter-label" for="orgInput">Org</label>
     <input type="text" id="orgInput" placeholder="organization…" autocomplete="off">
   </div>
   <div class="filter-group f-entity">
-    <span class="filter-label">Place</span>
+    <label class="filter-label" for="locationInput">Place</label>
     <input type="text" id="locationInput" placeholder="location…" autocomplete="off">
   </div>
   <div class="filter-group f-entity">
-    <span class="filter-label">Theme</span>
+    <label class="filter-label" for="themeInput">Theme</label>
     <input type="text" id="themeInput" placeholder="theme…" autocomplete="off">
   </div>
   <div class="filter-group">
-    <span class="filter-label">Domain</span>
+    <label class="filter-label" for="domainInput">Domain</label>
     <input type="text" id="domainInput" placeholder="nytimes.com…" autocomplete="off">
   </div>
   <div class="filter-group">
-    <span class="filter-label">Outlet</span>
+    <label class="filter-label" for="outletInput">Outlet</label>
     <input type="text" id="outletInput" placeholder="outlet name…" autocomplete="off">
   </div>
   <div class="filter-group">
-    <span class="filter-label">From</span>
+    <label class="filter-label" for="dateFrom">From</label>
     <input type="date" id="dateFrom">
   </div>
   <div class="filter-group">
-    <span class="filter-label">To</span>
+    <label class="filter-label" for="dateTo">To</label>
     <input type="date" id="dateTo">
   </div>
 </div>
 
 <div class="active-filters" id="activeFilters"></div>
 
-<div class="results-meta" id="resultsMeta" style="margin-bottom:0.3rem;">{% if ssr_total %}All topics &middot; {{ "{:,}".format(ssr_total) }} articles{% endif %}</div>
+<div class="results-meta" id="resultsMeta" role="status"></div>
 
 {# Server-rendered first paint (issue #6): page 1 straight from the warmed
    feed cache. Markup mirrors dashboard.js renderArticle closely enough for
@@ -211,7 +207,7 @@
   {% for a in cards %}
   <li class="article">
     <div class="article-row" data-rank="{{ a.feed_rank }}" data-timestamp="{{ a.timestamp or '' }}">
-      {% if a.image %}<div class="article-thumb"><img src="{{ a.image }}" loading="lazy" referrerpolicy="no-referrer" onerror="this.closest('.article-thumb').remove()"></div>{% endif %}
+      {% if a.image %}<div class="article-thumb"><img alt="" src="{{ a.image }}" loading="lazy" referrerpolicy="no-referrer" onerror="this.closest('.article-thumb').remove()"></div>{% endif %}
       <div class="article-body">
         <div class="article-header">
           <span class="article-source">{{ a.source }}</span>
@@ -248,13 +244,30 @@
 <div class="pagination" id="pagination"></div>
   </div>
 </details>
+</section>
+</main>
+<aside id="topics" aria-label="Topics" tabindex="-1">
+  <div id="topicPanel">
+    <div class="topic-tabs" role="group" aria-label="Topics to display">
+      <button id="allTopics" aria-pressed="true">All topics</button>
+      <button id="myTopics" aria-pressed="false" disabled title="Star a topic to save it here">My topics</button>
+      <button id="chartToggle" aria-pressed="false" aria-controls="viewsBar">7-day charts</button>
+    </div>
+    <p class="topic-key"><span id="countWindow">Articles in 24h</span> · All languages<br>Trend compares 3h with the prior 24h average.</p>
+    <p class="topic-key" id="chartHelp" hidden>Articles/hour across all languages before grouping. Choose a day to open its articles. Use ← and → to move between days.</p>
+    <p class="topic-key" id="activityError" role="status" hidden>Topic activity unavailable. Toggle charts to retry.</p>
+    <div class="views-bar" id="viewsBar"></div>
+  </div>
+</aside>
+</div>
 
 <footer>
-  <div>Data from <a href="https://www.gdeltproject.org">GDELT Project</a> &middot; updated every 15 minutes &middot; coverage spans roughly the past 60 days</div>
+  <div>News data from the <a href="https://www.gdeltproject.org">GDELT Project</a> &middot; collected every 15 minutes</div>
+  <div id="stats" class="feed-stats"></div>
   <div style="margin-top:0.3rem;">A hobby project by <a href="https://www.linkedin.com/in/siddnambiar" target="_blank" rel="noopener">Sidd Nambiar</a> &middot; pipeline &amp; site run on personal hardware; AI writing by a hosted open-weights model &middot; <a href="/methodology">how it works</a> &middot; <a href="https://ko-fi.com/gdeltmonitor" target="_blank" rel="noopener">tip jar</a></div>
   <div id="clockWidget" style="margin-top:0.5rem; display:flex; align-items:baseline; gap:0.4rem; justify-content:center;">
     <span id="clockTime" style="font-variant-numeric:tabular-nums;"></span>
-    <select id="clockTz" style="font-size:0.72rem; border:1px solid var(--border); background:var(--surface); color:var(--text); border-radius:var(--radius-sm); padding:0.1rem 0.3rem; cursor:pointer;">
+    <select id="clockTz" aria-label="Article and clock time zone">
       {% for zone, name in (clock_zones|default({})).items() %}
       <option value="{{ zone }}"{% if zone == clock_zone %} selected{% endif %}>{{ name }}</option>
       {% endfor %}
@@ -264,6 +277,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=32"></script>
-<script src="/static/js/markdown.js?v=37"></script>
+<script src="/static/js/dashboard.js?v=34"></script>
+<script src="/static/js/markdown.js?v=39"></script>
 {% endblock %}

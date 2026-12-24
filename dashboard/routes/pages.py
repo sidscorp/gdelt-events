@@ -20,9 +20,8 @@ CANON_BASE = "https://gdeltmonitor.com"
 
 SITE_TITLE = "GDELT Monitor"
 SITE_DESC = (
-    "Real-time monitoring of 44,000 global news sources, updated every 15 "
-    "minutes. Curated topic feeds, AI briefings, event clustering and "
-    "semantic search over world news."
+    "Read the latest world news and daily recaps by topic. Follow citations "
+    "from each AI briefing to the original reporting."
 )
 
 _VALID_HOURS = {"3", "6", "24", "72", "168", "720"}
@@ -296,10 +295,10 @@ def index():
 
     if view:
         page_title = f"{view['name']} — {SITE_TITLE}"
-        meta_desc = f"{view['description']} Live coverage from 44K global news sources."
+        meta_desc = f"{view['description']} Read the latest briefing, daily recaps and source articles."
         canonical = f"{CANON_BASE}/?view={view['id']}"
     else:
-        page_title = f"{SITE_TITLE} — Real-time global news monitoring"
+        page_title = f"World news — {SITE_TITLE}"
         meta_desc = SITE_DESC
         canonical = f"{CANON_BASE}/"
 
@@ -322,6 +321,7 @@ def index():
         ssr_briefing_key=f"{view_id}|now",
         ssr_briefing_generated_at=briefing_generated_at,
         ssr_view=initial_view,
+        ssr_view_name=view["name"] if view else None,
         ssr_hours=hours,
     ))
     response.vary.add("Cookie")

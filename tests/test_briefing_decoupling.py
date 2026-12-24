@@ -33,7 +33,7 @@ NODE = shutil.which("node")
 DASH_JS = (ROOT / "dashboard" / "static" / "js" / "dashboard.js").read_text(encoding="utf-8")
 MD_JS = (ROOT / "dashboard" / "static" / "js" / "markdown.js").read_text(encoding="utf-8")
 INDEX_HTML = (ROOT / "dashboard" / "templates" / "index.html").read_text(encoding="utf-8")
-DAILY_JS = DASH_JS.split("// Daily Recap is a quiet, inline drawer below Now.", 1)[1].split(
+DAILY_JS = DASH_JS.split("const _dailyRecapCache", 1)[1].split(
     "// --- Transparency:", 1)[0]
 
 
@@ -162,17 +162,22 @@ def test_now_coverage_disclosure_includes_latest_member_links():
     assert "m.description" not in coverage, "the disclosure is a bounded headline list"
 
 
-def test_daily_recap_is_an_accessible_inline_read_only_drawer():
-    toggle = re.search(
-        r'<button[^>]+id="dailyRecapToggle"[^>]*>(.*?)</button>',
-        INDEX_HTML, re.DOTALL)
-    assert toggle, "the drawer must use a real button"
-    opening = toggle.group(0)
-    assert 'aria-expanded="false"' in opening
-    assert 'aria-controls="dailyRecapPanel"' in opening
-    assert 'id="dailyRecapPanel" class="daily-recap-panel" hidden' in INDEX_HTML
+def test_latest_and_daily_recap_are_accessible_inline_read_only_tabs():
+    for button, panel, selected in [
+        ("latestTab", "briefingPanel", True),
+        ("dailyRecapTab", "dailyRecapPanel", False),
+    ]:
+        control = re.search(rf'<button[^>]+id="{button}"[^>]*>', INDEX_HTML).group()
+        assert 'role="tab"' in control
+        assert f'aria-selected="{str(selected).lower()}"' in control
+        assert f'aria-controls="{panel}"' in control
+        content = re.search(rf'<section id="{panel}"[^>]*>', INDEX_HTML).group()
+        assert 'role="tabpanel"' in content
+        assert f'aria-labelledby="{button}"' in content
+        assert ("hidden" in content) is not selected
     assert INDEX_HTML.index('id="briefingPanel"') < INDEX_HTML.index(
-        'id="dailyRecapDrawer"') < INDEX_HTML.index('id="sourceArticles"')
+        'id="dailyRecapPanel"') < INDEX_HTML.index('id="sourceArticles"') < INDEX_HTML.index(
+        'id="searchInput"')
     assert "Open full page" in INDEX_HTML and "Archive" in INDEX_HTML
     assert '<noscript><p class="daily-recap-noscript">' in INDEX_HTML
 
@@ -183,14 +188,12 @@ def test_daily_recap_is_an_accessible_inline_read_only_drawer():
     assert "_dailyLocalDateTime" in DAILY_JS and "timeZoneName: 'short'" in DAILY_JS
     assert "new Map()" in DAILY_JS, "loaded recaps are cached per view"
     assert "method: 'POST'" not in DAILY_JS and 'method: "POST"' not in DAILY_JS
-    assert "initDailyRecapDrawer()" in DASH_JS
+    assert "initBriefingTabs()" in DASH_JS
 
 
-def test_daily_drawer_closes_on_view_switch_and_has_no_modal_overlay():
-    switch = DASH_JS.split("btn.dataset.viewId = v.id;", 1)[1].split(
-        "rowPills.appendChild(btn)", 1)[0]
-    assert "resetDailyRecapDrawer()" in switch
-    assert "openDailyRecap" not in DASH_JS
+def test_daily_recap_closes_on_view_switch_and_has_no_modal_overlay():
+    switch = DASH_JS.split("function selectTopic(view)", 1)[1].split("\n}", 1)[0]
+    assert "resetDailyRecap()" in switch
     assert "dailyRecapModal" not in DASH_JS + INDEX_HTML
     assert "aria-modal" not in DAILY_JS
     assert "pill-modal" not in DAILY_JS
@@ -209,15 +212,15 @@ def test_feed_time_controls_do_not_touch_now_or_daily():
     assert "dailyRecap" not in fetch_articles and "/api/daily" not in fetch_articles
 
 
-def test_daily_drawer_behavior_in_the_shipped_javascript():
+def test_daily_tab_behavior_in_the_shipped_javascript():
     if not NODE:
-        pytest.skip("node is required to exercise the shipped Daily drawer")
+        pytest.skip("node is required to exercise the shipped Daily tab")
     proc = subprocess.run(
-        [NODE, str(ROOT / "tests" / "js" / "daily_drawer.mjs")],
+        [NODE, str(ROOT / "tests" / "js" / "daily_tabs.mjs")],
         capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     result = json.loads(proc.stdout)
-    assert result["requests"] == 2, "collapsing/reopening a cached view must not refetch"
+    assert result["requests"] == 2, "revisiting a cached recap must not refetch"
     assert result["local_zone"] == "EST"
     assert result["view_switch_cleared"] is True
 

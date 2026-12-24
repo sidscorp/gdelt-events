@@ -26,6 +26,25 @@ page.on('pageerror', (e) => ownFailures.push('pageerror: ' + e.message.slice(0, 
 
 const r = { url: TARGET };
 
+async function checkReadingOrder() {
+  const latest = page.getByRole('tab', { name: 'Latest' });
+  const recap = page.getByRole('tab', { name: 'Daily Recap' });
+  assert.equal(await latest.getAttribute('aria-selected'), 'true');
+  const title = await page.title();
+  await latest.press('ArrowRight');
+  assert.ok(await recap.evaluate(tab => document.activeElement === tab));
+  assert.equal(await recap.getAttribute('aria-selected'), 'false');
+  await recap.press('Enter');
+  assert.ok(await page.locator('#dailyRecapPanel').isVisible());
+  assert.ok(await page.locator('#briefingPanel').isHidden());
+  assert.match(await page.title(), /^Daily Recap.* — GDELT Monitor$/);
+  await latest.click();
+  assert.equal(await page.title(), title);
+  await page.getByRole('button', { name: 'Source articles', exact: true }).click();
+  assert.ok(await page.locator('#searchInput').isVisible());
+  assert.ok(await page.locator('#articleHeading').evaluate(h => document.activeElement === h));
+}
+
 async function checkDeepLinks() {
   const topic = 'geopolitics-conflict';
   const pill = page.locator(`.view-pill[data-view-id="${topic}"]`);
@@ -45,8 +64,10 @@ async function checkDeepLinks() {
   assert.equal(await page.locator('#feedMode [data-order="date"]').getAttribute('aria-pressed'), 'true');
   await pill.click();
   assert.equal(param('view'), topic);
+  assert.equal(await page.title(), 'Geopolitics & Conflict — GDELT Monitor');
   await page.goBack();
   assert.equal(await page.locator('.view-pill.active').count(), 0);
+  assert.equal(await page.title(), 'World news — GDELT Monitor');
   assert.equal(await hours(), '6');
   assert.equal(await search.inputValue(), 'solar power');
   await page.goForward();
@@ -60,7 +81,8 @@ async function checkDeepLinks() {
   assert.equal(param('hours'), '72');
   await english.click();
   assert.equal(param('en_only'), '0');
-  if (!await search.isVisible()) await page.click('#sourceArticlesSummary');
+  assert.equal(await page.locator('#languageSelect').inputValue(), '');
+  assert.ok(await search.isVisible());
   await search.fill('chips & solar');
   await page.waitForURL(url => url.searchParams.get('q') === 'chips & solar');
   await sort.selectOption('oldest');
@@ -89,9 +111,8 @@ async function checkDeepLinks() {
 
 try {
   await page.goto(TARGET, { waitUntil: 'domcontentloaded', timeout: 30000 });
-  if (await page.locator('#sourceArticles:not([open])').count()) {
-    await page.click('#sourceArticlesSummary');
-  }
+  await checkReadingOrder();
+  r.readingOrder = true;
   await page.waitForSelector('#articleList li.article', { timeout: 30000 });
   r.articles = await page.locator('#articleList li.article').count();
   const groups = page.locator("#articleList > .feed-group");

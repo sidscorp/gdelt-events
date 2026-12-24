@@ -169,8 +169,7 @@ let _briefingAbort = null;
 // Live freshness bar ticker
 let _freshnessTimer = null;
 let _freshnessData = null;
-// Survives stopFreshnessTicker() (which nulls _freshnessData) so dismiss→restore
-// and history→back can re-arm the ticker with what was last known.
+// Used to check age when the reader returns to this browser tab.
 let _lastFreshness = null;
 
 // Briefing-history state. These MUST be declared above the module-load call to
@@ -206,22 +205,27 @@ function _bfAge(seconds) {
 
 // Reader-local 24h clock from a server UTC 'YYYY-MM-DD HH:MM:SS' stamp.
 function _bfClock(stamp) {
-  if (!stamp) return null;
-  const d = new Date(String(stamp).replace(' ', 'T') + 'Z');
-  if (isNaN(d.getTime())) return null;
+  const d = _bfTime(stamp);
+  if (!d) return null;
   const h = d.getHours(), m = d.getMinutes();
   return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
 }
 
 function _bfTime(stamp) {
   if (!stamp) return null;
-  const d = new Date(String(stamp).replace(' ', 'T') + 'Z');
+  const utc = String(stamp).replace(' ', 'T');
+  const d = new Date(utc.endsWith('Z') ? utc : utc + 'Z');
   return isNaN(d.getTime()) ? null : d;
 }
 
-// The attempt fields the server sends beside generated_at. Kept in one place so
-// the SSE phase-1 paint, the terminal paint and the dismiss→restore path can
-// never disagree about what was observed.
+function showBriefingAge(generatedAt) {
+  const age = document.getElementById('briefingAge');
+  const time = _bfTime(generatedAt);
+  age.textContent = time ? 'Updated ' + _bfAge((Date.now() - time.getTime()) / 1000) + ' ago' : '';
+  age.title = time ? time.toLocaleString() : '';
+}
+
+// Use the same attempt fields for the initial and final SSE paints.
 function _freshnessAttempt(data) {
   if (!data) return {};
   return {
@@ -341,8 +345,9 @@ function updateNowFreshnessBar() {
   if (!el || !_freshnessData) return;
   el.title = 'Times shown in your browser’s local time zone';
   const d = _freshnessData;
-  const gen = new Date(d.generatedAt + 'Z');
-  if (isNaN(gen.getTime())) { el.innerHTML = ''; return; }
+  const gen = _bfTime(d.generatedAt);
+  showBriefingAge(d.generatedAt);
+  if (!gen) { el.innerHTML = ''; return; }
   const elapsed = Math.max(0, Math.floor((Date.now() - gen.getTime()) / 1000));
   const sep = ' <span class="bf-sep">·</span> ';
   const overdue = d.ttlS > 0 && elapsed >= d.ttlS;
@@ -377,54 +382,27 @@ function updateNowFreshnessBar() {
   el.innerHTML = html;
 }
 
-// Dismiss collapses the panel into a small restore pill instead of hiding it
-// outright, so there's always a way back without switching views or waiting
-// on the 15-min auto-refresh.
-function dismissBriefing() {
-  const p = document.getElementById('briefingPanel');
-  const r = document.getElementById('briefingRestore');
-  const f = document.getElementById('briefingFreshness');
-  if (p) p.style.display = 'none';
-  if (r) r.style.display = '';
-  if (f) f.innerHTML = '';
-  stopFreshnessTicker();
-}
-function restoreBriefing() {
-  const p = document.getElementById('briefingPanel');
-  const r = document.getElementById('briefingRestore');
-  if (p) p.style.display = '';
-  if (r) r.style.display = 'none';
-  // dismissBriefing() blanked the freshness line and stopped its ticker; without
-  // re-arming here the restored briefing sits there with no age on it forever.
-  if (_lastFreshness) {
-    startFreshnessTicker(_lastFreshness.generatedAt, _lastFreshness.ttlS,
-                         _lastFreshness.articleCount, _lastFreshness.attempt,
-                         _lastFreshness);
-  }
-}
-
 async function fetchBriefing() {
   const view = (typeof state !== 'undefined' && state.view) || '';
-  const q = (typeof state !== 'undefined' && state.q) ? String(state.q).trim() : '';
 
   // The briefing is a view-level product now, not a summary of the feed's time
   // window. A search query only filters articles, so the briefing stays put.
   if (_briefingView !== null && view === _briefingView) return;
   _briefingView = view;
+  _briefingAbort?.abort();
 
   // Paint this view's cached Now instantly if the server didn't render it,
   // then still fetch the canonical cache (read-only) to confirm freshness.
   const existing = document.getElementById('briefingText');
   if (existing && existing.dataset.key !== `${view}|now`) {
+    document.getElementById('briefingCoverage').textContent = '';
+    _lastFreshness = null;
     if (typeof restoreNowSnapshot === 'function') restoreNowSnapshot();
   }
   if (typeof _histExit === 'function') _histExit();
   stopFreshnessTicker();
   const frEl = document.getElementById('briefingFreshness');
   if (frEl) frEl.innerHTML = '';
-
-  // Abort any in-flight briefing
-  if (_briefingAbort) { _briefingAbort.abort(); _briefingAbort = null; }
 
 // --- "we are writing your briefing" state -----------------------------------
 // Timings are measured, not guessed (perf_samples, 2026-08-29): a CACHED briefing
@@ -523,6 +501,13 @@ function noteBriefProgressPrior(generatedAt) {
   const panel = document.getElementById('briefingPanel');
   const textEl = document.getElementById('briefingText');
   const metaEl = document.getElementById('briefingMeta');
+  function showArticleFallback(status) {
+    textEl.textContent = status === 404
+      ? 'This topic has source articles only.'
+      : 'The latest briefing is unavailable. Read the source articles below.';
+    metaEl.textContent = '';
+    openSourceArticles();
+  }
 
   // Keep existing text visible ONLY if it belongs to this view/window (boot
   // restore and snapshot paints stamp textEl.dataset.key). Otherwise show a
@@ -530,7 +515,10 @@ function noteBriefProgressPrior(generatedAt) {
   const wantKey = `${view}|now`;
   const keepText = textEl.dataset.key === wantKey && textEl.textContent.trim().length > 0;
   const priorGeneratedAt = keepText ? (textEl.dataset.generatedAt || null) : null;
+  showBriefingAge(priorGeneratedAt);
   if (!keepText) {
+    delete textEl.dataset.key;
+    delete textEl.dataset.generatedAt;
     textEl.innerHTML =
       '<div class="brief-skel" aria-hidden="true">' +
         '<div class="skel-block skel-line w45"></div>' +
@@ -542,8 +530,6 @@ function noteBriefProgressPrior(generatedAt) {
   metaEl.textContent = keepText ? 'Checking for a newer version…' : 'Loading briefing…';
   showBriefProgress(!keepText, priorGeneratedAt);
   panel.style.display = '';
-  const restoreEl = document.getElementById('briefingRestore');
-  if (restoreEl) restoreEl.style.display = 'none';
   const briefStart = performance.now();
   let briefFirstMarked = false;
 
@@ -552,6 +538,8 @@ function noteBriefProgressPrior(generatedAt) {
   params.set('stream', '1');
 
   const controller = new AbortController();
+  // Stop this view's timers before a new view starts its own loading indicator.
+  controller.signal.addEventListener('abort', hideBriefProgress, { once: true });
   _briefingAbort = controller;
 
   try {
@@ -572,14 +560,7 @@ function noteBriefProgressPrior(generatedAt) {
         if (data.error) {
           hideBriefProgress();
           if (!textEl.textContent.trim()) {
-            if (resp.status === 404) {
-              // Custom pills have no Now product at all; hiding is honest.
-              panel.style.display = 'none';
-            } else {
-              textEl.innerHTML = '<span style="color:var(--text-tertiary); font-style:italic;">'
-                + 'No Now briefing for this view yet — the next scheduled update will write it.</span>';
-              metaEl.textContent = '';
-            }
+            showArticleFallback(resp.status);
           } else {
             metaEl.textContent = 'Using the cached briefing';
           }
@@ -647,6 +628,7 @@ function noteBriefProgressPrior(generatedAt) {
 
     while (true) {
       const { done, value } = await reader.read();
+      if (controller.signal.aborted) return;
       if (done) break;
 
       // Buffer across reads: an SSE event can be split across network chunks,
@@ -663,14 +645,16 @@ function noteBriefProgressPrior(generatedAt) {
     if (buffer && handleLine(buffer)) return;
     hideBriefProgress();
     if (!fullText.trim()) {
-      textEl.innerHTML = '<span style="color:var(--text-tertiary); font-style:italic;">No Now briefing available yet — the scheduled update will write it.</span>';
-      metaEl.textContent = '';
+      if (keepText) metaEl.textContent = 'Using the cached briefing';
+      else showArticleFallback(resp.status);
     }
-  } catch (err) {
-    // Includes the abort path: switching view mid-generation must not leave a
-    // stale "writing…" ticker running under the new view's briefing.
+  } catch {
+    if (controller.signal.aborted) return;
     hideBriefProgress();
-    if (err.name !== 'AbortError' && !textEl.textContent.trim()) panel.style.display = 'none';
+    if (keepText) metaEl.textContent = 'Using the cached briefing';
+    else if (!textEl.textContent.trim()) showArticleFallback();
+  } finally {
+    if (_briefingAbort === controller) _briefingAbort = null;
   }
 }
 
@@ -685,8 +669,8 @@ fetchBriefing();
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
   if (!_lastFreshness || !_lastFreshness.ttlS) return;
-  const gen = new Date(_lastFreshness.generatedAt + 'Z');
-  if (isNaN(gen.getTime())) return;
+  const gen = _bfTime(_lastFreshness.generatedAt);
+  if (!gen) return;
   const elapsed = (Date.now() - gen.getTime()) / 1000;
   if (elapsed < _lastFreshness.ttlS) return;
   _briefingView = null;   // defeat the unchanged-view guard
@@ -701,6 +685,7 @@ let _fdaEventsLoaded = false;
 
 function toggleFdaPanel() {
   _fdaPanelOpen = !_fdaPanelOpen;
+  document.getElementById('fdaToggle').setAttribute('aria-expanded', String(_fdaPanelOpen));
   const list = document.getElementById('fdaEventsList');
   const label = document.getElementById('fdaPanelToggleLabel');
   list.style.display = _fdaPanelOpen ? '' : 'none';

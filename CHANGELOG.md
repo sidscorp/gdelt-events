@@ -17,6 +17,31 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-23 — Collapsible, resizable Topics sidebar
+
+**What** — Add a collapse button to the Topics panel, a slim right-edge
+Topics tab to reopen it, and a draggable divider between the main area and
+Topics. Width and collapsed state persist in localStorage; desktop only.
+The main area expands to full width when Topics is collapsed.
+
+**Why** — On desktop the Topics sidebar is fixed at 23rem; readers wanted
+more reading width for briefings/articles and control over the split.
+
+**How it was verified** — `tests/js/topics_layout.mjs` exercises initial
+values, collapse/reveal focus and aria state, keyboard resize (arrows,
+Home/End), pointer drag and clamping, double-click reset, narrow-container
+clamping without losing preference, and stored-state restore. Browser checks
+on desktop confirm drag/collapse/persist and unchanged mobile Topics menu.
+Dashboard CSS v34, JS v39, service worker v58.
+
+**Files** — `dashboard/templates/index.html`,
+`dashboard/static/css/dashboard.css`, `dashboard/static/js/dashboard.js`,
+`dashboard/static/sw.js`, `tests/js/topics_layout.mjs`.
+
+**Notes** — Resizer is `role=separator` with keyboard support; width is
+clamped to 15–34rem while leaving at least 28rem for the main column. Mobile
+(<60rem) keeps its existing header Topics menu untouched.
+
 ## 2026-12-23 — Keep the latest available Daily Recap and show its next update
 
 **What** — Keep the latest available global Daily Recap visible when the

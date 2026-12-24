@@ -1551,9 +1551,99 @@ document.addEventListener('keydown', event => {
   }
 });
 for (const id of ['skipTopics', 'backToTopics']) {
-  document.getElementById(id).addEventListener('click', () => setTopicMenu(true));
+  document.getElementById(id).addEventListener('click', () => {
+    setTopicMenu(true);
+    setTopicsCollapsed(false, false);
+  });
 }
 document.getElementById('clearTopic').addEventListener('click', () => selectTopic(null));
+
+// --- Topics layout: collapse, resize, persisted width ------------------------
+const topicsLayout = document.querySelector('.dashboard-layout');
+const topicsResizer = document.getElementById('topicsResizer');
+const topicsCollapse = document.getElementById('topicsCollapse');
+const topicsReveal = document.getElementById('topicsReveal');
+const TOPICS_WIDTH_KEY = 'gdelt-topics-width';
+const TOPICS_COLLAPSED_KEY = 'gdelt-topics-collapsed';
+const TOPICS_MIN_WIDTH = 15 * 16;
+const TOPICS_DEFAULT_WIDTH = 23 * 16;
+const TOPICS_MAX_WIDTH = 34 * 16;
+let setTopicsCollapsed = () => {};
+if (topicsLayout && topicsResizer && topicsCollapse && topicsReveal) {
+  let topicsPreferredWidth = TOPICS_DEFAULT_WIDTH;
+  let topicsAppliedWidth = TOPICS_DEFAULT_WIDTH;
+  const topicsMaxWidth = () => {
+    const available = topicsLayout.clientWidth - 28 * 16;
+    return Math.max(TOPICS_MIN_WIDTH, Math.min(TOPICS_MAX_WIDTH, available));
+  };
+  const applyTopicsWidth = (px, persist) => {
+    topicsPreferredWidth = Math.max(TOPICS_MIN_WIDTH, Math.min(TOPICS_MAX_WIDTH, Math.round(px)));
+    topicsAppliedWidth = Math.min(topicsPreferredWidth, topicsMaxWidth());
+    topicsLayout.style.setProperty('--topics-width', topicsAppliedWidth + 'px');
+    topicsResizer.setAttribute('aria-valuenow', String(topicsAppliedWidth));
+    topicsResizer.setAttribute('aria-valuemin', String(TOPICS_MIN_WIDTH));
+    topicsResizer.setAttribute('aria-valuemax', String(topicsMaxWidth()));
+    topicsResizer.setAttribute('aria-valuetext', `${(topicsAppliedWidth / 16).toFixed(1)}rem`);
+    if (persist) {
+      try { localStorage.setItem(TOPICS_WIDTH_KEY, String(topicsPreferredWidth)); } catch (_) {}
+    }
+  };
+  setTopicsCollapsed = (collapsed, moveFocus) => {
+    topicsLayout.classList.toggle('topics-collapsed', collapsed);
+    topicsCollapse.setAttribute('aria-expanded', String(!collapsed));
+    topicsReveal.setAttribute('aria-expanded', String(!collapsed));
+    try { localStorage.setItem(TOPICS_COLLAPSED_KEY, collapsed ? '1' : '0'); } catch (_) {}
+    if (moveFocus) (collapsed ? topicsReveal : topicsCollapse).focus();
+  };
+  let storedWidth = null;
+  let storedCollapsed = false;
+  try {
+    storedWidth = Number.parseInt(localStorage.getItem(TOPICS_WIDTH_KEY) || '', 10);
+    storedCollapsed = localStorage.getItem(TOPICS_COLLAPSED_KEY) === '1';
+  } catch (_) {}
+  applyTopicsWidth(Number.isFinite(storedWidth) ? storedWidth : TOPICS_DEFAULT_WIDTH, false);
+  setTopicsCollapsed(storedCollapsed, false);
+
+  topicsCollapse.addEventListener('click', () => setTopicsCollapsed(true, true));
+  topicsReveal.addEventListener('click', () => setTopicsCollapsed(false, true));
+  topicsResizer.addEventListener('keydown', event => {
+    const step = event.shiftKey ? 64 : 16;
+    if (event.key === 'ArrowLeft') applyTopicsWidth(topicsAppliedWidth + step, true);
+    else if (event.key === 'ArrowRight') applyTopicsWidth(topicsAppliedWidth - step, true);
+    else if (event.key === 'Home') applyTopicsWidth(TOPICS_MIN_WIDTH, true);
+    else if (event.key === 'End') applyTopicsWidth(topicsMaxWidth(), true);
+    else return;
+    event.preventDefault();
+  });
+  topicsResizer.addEventListener('dblclick', () => applyTopicsWidth(TOPICS_DEFAULT_WIDTH, true));
+
+  let topicsDrag = null;
+  topicsResizer.addEventListener('pointerdown', event => {
+    if (event.button !== undefined && event.button !== 0) return;
+    topicsDrag = { id: event.pointerId, startX: event.clientX, startWidth: topicsAppliedWidth };
+    topicsResizer.classList.add('is-dragging');
+    topicsLayout.classList.add('is-resizing');
+    if (topicsResizer.setPointerCapture) topicsResizer.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  });
+  topicsResizer.addEventListener('pointermove', event => {
+    if (!topicsDrag || event.pointerId !== topicsDrag.id) return;
+    applyTopicsWidth(topicsDrag.startWidth - (event.clientX - topicsDrag.startX), false);
+  });
+  const endTopicsDrag = event => {
+    if (!topicsDrag || (event && event.pointerId !== topicsDrag.id)) return;
+    topicsDrag = null;
+    topicsResizer.classList.remove('is-dragging');
+    topicsLayout.classList.remove('is-resizing');
+    try { localStorage.setItem(TOPICS_WIDTH_KEY, String(topicsPreferredWidth)); } catch (_) {}
+    if (topicsResizer.releasePointerCapture && event) {
+      try { topicsResizer.releasePointerCapture(event.pointerId); } catch (_) {}
+    }
+  };
+  topicsResizer.addEventListener('pointerup', endTopicsDrag);
+  topicsResizer.addEventListener('pointercancel', endTopicsDrag);
+  window.addEventListener('resize', () => applyTopicsWidth(topicsPreferredWidth, false));
+}
 
 let showCharts = false;
 const chartToggle = document.getElementById('chartToggle');

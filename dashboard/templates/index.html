@@ -18,7 +18,7 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=33">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=34">{% endblock %}
 {% block theme_toggle %}{% endblock %}
 {% block content %}
 <a class="skip-link" href="#coverage">Skip to briefing</a>
@@ -248,12 +248,17 @@
 </details>
 </section>
 </main>
+<div class="topics-resizer" id="topicsResizer" role="separator" aria-orientation="vertical"
+     aria-label="Resize topics panel" aria-valuemin="240" aria-valuemax="544" aria-valuenow="368"
+     tabindex="0" title="Drag to resize topics; double-click to reset"><span class="topics-resizer-handle" aria-hidden="true"></span></div>
 <aside id="topics" aria-label="Topics" tabindex="-1">
   <div id="topicPanel">
     <div class="topic-tabs" role="group" aria-label="Topics to display">
       <button id="allTopics" aria-pressed="true">All topics</button>
       <button id="myTopics" aria-pressed="false" disabled title="Star a topic to save it here">My topics</button>
       <button id="chartToggle" aria-pressed="false" aria-controls="viewsBar">7-day charts</button>
+      <button id="topicsCollapse" type="button" aria-controls="topics" aria-expanded="true"
+              title="Collapse topics" aria-label="Collapse topics">&#8250;</button>
     </div>
     <p class="topic-key"><span id="countWindow">Articles in 24h</span> · All languages<br>Trend compares the last 3h with the average 3h period over the prior 24h.</p>
     <p class="topic-key" id="chartHelp" hidden>Articles/hour across all languages before grouping. Choose a day to open its articles with your filters applied. Use ← and → to move between days.</p>
@@ -261,6 +266,8 @@
     <div class="views-bar" id="viewsBar"></div>
   </div>
 </aside>
+<button id="topicsReveal" class="topics-reveal" type="button" aria-controls="topics" aria-expanded="false"
+        title="Show topics"><span aria-hidden="true">&#8249;</span> Topics</button>
 </div>
 
 <footer>
@@ -279,6 +286,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=38"></script>
+<script src="/static/js/dashboard.js?v=39"></script>
 <script src="/static/js/markdown.js?v=40"></script>
 {% endblock %}

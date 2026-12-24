@@ -9,8 +9,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const src = fs.readFileSync(path.join(ROOT, 'dashboard', 'static', 'js', 'dashboard.js'), 'utf8');
 const start = src.indexOf('const _dailyRecapCache = new Map();');
 const end = src.indexOf('// --- Transparency:', start);
-assert.ok(start >= 0 && end > start, 'locate the shipped Daily drawer block');
-const drawerCode = src.slice(start, end);
+assert.ok(start >= 0 && end > start, 'locate the shipped Daily tab block');
+const tabCode = src.slice(start, end);
 
 class Element {
   constructor(id) {
@@ -23,19 +23,21 @@ class Element {
     this.attributes = {};
     this.listeners = {};
   }
+  focus() { focused = this; }
   setAttribute(name, value) { this.attributes[name] = String(value); }
   getAttribute(name) { return this.attributes[name] ?? null; }
   addEventListener(type, fn) { this.listeners[type] = fn; }
 }
 
+let focused;
 const elements = new Map();
 for (const id of [
-  'dailyRecapToggle', 'dailyRecapPanel', 'dailyRecapTitle', 'dailyRecapSubtitle',
+  'briefingTabs', 'latestTab', 'briefingPanel', 'dailyRecapTab', 'dailyRecapPanel', 'dailyRecapSubtitle',
   'dailyRecapFullPage', 'dailyRecapArchive', 'dailyRecapPeriod',
   'dailyRecapGenerated', 'dailyRecapBody',
 ]) elements.set(id, new Element(id));
-elements.get('dailyRecapToggle').setAttribute('aria-expanded', 'false');
-elements.get('dailyRecapToggle').setAttribute('aria-controls', 'dailyRecapPanel');
+elements.get('dailyRecapTab').setAttribute('aria-selected', 'false');
+elements.get('dailyRecapTab').setAttribute('aria-controls', 'dailyRecapPanel');
 elements.get('dailyRecapPanel').hidden = true;
 elements.get('dailyRecapFullPage').hidden = true;
 
@@ -46,6 +48,7 @@ const context = {
   console, Date, Math, JSON, Promise, String, Number, Boolean, Array, Object, RegExp, Error,
   Map, Set, AbortController, URLSearchParams, encodeURIComponent,
   state: { view: 'europe' },
+  viewsById: { europe: { name: 'Europe' }, asia: { name: 'Asia' } },
   document: { getElementById: id => elements.get(id) },
   renderMd: text => 'MD:' + text,
   linkifyCitations: (html, sources) => html + ` CITES:${sources.length}`,
@@ -77,18 +80,29 @@ const context = {
 };
 context.window = context;
 vm.createContext(context);
-vm.runInContext(drawerCode, context, { filename: 'dashboard-daily-drawer.js' });
-vm.runInContext('initDailyRecapDrawer()', context);
+vm.runInContext(tabCode, context, { filename: 'dashboard-briefing-tabs.js' });
+const title = src.slice(src.indexOf('function syncPageTitle()'), src.indexOf('function syncFeedControls()'));
+vm.runInContext(title + 'initBriefingTabs()', context);
 const el = id => elements.get(id);
-assert.match(el('dailyRecapTitle').textContent, /^Daily Recap — \d{4}-\d{2}-\d{2}$/);
+const latest = el('latestTab');
+const daily = el('dailyRecapTab');
 assert.equal(el('dailyRecapPanel').hidden, true);
-
-await vm.runInContext('toggleDailyRecap()', context);
+latest.focus();
+for (const [key, target] of [['ArrowRight', daily], ['Home', latest], ['End', daily], ['ArrowLeft', latest]]) {
+  el('briefingTabs').listeners.keydown({ key, target: focused, preventDefault() {} });
+  assert.equal(focused, target);
+}
+assert.equal(requests.length, 0, 'moving focus must not load a recap');
+await daily.listeners.click();
+assert.equal(el('briefingPanel').hidden, true);
+assert.equal(latest.tabIndex, -1);
+assert.equal(daily.tabIndex, 0);
+assert.equal(context.document.title, 'Daily Recap · Europe — GDELT Monitor');
 assert.equal(requests.length, 2);
 assert.equal(requests[0].url, '/api/daily_archive?limit=1&view=europe');
 assert.equal(requests[1].url, '/api/daily?date=2026-11-24&view=europe');
 for (const req of requests) assert.equal((req.options.method || 'GET').toUpperCase(), 'GET');
-assert.equal(el('dailyRecapToggle').getAttribute('aria-expanded'), 'true');
+assert.equal(el('dailyRecapTab').getAttribute('aria-selected'), 'true');
 assert.equal(el('dailyRecapPanel').hidden, false);
 assert.equal(el('dailyRecapFullPage').href, '/daily/2026-11-24?view=europe');
 assert.equal(el('dailyRecapArchive').href, '/daily?view=europe');
@@ -97,37 +111,44 @@ assert.match(el('dailyRecapBody').innerHTML, /europe.*CITES:1/is);
 assert.match(el('dailyRecapGenerated').textContent, /20:30 EST/);
 assert.match(el('dailyRecapSubtitle').textContent, /2 stories/);
 
-await vm.runInContext('toggleDailyRecap()', context);
+latest.listeners.click();
 assert.equal(el('dailyRecapPanel').hidden, true);
+assert.equal(el('briefingPanel').hidden, false);
+assert.equal(context.document.title, 'Europe — GDELT Monitor');
+assert.equal(latest.tabIndex, 0);
+assert.equal(daily.tabIndex, -1);
 assert.equal(/europe/i.test(el('dailyRecapBody').innerHTML), true, 'collapse preserves the current recap');
-await vm.runInContext('toggleDailyRecap()', context);
+await daily.listeners.click();
 const cachedRequests = requests.length;
 const localZone = /20:30 EST/.test(el('dailyRecapGenerated').textContent) ? 'EST' : '';
 assert.equal(cachedRequests, 2, 'cache serves collapse/reopen without new GETs');
 
 context.state.view = 'asia';
-vm.runInContext('resetDailyRecapDrawer()', context);
+vm.runInContext('resetDailyRecap()', context);
 const viewSwitchCleared = el('dailyRecapPanel').hidden === true &&
-  el('dailyRecapToggle').getAttribute('aria-expanded') === 'false' &&
+  el('dailyRecapTab').getAttribute('aria-selected') === 'false' &&
   el('dailyRecapBody').innerHTML === '';
 assert.equal(viewSwitchCleared, true);
+assert.equal(context.document.title, 'Asia — GDELT Monitor');
 assert.equal(el('dailyRecapArchive').href, '/daily?view=asia');
-await vm.runInContext('toggleDailyRecap()', context);
+await daily.listeners.click();
 assert.match(el('dailyRecapBody').innerHTML, /asia/);
 assert.doesNotMatch(el('dailyRecapBody').innerHTML, /europe/i);
 assert.equal(requests.at(-2).url.includes('view=asia'), true);
 
 mode = 'empty';
 context.state.view = '';
-vm.runInContext('resetDailyRecapDrawer()', context);
-await vm.runInContext('toggleDailyRecap()', context);
+vm.runInContext('resetDailyRecap()', context);
+await daily.listeners.click();
 assert.match(el('dailyRecapSubtitle').textContent, /no recap yet/);
-assert.match(el('dailyRecapBody').innerHTML, /No canonical Daily Recap/);
-await vm.runInContext('toggleDailyRecap()', context);
+assert.equal(context.document.title, 'Daily Recap — GDELT Monitor');
+assert.match(el('dailyRecapBody').innerHTML, /no Daily Recap/);
+latest.listeners.click();
+assert.equal(context.document.title, 'World news — GDELT Monitor');
 mode = 'error';
-await vm.runInContext('toggleDailyRecap()', context);
+await daily.listeners.click();
 assert.match(el('dailyRecapSubtitle').textContent, /unavailable/);
-assert.match(el('dailyRecapBody').innerHTML, /could not be loaded.*Collapse and reopen to retry/s);
+assert.match(el('dailyRecapBody').innerHTML, /could not be loaded.*Select Daily Recap again to retry/s);
 
 process.stdout.write(JSON.stringify({
   requests: cachedRequests,

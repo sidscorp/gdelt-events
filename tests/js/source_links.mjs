@@ -6,12 +6,12 @@ const elements = new Map();
 const appended = [];
 const element = () => ({
   innerHTML: '', textContent: '', value: '', style: {}, dataset: {},
-  classList: { add() {}, remove() {}, toggle() {} },
-  addEventListener() {}, setAttribute() {}, querySelector: () => null, querySelectorAll: () => [],
+  classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+  addEventListener() {}, setAttribute() {}, showModal() {}, querySelector: () => null, querySelectorAll: () => [],
   appendChild: node => appended.push(node),
 });
 const get = id => {
-  if (id === 'stickyBar' || id === 'sourceArticles') return null;
+  if (id === 'sourceArticles') return null;
   if (!elements.has(id)) elements.set(id, element());
   if (id === 'clockTz') elements.get(id).value = 'UTC';
   return elements.get(id);

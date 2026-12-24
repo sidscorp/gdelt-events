@@ -10,6 +10,7 @@ Both data hooks are injected, so nothing here depends on news volume, ingest
 freshness or a populated database — those belong to the live layer.
 """
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -81,9 +82,35 @@ def test_sort_link_skips_ranked_first_paint(client, warm, sort):
 
 def test_home_meta_tags_for_shareability(client, warm):
     html = client.get("/").get_data(as_text=True)
+    assert _title(html) == "World news — GDELT Monitor"
+    assert 'property="og:title" content="World news — GDELT Monitor"' in html
     assert f'<link rel="canonical" href="{CANON}/"' in html
     assert f'property="og:url" content="{CANON}/"' in html
     assert "og:image" in html
+
+
+def test_header_tab_and_installed_app_use_the_same_brand(client, warm):
+    html = client.get("/").get_data(as_text=True)
+    icon = '/static/favicon.svg?v=2'
+    assert f'rel="icon" type="image/svg+xml" href="{icon}"' in html
+    assert f'<img src="{icon}"' in html
+    assert client.get(icon).mimetype == 'image/svg+xml'
+    manifest_url = re.search(r'rel="manifest" href="([^"]+)"', html).group(1)
+    manifest = client.get(manifest_url).get_json()
+    assert manifest["short_name"] == manifest["name"] == "GDELT Monitor"
+    assert f'name="theme-color" content="{manifest["theme_color"]}"' in html
+    for item in manifest["icons"]:
+        assert client.get(item["src"]).mimetype == 'image/png'
+
+
+def test_offline_shell_caches_the_exact_dashboard_assets(client, warm):
+    html = client.get("/").get_data(as_text=True)
+    worker = (_DASH / "static/sw.js").read_text(encoding="utf-8")
+    shell = worker.split("const SHELL = [", 1)[1].split("];", 1)[0]
+    assets = re.findall(r'(?:src|href)="(/static/[^"]+)"', html)
+    assert assets
+    for url in assets:
+        assert f"'{url}'" in shell
 
 
 def test_view_page_has_its_own_title_and_canonical(client, warm):
@@ -97,6 +124,7 @@ def test_view_page_has_its_own_title_and_canonical(client, warm):
     assert html.count('<li class="article">') == 3
     # titles must differ, or every view shares one search/social identity
     assert _title(home) != _title(html)
+    assert _title(html) == f"{view['name']} — GDELT Monitor"
 
 
 def test_non_ssr_shapes_fall_back_to_the_client_shell(client, monkeypatch):
@@ -120,6 +148,8 @@ def test_server_rendered_briefing_appears_in_first_paint(client, monkeypatch):
     )
     html = client.get("/").get_data(as_text=True)
     assert "Server rendered briefing body." in html
+    assert html.index('id="dailyRecapTab"') < html.index("Server rendered briefing body.") < html.index(
+        'id="searchInput"') < html.index('id="topics"')
     # The first paint must belong to the Now product, not a window key.
     assert 'data-key="|now"' in html
 

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ view_label }} Daily Recap — {{ recap_date }} — GDELT Monitor{% endblock %}
+{% block title %}Daily Recap{% if view_id %} · {{ view_label }}{% endif %} · {{ recap_date }} — GDELT Monitor{% endblock %}
 {% block meta %}
 <meta name="description" content="What mattered in {{ view_label }} news coverage during {{ recap_date }} UTC, with citations.">
 <link rel="canonical" href="{{ canonical }}">

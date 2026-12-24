@@ -49,8 +49,8 @@ When the snapshot is incomplete, a headline is too short or a match is ambiguous
 <p>Custom pills (signed-in users) use semantic matching against a written description at a chosen strictness. There is no judge in that path, so expect more noise than the curated set.</p>
 
 <h2>5. Briefings</h2>
-<p>There are exactly two briefing products. Neither is a summary of the article feed's time filter: the
-"coverage seen in the last…" controls change only the list of articles below the briefing.</p>
+<p>There are two briefing products. The time controls and seven-day charts filter the source
+articles below the briefing. Each briefing has its own coverage period.</p>
 
 <h3 style="font-size:0.98rem;margin:1.2rem 0 .4rem;">Now — verified changes plus the current situation</h3>
 <p>Each view has one Now briefing. The schedule refreshes global and priority views every
@@ -109,13 +109,14 @@ already running before the day and continued during it, as well as stories that 
 <p>Each recap is stored once at a stable, shareable route (<code>/daily/YYYY-MM-DD?view=…</code>) and browsed
 through a date archive filtered by view. The archive is paginated by <em>dates</em>, not view rows, and
 links every view's recap shown, so one busy date counts once and a topic-only date is still reachable. On the
-dashboard, Daily Recap is a collapsed, inline read-only drawer immediately below Now. Its first expansion
-reads the latest archive row and then that canonical recap; collapsing and reopening keeps the current view,
-and switching views closes and clears the drawer. The full-page permalink and archive remain available for
+dashboard, Latest opens the current Now briefing. Select Daily Recap beside it to read the most
+recent completed day available for the topic. Opening the recap reads the latest archive row and
+then the stored recap. Switching back to Latest keeps the recap cached. Choosing a new topic
+returns to its latest briefing. The full-page permalink and archive remain available for
 sharing, history and no-JavaScript fallback. Coverage is the completed UTC day; generation time is display-only
 in the browser’s local time zone with its zone abbreviation. A database uniqueness constraint plus a
 single-worker claim mean a duplicate scheduled run reads the canonical recap instead of writing a second one;
-visiting the drawer, full page or archive never generates anything. Up to {{ daily_max_items or 12 }} highlights
+visiting the dashboard, full page or archive never generates anything. Up to {{ daily_max_items or 12 }} highlights
 are selected, with no forced fill. There are no weekly or monthly recaps.</p>
 
 <h3 style="font-size:0.98rem;margin:1.2rem 0 .4rem;">Shared safeguards</h3>

@@ -118,10 +118,11 @@ def test_topic_discovery_follows_selection_and_history():
       const history = {pushState(_, __, url) { location = url; }};
       const FILTER_INPUT_MAP = {}, TIME_LADDER = [24], debounceTimer = null;
       function readMatchTypes() {}
-      function syncEnBtn() {}
+      function syncLanguageControls() {}
       function syncFeedMode() {}
-      function updateMoreFiltersDot() {}
-      function resetDailyRecapDrawer() {}
+      function hasMoreFilters() { return false; }
+      function requiresDateOrder() { return false; }
+      function resetDailyRecap() {}
       function renderMatchProfile() {}
       function fetchArticles() {}
     """

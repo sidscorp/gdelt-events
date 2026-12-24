@@ -4,22 +4,22 @@ Issue: #5 — Make the URL authoritative for feed state
 
 Target: `http://localhost:8016` (prod: `https://gdeltmonitor.com`)
 
-Status: reader CiC pending. Use a fixture instance with the topic and articles
-in both the 3-hour and 24-hour windows.
+Use a fixture instance with more articles in the 24-hour window than in the
+3-hour window. Open Articles to check feed controls and Topics on narrow screens
+to inspect the topic list.
 
 1. Load `{TARGET}/?view=geopolitics-conflict&hours=24`
-   EXPECT: the "24h" chip is visually active (filled background) and "3h" is not.
+   EXPECT: the "24h" chip alone is active, with a tinted background and outline.
 
-2. Read the "CURATED TOPICS" row.
-   EXPECT: the "Geopolitics & Conflict" pill is active; no other topic pill is.
+2. Read the topic list under All topics.
+   EXPECT: only "Geopolitics & Conflict" is selected, and its name leads the browser tab title.
 
-3. Read the article-count line directly above the first card.
-   EXPECT: a count consistent with a 24-hour window — materially larger than the same
-   view at `hours=3`.
+3. Compare the Source articles summary with `{TARGET}/?view=geopolitics-conflict&hours=3`.
+   EXPECT: the 24h article count exceeds the 3h count and each summary names its window.
 
 4. Load `{TARGET}/?q=semiconductor&sort=recent&hours=6&en_only=0`.
    EXPECT: the search box contains `semiconductor`, Everything and Newest first
-   are selected, the 6h chip is active and the toggle reads All languages.
+   are selected, the 6h chip is active, English only is off and the summary reads All languages.
 
 5. From step 4, click "24h".
    EXPECT: the address contains `hours=24`, the same query and `en_only=0`.

@@ -217,7 +217,7 @@ def test_archive_visits_never_generate_and_return_the_same_recap(users_db, clien
     page2 = client.get(f"/daily/{COMPLETED}")
     assert page1.status_code == 200 == page2.status_code
     assert page1.data == page2.data
-    assert b"Daily Recap" in page1.data
+    assert f"<title>Daily Recap · {COMPLETED} — GDELT Monitor</title>" in page1.get_data(as_text=True)
     assert b'data-utc="2026-11-21 01:40:00"' in page1.data
     assert b"toLocaleTimeString" in page1.data
 
@@ -393,6 +393,9 @@ def test_per_view_archive_html_returns_only_that_view(users_db, client):
     _seed_three_views(users_db)
 
     page = client.get("/daily?view=europe").get_data(as_text=True)
+    assert "<title>Recap archive · Europe — GDELT Monitor</title>" in page
+    detail = client.get(f"/daily/{COMPLETED}?view=europe").get_data(as_text=True)
+    assert f"<title>Daily Recap · Europe · {COMPLETED} — GDELT Monitor</title>" in detail
     assert f"/daily/{COMPLETED}?view=europe" in page
     assert f"/daily/{COMPLETED}?view=asia" not in page
     assert f'href="/daily/{COMPLETED}"' not in page

@@ -23,8 +23,8 @@ Format for each entry:
 Topics tab to reopen it, and a draggable divider between the main area and
 Topics. Width and collapsed state persist in localStorage; desktop only.
 When Topics is collapsed the page body expands to the full viewport width
-and the main area fills it (only the top nav reserves room for the reveal
-tab).
+and the main area — including briefing prose, no longer capped at 66ch —
+fills it (only the top nav reserves room for the reveal tab).
 
 **Why** — On desktop the Topics sidebar is fixed at 23rem; readers wanted
 more reading width for briefings/articles and control over the split.
@@ -34,7 +34,7 @@ values, collapse/reveal focus and aria state, keyboard resize (arrows,
 Home/End), pointer drag and clamping, double-click reset, narrow-container
 clamping without losing preference, and stored-state restore. Browser checks
 on desktop confirm drag/collapse/persist and unchanged mobile Topics menu.
-Dashboard CSS v35, JS v39, service worker v59.
+Dashboard CSS v36, JS v39, service worker v60.
 
 **Files** — `dashboard/templates/index.html`,
 `dashboard/static/css/dashboard.css`, `dashboard/static/js/dashboard.js`,

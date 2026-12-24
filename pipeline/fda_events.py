@@ -1,6 +1,6 @@
 """FDA regulatory events ingestion via OpenFDA device API.
 
-Polls FDA's public device endpoints every 6 hours and stores recalls,
+Polls FDA's public device endpoints and stores recalls,
 510(k) clearances, and enforcement actions in `fda_regulatory_events`.
 
 Endpoints used (free, no API key required for basic access):
@@ -8,15 +8,16 @@ Endpoints used (free, no API key required for basic access):
   https://api.fda.gov/device/510k.json        — 510(k) clearances
   https://api.fda.gov/device/enforcement.json — enforcement reports
 
-Called from gdelt_ingest.py every 6 hours (checked by hour % 6 == 0).
+Run as a child of gdelt_ingest.py on each cycle in local hours 0, 6, 12 and 18.
 """
 
+import argparse
 import json
 import logging
 import time
-from datetime import datetime, timedelta
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from .config import DB_PATH
@@ -30,17 +31,30 @@ RESULTS_PER_PAGE = 100
 MAX_PAGES = 5  # cap at 500 results per endpoint per run
 
 
-def _fetch_json(url: str) -> dict | None:
-    try:
-        req = Request(url, headers={"User-Agent": "gdeltmonitor/1.0 (research)"})
-        with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
-            return json.loads(resp.read())
-    except URLError as e:
-        log.warning("OpenFDA fetch failed: %s → %s", url, e)
-        return None
-    except Exception as e:
-        log.warning("OpenFDA parse error: %s → %s", url, e)
-        return None
+def _fetch_json(url: str) -> dict:
+    req = Request(url, headers={"User-Agent": "gdeltmonitor/1.0 (research)"})
+    with urlopen(req, timeout=REQUEST_TIMEOUT) as resp:
+        return json.loads(resp.read())
+
+
+def _fetch_results(endpoint: str, date_field: str, days: int,
+                   date_format: str = "%Y-%m-%d") -> Iterator[dict]:
+    """Yield completed pages so a later request failure can be counted separately."""
+    now = datetime.now(UTC)
+    since = (now - timedelta(days=days)).strftime(date_format)
+    until = (now + timedelta(days=1)).strftime(date_format)
+    for page in range(MAX_PAGES):
+        if page:
+            time.sleep(0.3)
+        url = (
+            f"{OPENFDA_BASE}/{endpoint}.json"
+            f"?search={date_field}:[{since}+TO+{until}]"
+            f"&limit={RESULTS_PER_PAGE}&skip={page * RESULTS_PER_PAGE}"
+        )
+        results = _fetch_json(url)["results"]
+        yield from results
+        if len(results) < RESULTS_PER_PAGE:
+            break
 
 
 def _date_to_int(date_str: str) -> int | None:
@@ -54,155 +68,129 @@ def _date_to_int(date_str: str) -> int | None:
         return None
 
 
-def _fetch_recalls(days: int = 30) -> list[dict]:
+def _fetch_recalls(days: int = 30) -> Iterator[dict]:
     """Fetch recent device recall actions from OpenFDA."""
-    # event_date_initiated is stored as YYYY-MM-DD in OpenFDA
-    since = (datetime.utcnow() - timedelta(days=days)).strftime("%Y-%m-%d")
-    until = (datetime.utcnow() + timedelta(days=1)).strftime("%Y-%m-%d")
-    events: list[dict] = []
-    skip = 0
-    for _ in range(MAX_PAGES):
-        url = (
-            f"{OPENFDA_BASE}/recall.json"
-            f"?search=event_date_initiated:[{since}+TO+{until}]"
-            f"&limit={RESULTS_PER_PAGE}&skip={skip}"
-        )
-        data = _fetch_json(url)
-        if not data or "results" not in data:
-            break
-        for r in data["results"]:
-            events.append({
-                "event_id": r.get("res_event_number") or r.get("recall_number", ""),
-                "event_type": "recall",
-                "event_date": _date_to_int(r.get("event_date_initiated", "")),
-                "firm_name": (r.get("recalling_firm") or "")[:300],
-                "product_description": (r.get("product_description") or "")[:500],
-                "recall_class": r.get("recall_class", ""),
-                "reason_for_recall": (r.get("reason_for_recall") or "")[:500],
-                "status": r.get("status", ""),
-            })
-        skip += RESULTS_PER_PAGE
-        if len(data["results"]) < RESULTS_PER_PAGE:
-            break
-        time.sleep(0.3)
-    return events
+    for r in _fetch_results("recall", "event_date_initiated", days):
+        yield {
+            "event_id": r.get("res_event_number") or r.get("recall_number", ""),
+            "event_type": "recall",
+            "event_date": _date_to_int(r.get("event_date_initiated", "")),
+            "firm_name": (r.get("recalling_firm") or "")[:300],
+            "product_description": (r.get("product_description") or "")[:500],
+            "recall_class": r.get("recall_class", ""),
+            "reason_for_recall": (r.get("reason_for_recall") or "")[:500],
+            "status": r.get("status", ""),
+        }
 
 
-def _fetch_510k(days: int = 30) -> list[dict]:
+def _fetch_510k(days: int = 30) -> Iterator[dict]:
     """Fetch recent 510(k) device clearances from OpenFDA."""
-    # decision_date is stored as YYYY-MM-DD in OpenFDA
-    since = (datetime.utcnow() - timedelta(days=days)).strftime("%Y-%m-%d")
-    until = (datetime.utcnow() + timedelta(days=1)).strftime("%Y-%m-%d")
-    events: list[dict] = []
-    skip = 0
-    for _ in range(MAX_PAGES):
-        url = (
-            f"{OPENFDA_BASE}/510k.json"
-            f"?search=decision_date:[{since}+TO+{until}]"
-            f"&limit={RESULTS_PER_PAGE}&skip={skip}"
-        )
-        data = _fetch_json(url)
-        if not data or "results" not in data:
-            break
-        for r in data["results"]:
-            events.append({
-                "event_id": r.get("k_number", ""),
-                "event_type": "510k",
-                "event_date": _date_to_int(r.get("decision_date", "")),
-                "firm_name": (r.get("applicant") or "")[:300],
-                "product_description": (r.get("device_name") or "")[:500],
-                "recall_class": r.get("advisory_committee_description", ""),
-                "reason_for_recall": r.get("decision_description", ""),
-                "status": r.get("decision", ""),
-            })
-        skip += RESULTS_PER_PAGE
-        if len(data["results"]) < RESULTS_PER_PAGE:
-            break
-        time.sleep(0.3)
-    return events
+    for r in _fetch_results("510k", "decision_date", days):
+        yield {
+            "event_id": r.get("k_number", ""),
+            "event_type": "510k",
+            "event_date": _date_to_int(r.get("decision_date", "")),
+            "firm_name": (r.get("applicant") or "")[:300],
+            "product_description": (r.get("device_name") or "")[:500],
+            "recall_class": r.get("advisory_committee_description", ""),
+            "reason_for_recall": r.get("decision_description", ""),
+            "status": r.get("decision", ""),
+        }
 
 
-def _fetch_enforcement(days: int = 30) -> list[dict]:
+def _fetch_enforcement(days: int = 30) -> Iterator[dict]:
     """Fetch device enforcement reports from OpenFDA."""
-    # report_date is stored as YYYYMMDD (no dashes) in OpenFDA enforcement
-    since = (datetime.utcnow() - timedelta(days=days)).strftime("%Y%m%d")
-    until = (datetime.utcnow() + timedelta(days=1)).strftime("%Y%m%d")
-    events: list[dict] = []
-    skip = 0
-    for _ in range(MAX_PAGES):
-        url = (
-            f"{OPENFDA_BASE}/enforcement.json"
-            f"?search=report_date:[{since}+TO+{until}]"
-            f"&limit={RESULTS_PER_PAGE}&skip={skip}"
-        )
-        data = _fetch_json(url)
-        if not data or "results" not in data:
-            break
-        for r in data["results"]:
-            events.append({
-                "event_id": r.get("recall_number") or r.get("event_id", ""),
-                "event_type": "enforcement",
-                "event_date": _date_to_int(r.get("report_date", "")),
-                "firm_name": (r.get("recalling_firm") or "")[:300],
-                "product_description": (r.get("product_description") or "")[:500],
-                "recall_class": r.get("classification", ""),
-                "reason_for_recall": (r.get("reason_for_recall") or "")[:500],
-                "status": r.get("status", ""),
-            })
-        skip += RESULTS_PER_PAGE
-        if len(data["results"]) < RESULTS_PER_PAGE:
-            break
-        time.sleep(0.3)
-    return events
+    for r in _fetch_results("enforcement", "report_date", days, "%Y%m%d"):
+        yield {
+            "event_id": r.get("recall_number") or r.get("event_id", ""),
+            "event_type": "enforcement",
+            "event_date": _date_to_int(r.get("report_date", "")),
+            "firm_name": (r.get("recalling_firm") or "")[:300],
+            "product_description": (r.get("product_description") or "")[:500],
+            "recall_class": r.get("classification", ""),
+            "reason_for_recall": (r.get("reason_for_recall") or "")[:500],
+            "status": r.get("status", ""),
+        }
+
+
+# INSERT OR REPLACE rewrites even an identical row in DuckDB 1.5.1. Keep
+# indexed columns out of routine updates, including when both dates are NULL.
+# Each endpoint is one atomic statement, including corrections to indexed data.
+_UPSERT = """
+    MERGE INTO fda_regulatory_events AS existing
+    USING (SELECT unnest(?, recursive := true), ? AS fetched_at) AS incoming
+    ON existing.event_id = incoming.event_id
+    WHEN MATCHED AND (
+        existing.event_date IS DISTINCT FROM incoming.event_date
+        OR existing.firm_name IS DISTINCT FROM incoming.firm_name
+    ) THEN UPDATE BY NAME
+    WHEN MATCHED THEN UPDATE SET
+        event_type = incoming.event_type,
+        product_description = incoming.product_description,
+        recall_class = incoming.recall_class,
+        reason_for_recall = incoming.reason_for_recall,
+        status = incoming.status,
+        fetched_at = incoming.fetched_at
+    WHEN NOT MATCHED THEN INSERT BY NAME
+"""
 
 
 def ingest_fda_events(db_path: Path | None = None, days: int = 30) -> dict:
-    """Fetch and upsert recent FDA device regulatory events.
-
-    Idempotent: uses INSERT OR REPLACE keyed on event_id. Safe to re-run.
-    Called from gdelt_ingest.py at hours 0, 6, 12, 18 UTC.
-    """
+    """Fetch before taking the writer lock, then upsert by event_id."""
     db_path = db_path or DB_PATH
-    con = _open_connection(db_path)
-    now_ts = int(datetime.utcnow().strftime("%Y%m%d%H%M%S"))
+    now_ts = int(datetime.now(UTC).strftime("%Y%m%d%H%M%S"))
     summary: dict[str, int] = {
         "recalls": 0, "clearances_510k": 0, "enforcement": 0, "errors": 0,
     }
-    try:
-        for fetch_fn, key in [
-            (_fetch_recalls, "recalls"),
-            (_fetch_510k, "clearances_510k"),
-            (_fetch_enforcement, "enforcement"),
-        ]:
-            try:
-                events = fetch_fn(days=days)
-                rows = [
-                    (
-                        e["event_id"], e["event_type"], e["event_date"],
-                        e["firm_name"], e["product_description"],
-                        e["recall_class"], e["reason_for_recall"],
-                        e["status"], now_ts,
-                    )
-                    for e in events
-                    if e.get("event_id")
-                ]
-                if rows:
-                    con.executemany(
-                        "INSERT OR REPLACE INTO fda_regulatory_events "
-                        "(event_id, event_type, event_date, firm_name, "
-                        " product_description, recall_class, reason_for_recall, "
-                        " status, fetched_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        rows,
-                    )
-                summary[key] = len(rows)
-            except Exception as e:
-                log.warning("FDA events fetch failed for %s: %s", key, e)
-                summary["errors"] += 1
+    batches = {}
+    for key, fetch in [
+        ("recalls", _fetch_recalls),
+        ("clearances_510k", _fetch_510k),
+        ("enforcement", _fetch_enforcement),
+    ]:
+        log.info("FDA events fetching %s", key)
+        rows = []
+        try:
+            for event in fetch(days=days):
+                if event.get("event_id"):
+                    event["event_id"] = str(event["event_id"])
+                    rows.append(event)
+        except Exception as exc:
+            log.warning("FDA events fetch failed for %s: %s", key, exc)
+            summary["errors"] += 1
+        if rows:
+            batches[key] = rows
 
-        con.execute("CHECKPOINT")
-    finally:
-        con.close()
+    if batches:
+        log.info("FDA events opening DuckDB")
+        con = _open_connection(db_path)
+        try:
+            for key, rows in batches.items():
+                # Preserve the old last-row-wins behavior and input counts.
+                unique = {row["event_id"]: row for row in rows}
+                log.info("FDA events upserting %s (%d IDs)", key, len(unique))
+                try:
+                    con.execute(_UPSERT, [list(unique.values()), now_ts])
+                    summary[key] = len(rows)
+                except Exception as exc:
+                    log.warning("FDA events upsert failed for %s: %s", key, exc)
+                    summary["errors"] += 1
+        finally:
+            # Let DuckDB checkpoint on its usual WAL threshold and close.
+            log.info("FDA events closing DuckDB")
+            con.close()
 
     log.info("FDA events ingested: %s", summary)
     return summary
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Poll OpenFDA device events")
+    parser.add_argument("--db-path", type=Path, default=DB_PATH)
+    args = parser.parse_args()
+    # Only the parent owns the rotating ingest log. Keep stdout for the result
+    # and flush phase diagnostics to stderr before entering native code.
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    result = ingest_fda_events(db_path=args.db_path)
+    print(json.dumps(result))
+    raise SystemExit(1 if result["errors"] else 0)

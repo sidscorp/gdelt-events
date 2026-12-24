@@ -17,6 +17,40 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-23 — Contain the GDELT-Ingest FDA-events native crash
+
+**What** — Run scheduled prune and topic activity refresh before polling
+OpenFDA in a child process. The parent keeps the ingest lock, logs the start
+and outcome in `ingest.log` and allows up to 180 seconds within the 540-second
+cycle target. The child fetches before opening DuckDB, batches each endpoint
+into one `MERGE` and lets DuckDB handle checkpointing on its usual schedule.
+
+**Why** — During the 00/06/12/18 local hours on Windows, GDELT-Ingest
+reported 3221226505 (`0xC0000409`) in `_duckdb.cp313-win_amd64.pyd`.
+New rows and the data version landed, but logging stopped after Tagger. The
+native exit bypassed Python exception handling and skipped the cycle tail.
+The loaders, matcher and tagger normally close their connections. FDA then
+held a separate writer (12 GB limit, two threads) across up to 15 HTTP
+requests, ran up to 1,500 individual `INSERT OR REPLACE` operations on
+`fda_regulatory_events` and forced a `CHECKPOINT`. Rewriting rows indexed by
+ID, date and firm, then checkpointing, is a plausible source of pressure.
+The exact Windows failure point is unknown.
+
+**How it was verified** — On Linux with Python 3.13 and DuckDB 1.5.1, the
+original writer blocked read-only opens during 15 of 15 mocked requests per
+poll. The child’s fetch path blocked zero. Each identical replay changed
+1,500 row IDs before the fix and zero after it. All 11 offline FDA tests
+passed. An abrupt exit and a timeout during an uncommitted write both left
+pruned data, a published topic snapshot, a completion log and a released PID
+lock. The next poll succeeded in both cases.
+
+**Files** — pipeline/gdelt_ingest.py, pipeline/fda_events.py,
+tests/test_fda_events.py, CHANGELOG.md.
+
+**Notes** — Endpoints commit independently. A failed or skipped poll can
+leave some FDA data stale until a later scheduled poll. Reverting this
+change restores the in-process poll and its native crash risk.
+
 ## 2026-12-23 — Share SEC explanations with the dashboard (#32)
 
 **What** — Load pipeline.sec_explain from the route and enforce a single source.

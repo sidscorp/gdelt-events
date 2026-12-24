@@ -137,6 +137,7 @@ def test_quality_reads_the_audit_db_read_only(tmp_path):
 
 
 def test_spend_dedupes_by_alias_and_never_exposes_keys(tmp_path, monkeypatch):
+    monkeypatch.setenv("GDELT_BRIEFING_GATEWAY_URL", "https://gateway.invalid/v1/chat/completions")
     (tmp_path / ".openrouter_key").write_text("sk-secret-one")
     (tmp_path / ".gdelt_pill_judge_gateway_key").write_text("sk-secret-one")
     (tmp_path / ".gdelt_eval_gateway_key").write_text("sk-secret-two")

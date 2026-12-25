@@ -88,11 +88,103 @@ def test_radar_replay_does_not_use_future_or_unselected_history(con, monkeypatch
     ]
 
 
+def _insert_art(db, url, when, title, desc, outlet="Wire", published=None):
+    pub = ts(published) if published else ts(when)
+    db.execute("INSERT INTO gal_recent VALUES (?,?,?,?,?,?,NULL,?, 'en')",
+               [url, ts(when), pub, url.split("/")[0], outlet, title, desc])
+
+
+def test_radar_dedupe_collapses_wire_copies(con, monkeypatch):
+    import radar_discovery
+
+    monkeypatch.setattr(radar_discovery, "_gal_table", lambda *a, **k: "gal_recent")
+    as_of = dt(23, 59)
+    lead = "The US president said he will sign legislation restricting chip exports."
+    _insert_art(con, "w1.test/a", dt(20),
+                "Trump to sign bill restricting China's access to AI chips", lead, "Wire A")
+    _insert_art(con, "w2.test/b", dt(21),
+                "Trump to sign bill restricting China's access to AI chips; Beijing threatens retaliation",
+                lead, "Wire B")
+    _insert_art(con, "w3.test/c", dt(22),
+                "Trump to sign bill restricting China's access to AI chips | Cedar News",
+                lead, "Wire C")
+    _insert_art(con, "distinct.test/d", dt(23),
+                "Nvidia cuts Jensen Huang's salary to one dollar",
+                "The chipmaker cut its chief executive's salary to a single dollar in a filing.", "Wire D")
+    result = radar_discovery.discover(con, "", as_of)
+    trump = [r for r in result if "Trump to sign" in r["title"]]
+    assert len(trump) == 1
+    assert any("Nvidia cuts" in r["title"] for r in result)
+
+
+def test_radar_drops_stale_recrawl(con, monkeypatch):
+    import radar_discovery
+
+    monkeypatch.setattr(radar_discovery, "_gal_table", lambda *a, **k: "gal_recent")
+    as_of = dt(23, 59)
+    _insert_art(con, "stale.test/a", dt(20), "2022 Awards ceremony set to hold",
+                "An award ceremony first reported years ago and recrawled today.",
+                "Wire", published=dt(20, offset_days=-400))
+    _insert_art(con, "fresh.test/b", dt(21), "Fresh development today",
+                "A genuinely new specialist development reported within the window.", "Wire")
+    result = radar_discovery.discover(con, "", as_of)
+    assert all("stale.test" not in r["url"] for r in result)
+    assert any("fresh.test" in r["url"] for r in result)
+
+
+def test_radar_keeps_recent_gdelt_date_lag(con, monkeypatch):
+    # GDELT's published_at ("date") field often lags a real article by a week
+    # or two. A ~10-day gap is NOT a stale recrawl and must stay in the pool.
+    import radar_discovery
+
+    monkeypatch.setattr(radar_discovery, "_gal_table", lambda *a, **k: "gal_recent")
+    as_of = dt(23, 59)
+    _insert_art(con, "lag.test/a", dt(21), "Current development with lagging date field",
+                "A fresh story whose parsed publication date lags by ten days.",
+                "Wire", published=dt(21, offset_days=-10))
+    result = radar_discovery.discover(con, "", as_of)
+    assert any("lag.test" in r["url"] for r in result)
+
+
+def test_radar_drops_aggregator_domains(con, monkeypatch):
+    import radar_discovery
+
+    monkeypatch.setattr(radar_discovery, "_gal_table", lambda *a, **k: "gal_recent")
+    as_of = dt(23, 59)
+    _insert_art(con, "newsnow.co.uk/h/microchips", dt(20),
+                "Microchips News | Breaking News & Top Stories",
+                "Aggregated headlines from across the web, updated continuously.", "NewsNow")
+    _insert_art(con, "real.test/b", dt(21), "Real specialist development",
+                "A real specialist development with a concrete consequence.", "Real Outlet")
+    result = radar_discovery.discover(con, "", as_of)
+    assert all("newsnow.co.uk" not in r["url"] for r in result)
+    assert any("real.test" in r["url"] for r in result)
+
+
+def test_radar_excludes_same_story_as_main_by_title(con, monkeypatch):
+    import radar_discovery
+
+    monkeypatch.setattr(radar_discovery, "_gal_table", lambda *a, **k: "gal_recent")
+    as_of = dt(23, 59)
+    _insert_art(con, "dup.test/a", dt(20),
+                "Trump to sign bill restricting China's access to AI chips",
+                "The president will sign the chip export bill, according to sources.", "Wire")
+    _insert_art(con, "keep.test/b", dt(21), "Unrelated fresh development",
+                "A fresh unrelated development with a clear consequence today.", "Wire")
+    result = radar_discovery.discover(
+        con, "", as_of,
+        main_titles=["Trump to sign bill restricting China's access to AI chips; Beijing threatens retaliation"],
+    )
+    assert all("dup.test" not in r["url"] for r in result)
+    assert any("keep.test" in r["url"] for r in result)
+
+
 @pytest.fixture
 def con(monkeypatch):
     db = duckdb.connect(":memory:")
-    db.execute("""CREATE TABLE gal_recent (url VARCHAR, crawled_at BIGINT, domain VARCHAR,
-      outlet_name VARCHAR, title VARCHAR, image VARCHAR, description VARCHAR, language VARCHAR)""")
+    db.execute("""CREATE TABLE gal_recent (url VARCHAR, crawled_at BIGINT, published_at BIGINT,
+      domain VARCHAR, outlet_name VARCHAR, title VARCHAR, image VARCHAR, description VARCHAR,
+      language VARCHAR)""")
     db.execute("""CREATE TABLE clusters (cluster_id VARCHAR, rep_url VARCHAR, title VARCHAR,
       image VARCHAR, size INTEGER, first_seen BIGINT, latest_seen BIGINT,
       members_json VARCHAR, status VARCHAR)""")
@@ -101,9 +193,10 @@ def con(monkeypatch):
     db.execute("CREATE TABLE article_tags (article_id VARCHAR, category VARCHAR, "
                "source_type VARCHAR, crawled_at BIGINT)")
 
-    def art(url, when, title, desc, outlet="Wire"):
-        db.execute("INSERT INTO gal_recent VALUES (?,?,?,?,?,NULL,?, 'en')",
-                   [url, ts(when), url.split("/")[0], outlet, title, desc])
+    def art(url, when, title, desc, outlet="Wire", published=None):
+        pub = ts(published) if published else ts(when)
+        db.execute("INSERT INTO gal_recent VALUES (?,?,?,?,?,?,NULL,?, 'en')",
+                   [url, ts(when), pub, url.split("/")[0], outlet, title, desc])
 
     def member(cid, url, when, title, desc, outlet="Wire"):
         art(url, when, title, desc, outlet)
@@ -189,7 +282,7 @@ def test_daily_ranks_snapshot_and_all_in_day_rows_together(con, original_in_snap
         rows.append((original["url"], original["crawled_at"], original["title"]))
     con.executemany("INSERT INTO cluster_members VALUES (?, 'large', 0.95, ?)",
                     [(url, seen) for url, seen, _ in rows])
-    con.executemany("INSERT INTO gal_recent VALUES (?, ?, NULL, NULL, ?, NULL, NULL, 'en')", rows)
+    con.executemany("INSERT INTO gal_recent VALUES (?, ?, NULL, NULL, NULL, ?, NULL, NULL, 'en')", rows)
     row = ("large", None, None, None, 402, ts(dt(9)), ts(dt(10, 40)), json.dumps(snapshot))
     card = articles._inday_cluster_card(con, row, start, end)
     assert card["url"] == original["url"]
@@ -291,7 +384,7 @@ def test_daily_wire_match_compares_the_same_description_prefix(con):
                  "desc": description[:300], "crawled_at": ts(dt(9))}]
     url = "https://reuters.com/report"
     con.execute("INSERT INTO cluster_members VALUES (?, 'wire', 0.95, ?)", [url, ts(dt(10))])
-    con.execute("INSERT INTO gal_recent VALUES (?, ?, NULL, NULL, ?, NULL, ?, 'en')",
+    con.execute("INSERT INTO gal_recent VALUES (?, ?, NULL, NULL, NULL, ?, NULL, ?, 'en')",
                 [url, ts(dt(10)), title + " today", description])
     row = ("wire", None, None, None, 2, ts(dt(9)), ts(dt(10)), json.dumps(snapshot))
     card = articles._inday_cluster_card(con, row, start, end)

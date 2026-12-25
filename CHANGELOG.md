@@ -17,6 +17,33 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-25 — Add near-duplicate dedup and junk filter to Under the Radar discovery
+
+**What** — Collapse near-duplicate wire copies (title-token Jaccard) into one
+representative, drop aggregator/hub pages and stale recrawls (>30-day
+published/crawl gap), and exclude stories that match a chosen Main Story by
+title. Adds `diagnose()` (kept + dropped with reasons) and records `published_at`.
+
+**Why** — The first live replay returned 12 copies of the same "Trump chip bill"
+story as separate unclustered singletons, plus recrawled tourism/evergreen junk
+in Global. Paying the editorial stage to read 12 copies of one story would be
+waste; the junk would crowd out real specialist developments.
+
+**How it was verified** — 53 offline tests pass, including new cases for wire-copy
+collapse, aggregator drop, stale recrawl, GDELT date-lag keep (10-day gap), and
+Main-title exclusion. Live 24h replay across all six views: Global dropped 29
+(22 stale, 3 aggregator, 4 covered), Semiconductors dropped 18 (13 same-as-Main).
+
+**Files** — dashboard/radar_discovery.py, tests/test_daily_bounds.py.
+
+**Notes** — `_same_report` (wire_fingerprint) is tuned for within-cluster members
+(0.8 exact-title gate) and is too strict for cross-outlet headline variants, so
+the candidate pool uses a lenient title-token Jaccard instead. GDELT's
+`published_at` field lags real news by 1–2 weeks, so the stale threshold is 30
+days, not 7. "Same event, different headline phrasing" (e.g. 8 phrasings of the
+chip-export bill) still fragments — that is semantic event identity and belongs
+to the editorial/model stage, not deterministic retrieval.
+
 ## 2026-12-25 — Mark Under the Radar pilot views and prepare discovery replay
 
 **What** — Rename Latest to Main Stories and mark Global, Semiconductors,

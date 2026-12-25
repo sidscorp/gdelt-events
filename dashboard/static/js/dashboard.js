@@ -1297,12 +1297,15 @@ function initRadarPane() {
     collapse.setAttribute('title', label);
     collapse.setAttribute('aria-label', label);
     try { localStorage.setItem(KEY, collapsed ? '1' : '0'); } catch (_) {}
-    if (focus) collapse.focus();
+    if (focus) collapse.focus({ preventScroll: true });
   };
   let stored = false;
   try { stored = localStorage.getItem(KEY) === '1'; } catch (_) {}
   apply(stored, false);
-  collapse.addEventListener('click', () => apply(!pane.classList.contains('collapsed'), true));
+  collapse.addEventListener('click', (e) => {
+    e.preventDefault();
+    apply(!pane.classList.contains('collapsed'), true);
+  });
 }
 
 function radarItemUrl(link) {

@@ -1493,26 +1493,41 @@ body.dark .topic-sparkline canvas { filter: brightness(1.55); }
 .radar-chevron { line-height: 1; }
 .radar-rail-label { display: none; }
 
-/* Collapsed → a slim vertical clickable rail; the blurb expands to fill it. */
+/* Collapsed → a slim, sticky, rounded rail; the blurb expands to fill the width. */
 .briefing-grid:has(.radar-pane.collapsed) { grid-template-columns: minmax(0, 1fr) 2.6rem; }
-.radar-pane.collapsed { padding: 0; align-self: stretch; }
-.radar-pane.collapsed .radar-head { flex-direction: column; height: 100%; margin: 0; }
+.radar-pane.collapsed {
+  position: sticky;
+  top: 1rem;
+  align-self: start;
+  padding: 0;
+  background: transparent;
+  border: none;
+}
+.radar-pane.collapsed .radar-head { flex-direction: column; height: auto; margin: 0; }
 .radar-pane.collapsed .radar-label { display: none; }
 .radar-pane.collapsed .radar-body { display: none; }
 .radar-pane.collapsed #radarCollapse {
-  flex: 1;
+  flex: 0 0 auto;
   width: 100%;
-  height: 100%;
-  border: none;
-  background: var(--accent-soft);
+  height: auto;
+  min-height: 9rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.6rem;
+  padding: 0.8rem 0;
 }
+.radar-pane.collapsed #radarCollapse:hover { color: var(--accent-brand); border-color: currentColor; }
 .radar-pane.collapsed .radar-chevron { transform: rotate(180deg); }
 .radar-pane.collapsed .radar-rail-label {
   display: block;
   writing-mode: vertical-rl;
   transform: rotate(180deg);
   font-size: 0.78rem;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   color: var(--text-secondary);
 }
 .radar-sub { color: var(--text-tertiary); font-size: 0.78rem; margin: 0 0 0.6rem; }
@@ -1533,8 +1548,14 @@ body.dark .topic-sparkline canvas { filter: brightness(1.55); }
 @media (max-width: 60rem) {
   .briefing-grid,
   .briefing-grid:has(.radar-pane.collapsed) { grid-template-columns: 1fr; }
-  .radar-pane.collapsed { align-self: auto; }
-  .radar-pane.collapsed #radarCollapse { flex-direction: row; gap: 0.5rem; padding: 0.5rem; }
+  .radar-pane.collapsed { position: static; }
+  .radar-pane.collapsed #radarCollapse {
+    flex-direction: row;
+    gap: 0.5rem;
+    padding: 0.5rem 0.8rem;
+    min-height: 0;
+    border-radius: var(--radius-sm);
+  }
   .radar-pane.collapsed .radar-rail-label { writing-mode: horizontal-tb; transform: none; }
   .radar-pane.collapsed .radar-chevron { transform: rotate(180deg); }
 }

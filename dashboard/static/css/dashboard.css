@@ -1437,3 +1437,72 @@ body.dark .topic-sparkline canvas { filter: brightness(1.55); }
   border-radius: 0.25em;
   font-size: 0.7em;
 }
+
+/* --- Under the Radar pane (two-column Now layout) -------------------------- */
+.briefing-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 1.25rem;
+  align-items: start;
+}
+.briefing-main { min-width: 0; }
+.radar-pane {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.85rem 1rem;
+}
+.radar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.3rem;
+}
+.radar-label { font-size: 0.95rem; margin: 0; font-weight: 650; color: var(--text); }
+.radar-badge {
+  display: inline-block;
+  margin-inline-start: 0.4em;
+  padding-inline: 0.4em;
+  border: 1px solid currentColor;
+  border-radius: 0.3em;
+  font-size: 0.68em;
+  font-weight: 500;
+  color: var(--accent-brand);
+  vertical-align: 0.08em;
+}
+#radarCollapse {
+  flex: 0 0 auto;
+  width: 1.7rem;
+  height: 1.7rem;
+  line-height: 1;
+  font-size: 1.1rem;
+  color: var(--text-secondary);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+#radarCollapse:hover { color: var(--accent-brand); border-color: currentColor; background: var(--accent-soft); }
+.radar-pane.collapsed #radarCollapse { transform: rotate(180deg); }
+.radar-pane.collapsed .radar-body { display: none; }
+.radar-sub { color: var(--text-tertiary); font-size: 0.78rem; margin: 0 0 0.6rem; }
+.radar-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.radar-list > li { padding: 0.6rem 0; border-top: 1px solid var(--border); }
+.radar-list > li:first-child { border-top: none; }
+.radar-item-title {
+  color: var(--accent-brand);
+  text-decoration: none;
+  font-weight: 600;
+  font-size: 0.88rem;
+}
+.radar-item-title:hover { text-decoration: underline; }
+.radar-item-why { color: var(--text-secondary); font-size: 0.8rem; margin-top: 0.15rem; }
+.radar-item-meta { color: var(--text-tertiary); font-size: 0.72rem; margin-top: 0.2rem; }
+.radar-empty { color: var(--text-tertiary); font-size: 0.82rem; }
+.radar-foot { color: var(--text-tertiary); font-size: 0.72rem; margin-top: 0.6rem; }
+@media (max-width: 60rem) {
+  .briefing-grid { grid-template-columns: 1fr; }
+}

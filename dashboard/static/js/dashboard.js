@@ -1283,9 +1283,94 @@ function radarPilotViews() {
   return JSON.parse(document.getElementById('radarPilot')?.dataset.views || '[]');
 }
 
+let lastRadarView = null;
+
+function initRadarPane() {
+  const pane = document.getElementById('radarPane');
+  if (!pane) return;
+  const collapse = document.getElementById('radarCollapse');
+  const KEY = 'gdelt-radar-collapsed';
+  const apply = (collapsed, focus) => {
+    pane.classList.toggle('collapsed', collapsed);
+    collapse.setAttribute('aria-expanded', String(!collapsed));
+    const label = collapsed ? 'Expand Under the radar' : 'Collapse Under the radar';
+    collapse.setAttribute('title', label);
+    collapse.setAttribute('aria-label', label);
+    try { localStorage.setItem(KEY, collapsed ? '1' : '0'); } catch (_) {}
+    if (focus) collapse.focus();
+  };
+  let stored = false;
+  try { stored = localStorage.getItem(KEY) === '1'; } catch (_) {}
+  apply(stored, false);
+  collapse.addEventListener('click', () => apply(!pane.classList.contains('collapsed'), true));
+}
+
+function radarItemUrl(link) {
+  return link && link.startsWith('/') ? link : (link || '#');
+}
+
+async function renderRadar(view) {
+  const list = document.getElementById('radarList');
+  const empty = document.getElementById('radarEmpty');
+  const foot = document.getElementById('radarFoot');
+  if (!list) return;
+  list.innerHTML = '';
+  empty.hidden = true;
+  foot.textContent = '';
+  let data;
+  try {
+    const resp = await fetch('/api/radar?view=' + encodeURIComponent(view || ''));
+    if (!resp.ok) throw new Error('radar unavailable');
+    data = await resp.json();
+  } catch (_) {
+    empty.textContent = 'Under the radar is unavailable right now.';
+    empty.hidden = false;
+    return;
+  }
+  const picks = (data && data.picks) || [];
+  if (!picks.length) {
+    empty.textContent = 'No niche stories this window.';
+    empty.hidden = false;
+    return;
+  }
+  for (const p of picks) {
+    const li = document.createElement('li');
+    const a = document.createElement('a');
+    a.className = 'radar-item-title';
+    a.href = radarItemUrl(p.url || p.link);
+    a.textContent = p.title;
+    li.appendChild(a);
+    if (p.why) {
+      const why = document.createElement('div');
+      why.className = 'radar-item-why';
+      why.textContent = p.why;
+      li.appendChild(why);
+    }
+    const meta = document.createElement('div');
+    meta.className = 'radar-item-meta';
+    const parts = [p.outlet];
+    if (p.estimated_original_reports != null) {
+      parts.push(p.estimated_original_reports + ' report' + (p.estimated_original_reports === 1 ? '' : 's'));
+    }
+    meta.textContent = parts.filter(Boolean).join(' · ');
+    li.appendChild(meta);
+    list.appendChild(li);
+  }
+  foot.textContent = 'Under the Radar pilot';
+}
+
 function syncFeedControls() {
   const radarPilot = document.getElementById('radarPilot');
-  if (radarPilot) radarPilot.hidden = !radarPilotViews().includes(state.view || '');
+  const radarPane = document.getElementById('radarPane');
+  const inPilot = radarPilotViews().includes(state.view || '');
+  if (radarPilot) radarPilot.hidden = !inPilot;
+  if (radarPane) {
+    radarPane.hidden = !inPilot;
+    if (inPilot && lastRadarView !== (state.view || '')) {
+      lastRadarView = state.view || '';
+      renderRadar(state.view || '');
+    }
+  }
   syncPageTitle();
   document.getElementById('moreFiltersDot').hidden = !hasMoreFilters();
   for (const button of document.querySelectorAll('.time-pill, .view-pill')) {
@@ -2230,6 +2315,7 @@ if (document.getElementById('articleList').dataset.ssr !== '1') {
   regroupFeed(document.getElementById('articleList'));
 }
 initBriefingTabs();
+initRadarPane();
 // renderMatchProfile uses the FDA helpers from the next classic script.
 document.addEventListener('DOMContentLoaded', fetchViews);
 fetchStats();

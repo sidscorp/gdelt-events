@@ -136,6 +136,21 @@ def test_first_paint_marks_radar_pilot_views(client, warm, view, active):
     assert ">Main Stories</button>" in text
 
 
+@pytest.mark.parametrize("view, active", [
+    ("", True), ("semiconductors", True), ("europe", False),
+])
+def test_first_paint_renders_radar_pane_for_pilot_views(client, warm, view, active):
+    text = client.get(f"/?view={view}").get_data(as_text=True)
+    pane = text.split('id="radarPane"', 1)[1].split(">", 1)[0]
+    assert ("hidden" not in pane) is active
+    assert "Under the radar" in text
+    assert 'id="radarCollapse"' in text
+
+
+def test_radar_api_rejects_non_pilot_views(client, warm):
+    assert client.get("/api/radar?view=europe").status_code == 404
+
+
 def test_view_page_has_its_own_title_and_canonical(client, warm):
     view = VIEWS[0]
     home = client.get("/").get_data(as_text=True)

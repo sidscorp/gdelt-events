@@ -17,6 +17,30 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-25 — Add two-column Under the Radar pane beside Main Stories
+
+**What** — Split the Now card into a two-column grid: the AI briefing blurb on
+the left, an "Under the radar" pane on the right (pilot views only). The pane
+collapses to its header (remembered via localStorage) and is served by a new
+read-only `/api/radar` endpoint backed by deterministic discovery.
+
+**Why** — The lane should surface niche developments beside — not hidden below —
+the main briefing. The endpoint is read-only and deterministic, so a reader page
+visit makes no model call; the editorial stage will later replace the top-N
+discovery picks with curated 0–3 cards.
+
+**How it was verified** — 57 offline tests pass (SSR pane gating for pilot and
+non-pilot views, `/api/radar` 404 for non-pilot), plus node --check and the Daily
+tabs / Topics layout JS checks.
+
+**Files** — dashboard/templates/index.html, dashboard/static/css/dashboard.css,
+dashboard/static/js/dashboard.js, dashboard/static/sw.js, dashboard/app.py,
+dashboard/routes/api_radar.py, tests/test_ssr_server.py.
+
+**Notes** — The pane shows top-3 discovery candidates, uncurated, until the
+editorial stage lands; it can therefore overlap a Main Story for now. The topics
+sidebar collapse (›/‹ + drag-resize + persistence) is unchanged.
+
 ## 2026-12-25 — Add near-duplicate dedup and junk filter to Under the Radar discovery
 
 **What** — Collapse near-duplicate wire copies (title-token Jaccard) into one

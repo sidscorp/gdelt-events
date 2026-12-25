@@ -17,6 +17,38 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-25 — Polish Under the Radar pilot and add cached editorial stage
+
+**What** — Fix non-pilot single-column grid layout when `#radarPane` is hidden,
+add in-process discovery caching and Main Stories exclusion to `/api/radar`,
+harden client fetch cancellation/URL validation/external links, update sidebar
+copy to "Niche developments Main Stories may have missed", and add a
+worker-only editorial stage (`dashboard/radar_editorial.py` + SQLite
+`radar_cache` + `POST /api/radar`).
+
+**Why** — Non-pilot views retained an empty second grid column; uncached
+per-request DuckDB scans ran on every homepage load and could repeat Main
+Stories; rapid topic switching had no request cancellation; and Sidd wanted to
+compare editorialized 0-3 picks (with concrete "why" lines) against raw
+discovery on dev before deciding on production rollout.
+
+**How it was verified** — Offline pytest (`test_radar_editorial.py`,
+`test_daily_bounds.py`, `test_ssr_server.py`), `node --check` on
+`dashboard.js`/`sw.js`, and JS unit tests (`tests/js/radar_pane.mjs`,
+`topics_layout.mjs`, `daily_tabs.mjs`).
+
+**Files** — `dashboard/radar_editorial.py`, `dashboard/routes/api_radar.py`,
+`dashboard/models.py`, `dashboard/templates/index.html`,
+`dashboard/static/css/dashboard.css`, `dashboard/static/js/dashboard.js`,
+`dashboard/static/sw.js`, `tests/test_radar_editorial.py`,
+`tests/js/radar_pane.mjs`, `CHANGELOG.md`.
+
+**Notes** — `GET /api/radar` never calls an LLM. It serves fresh cached
+editorial picks from `radar_cache` (zero DuckDB work) or falls back to cached
+discovery (`?mode=discovery` forces discovery for side-by-side review).
+`POST /api/radar` requires `X-GDELT-Briefing-Token` and closes DuckDB before
+the model call.
+
 ## 2026-12-25 — Add two-column Under the Radar pane beside Main Stories
 
 **What** — Split the Now card into a two-column grid: the AI briefing blurb on

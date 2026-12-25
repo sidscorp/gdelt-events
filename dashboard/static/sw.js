@@ -1,14 +1,14 @@
 ﻿// GDELT Monitor service worker — instant app-shell open via stale-while-revalidate.
 // Root HTML is network-first. Static assets refresh in the background.
 // API/data requests always go to the network.
-const CACHE = 'gdelt-shell-v62';
+const CACHE = 'gdelt-shell-v63';
 // Use the exact URLs requested by the dashboard. Cache matching includes the query.
 const SHELL = [
   '/',
   '/static/manifest.json?v=2', '/static/favicon.svg?v=2',
   '/static/icon-192.png?v=2', '/static/icon-512.png?v=2',
-  '/static/css/base.css', '/static/css/dashboard.css?v=38', '/static/css/daily.css?v=1',
-  '/static/js/rum.js?v=18', '/static/js/dashboard.js?v=41', '/static/js/markdown.js?v=40',
+  '/static/css/base.css', '/static/css/dashboard.css?v=39', '/static/css/daily.css?v=1',
+  '/static/js/rum.js?v=18', '/static/js/dashboard.js?v=42', '/static/js/markdown.js?v=40',
 ];
 
 // Version RSS discovery independently of the shell layout.

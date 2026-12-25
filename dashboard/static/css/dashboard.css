@@ -168,7 +168,7 @@ header h1 span { color: var(--accent-brand); }
     align-items: center;
     gap: .35rem;
     position: absolute;
-    top: 1rem;
+    top: .25rem;
     right: 0;
     z-index: 4;
     writing-mode: vertical-rl;
@@ -1495,6 +1495,8 @@ body.dark .topic-sparkline canvas { filter: brightness(1.55); }
 
 /* Collapsed → a slim, sticky, rounded rail; the blurb expands to fill the width. */
 .briefing-grid:has(.radar-pane.collapsed) { grid-template-columns: minmax(0, 1fr) 2.6rem; }
+/* Non-pilot views hide the pane completely; restore full single-column width. */
+.briefing-grid:has(.radar-pane[hidden]) { grid-template-columns: minmax(0, 1fr); }
 .radar-pane.collapsed {
   position: sticky;
   top: 1rem;
@@ -1541,9 +1543,9 @@ body.dark .topic-sparkline canvas { filter: brightness(1.55); }
   font-size: 0.88rem;
 }
 .radar-item-title:hover { text-decoration: underline; }
-.radar-item-why { color: var(--text-secondary); font-size: 0.8rem; margin-top: 0.15rem; }
+.radar-item-why { color: var(--text-secondary); font-size: 0.8rem; line-height: 1.45; margin-top: 0.22rem; }
 .radar-item-meta { color: var(--text-tertiary); font-size: 0.72rem; margin-top: 0.2rem; }
-.radar-empty { color: var(--text-tertiary); font-size: 0.82rem; }
+.radar-loading, .radar-empty { color: var(--text-tertiary); font-size: 0.82rem; }
 .radar-foot { color: var(--text-tertiary); font-size: 0.72rem; margin-top: 0.6rem; }
 @media (max-width: 60rem) {
   .briefing-grid,

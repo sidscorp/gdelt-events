@@ -96,6 +96,16 @@ def init_user_db():
         );
         CREATE INDEX IF NOT EXISTS ix_bh_view_time
             ON briefing_history (view_id, hours, generated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS radar_cache (
+            view_id TEXT PRIMARY KEY,
+            picks_json TEXT NOT NULL,
+            meta_json TEXT,
+            generated_at TEXT NOT NULL,
+            main_generated_at TEXT,
+            candidate_count INTEGER NOT NULL DEFAULT 0,
+            model TEXT
+        );
     """)
     # Migrate: add columns if missing (idempotent)
     if "auth_version" not in {row["name"] for row in con.execute("PRAGMA table_info(users)")}:

@@ -18,7 +18,7 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=38">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=39">{% endblock %}
 {% block theme_toggle %}{% endblock %}
 {% block content %}
 <a class="skip-link" href="#coverage">Skip to briefing</a>
@@ -92,11 +92,11 @@
         <button id="radarCollapse" type="button" aria-expanded="true" aria-controls="radarBody"
                 title="Collapse Under the radar" aria-label="Collapse Under the radar">
           <span class="radar-chevron" aria-hidden="true">&#8250;</span>
-          <span class="radar-rail-label" aria-hidden="true">Under the radar</span>
+          <span class="radar-rail-label" aria-hidden="true">Under the radar · Niche developments</span>
         </button>
       </div>
       <div id="radarBody" class="radar-body">
-        <p class="radar-sub">Niche developments the main cycle missed</p>
+        <p class="radar-sub">Niche developments Main Stories may have missed</p>
         <ol id="radarList" class="radar-list" aria-live="polite"></ol>
         <div id="radarEmpty" class="radar-empty" hidden>No niche stories this window.</div>
         <div class="radar-foot" id="radarFoot"></div>
@@ -311,6 +311,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=41"></script>
+<script src="/static/js/dashboard.js?v=42"></script>
 <script src="/static/js/markdown.js?v=40"></script>
 {% endblock %}

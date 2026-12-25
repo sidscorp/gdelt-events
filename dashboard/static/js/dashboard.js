@@ -1284,6 +1284,8 @@ function radarPilotViews() {
 }
 
 let lastRadarView = null;
+let radarReqSeq = 0;
+let radarAbort = null;
 
 function initRadarPane() {
   const pane = document.getElementById('radarPane');
@@ -1293,7 +1295,9 @@ function initRadarPane() {
   const apply = (collapsed, focus) => {
     pane.classList.toggle('collapsed', collapsed);
     collapse.setAttribute('aria-expanded', String(!collapsed));
-    const label = collapsed ? 'Expand Under the radar' : 'Collapse Under the radar';
+    const label = collapsed
+      ? 'Expand Under the radar — Niche developments Main Stories may have missed'
+      : 'Collapse Under the radar';
     collapse.setAttribute('title', label);
     collapse.setAttribute('aria-label', label);
     try { localStorage.setItem(KEY, collapsed ? '1' : '0'); } catch (_) {}
@@ -1309,7 +1313,22 @@ function initRadarPane() {
 }
 
 function radarItemUrl(link) {
-  return link && link.startsWith('/') ? link : (link || '#');
+  if (typeof link !== 'string' || !link || /[\x00-\x20\x7f-\x9f"'<>\\]/.test(link)) return '#';
+  if (link.startsWith('/') && !link.startsWith('//')) return link;
+  if (/^https?:\/\//i.test(link)) return link;
+  return '#';
+}
+
+function _radarAgeLabel(stamp) {
+  if (!stamp) return '';
+  const iso = String(stamp).replace(' ', 'T');
+  const dt = new Date(iso.endsWith('Z') ? iso : iso + 'Z');
+  if (isNaN(dt.getTime())) return '';
+  const secs = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 1000));
+  if (secs < 60) return 'just now';
+  if (secs < 3600) return Math.floor(secs / 60) + 'm ago';
+  if (secs < 86400) return Math.floor(secs / 3600) + 'h ago';
+  return Math.floor(secs / 86400) + 'd ago';
 }
 
 async function renderRadar(view) {
@@ -1317,30 +1336,54 @@ async function renderRadar(view) {
   const empty = document.getElementById('radarEmpty');
   const foot = document.getElementById('radarFoot');
   if (!list) return;
+  const reqId = ++radarReqSeq;
+  if (radarAbort) {
+    try { radarAbort.abort(); } catch (_) {}
+  }
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  radarAbort = controller;
   list.innerHTML = '';
-  empty.hidden = true;
+  empty.className = 'radar-loading';
+  empty.textContent = 'Loading niche developments…';
+  empty.hidden = false;
   foot.textContent = '';
   let data;
   try {
-    const resp = await fetch('/api/radar?view=' + encodeURIComponent(view || ''));
+    const opts = controller ? { signal: controller.signal } : undefined;
+    const resp = await fetch('/api/radar?view=' + encodeURIComponent(view || ''), opts);
     if (!resp.ok) throw new Error('radar unavailable');
     data = await resp.json();
-  } catch (_) {
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    if (reqId !== radarReqSeq) return;
+    lastRadarView = null;
+    empty.className = 'radar-empty';
     empty.textContent = 'Under the radar is unavailable right now.';
     empty.hidden = false;
     return;
   }
+  if (reqId !== radarReqSeq) return;
+  empty.className = 'radar-empty';
   const picks = (data && data.picks) || [];
   if (!picks.length) {
-    empty.textContent = 'No niche stories this window.';
+    empty.textContent = 'No niche stories cleared the bar this window.';
     empty.hidden = false;
+    foot.textContent = data && data.mode === 'editorial'
+      ? 'Under the Radar pilot · Editorial'
+      : 'Under the Radar pilot';
     return;
   }
+  empty.hidden = true;
   for (const p of picks) {
     const li = document.createElement('li');
     const a = document.createElement('a');
     a.className = 'radar-item-title';
-    a.href = radarItemUrl(p.url || p.link);
+    const href = radarItemUrl(p.url || p.link);
+    a.href = href;
+    if (/^https?:\/\//i.test(href)) {
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+    }
     a.textContent = p.title;
     li.appendChild(a);
     if (p.why) {
@@ -1359,7 +1402,12 @@ async function renderRadar(view) {
     li.appendChild(meta);
     list.appendChild(li);
   }
-  foot.textContent = 'Under the Radar pilot';
+  if (data && data.mode === 'editorial') {
+    const age = _radarAgeLabel(data.generated_at);
+    foot.textContent = 'Under the Radar pilot · Editorial' + (age ? ' · ' + age : '');
+  } else {
+    foot.textContent = 'Under the Radar pilot · Discovery';
+  }
 }
 
 function syncFeedControls() {
@@ -1369,7 +1417,13 @@ function syncFeedControls() {
   if (radarPilot) radarPilot.hidden = !inPilot;
   if (radarPane) {
     radarPane.hidden = !inPilot;
-    if (inPilot && lastRadarView !== (state.view || '')) {
+    if (!inPilot) {
+      if (radarAbort) {
+        try { radarAbort.abort(); } catch (_) {}
+        radarAbort = null;
+      }
+      lastRadarView = null;
+    } else if (lastRadarView !== (state.view || '')) {
       lastRadarView = state.view || '';
       renderRadar(state.view || '');
     }

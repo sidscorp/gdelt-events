@@ -22,6 +22,7 @@ from flask import Blueprint, jsonify, request
 from articles import _data_version
 from briefing_access import worker_authorized
 from db import get_db
+from pipeline.prewarm_briefings import radar_prewarm_due
 from radar_discovery import discover
 from radar_editorial import generate_editorial, main_story_exclusions, read_radar_cache
 from views import UNDER_THE_RADAR_VIEWS
@@ -116,11 +117,38 @@ def api_radar():
     if request.method == "POST":
         if not worker_authorized(request.headers):
             return jsonify({"error": "Scheduled generation authorization required"}), 403
+        prewarm = request.args.get("prewarm") == "1"
+        refresh = request.args.get("refresh") == "1"
+        if prewarm and not refresh:
+            cached = read_radar_cache(view_id, max_age_s=None)
+            if cached and not radar_prewarm_due(cached.get("generated_at")):
+                return jsonify({
+                    "view": cached["view"],
+                    "mode": "editorial",
+                    "picks": cached["picks"],
+                    "count": cached["count"],
+                    "generated_at": cached["generated_at"],
+                    "candidate_count": cached.get("candidate_count", 0),
+                    "cached": True,
+                    "last_attempt_outcome": "skipped_fresh",
+                })
         try:
             result = generate_editorial(view_id)
+        except duckdb.Error as exc:
+            log.warning("radar editorial db busy for view=%r: %s", view_id, exc)
+            return jsonify({
+                "view": view_id,
+                "error": "database busy",
+                "last_attempt_outcome": "failed:db_busy",
+            }), 503
         except Exception as exc:
             log.warning("radar editorial generation failed for view=%r: %s", view_id, exc)
-            return jsonify({"view": view_id, "error": "editorial generation failed"}), 503
+            code = "db_busy" if "DuckDB unavailable" in str(exc) else "editorial"
+            return jsonify({
+                "view": view_id,
+                "error": "editorial generation failed",
+                "last_attempt_outcome": f"failed:{code}",
+            }), 503
         return jsonify({
             "view": result["view"],
             "mode": "editorial",
@@ -128,6 +156,8 @@ def api_radar():
             "count": result["count"],
             "generated_at": result["generated_at"],
             "candidate_count": result["candidate_count"],
+            "cached": False,
+            "last_attempt_outcome": "ok",
         })
 
     mode = (request.args.get("mode") or "").strip().lower() or None

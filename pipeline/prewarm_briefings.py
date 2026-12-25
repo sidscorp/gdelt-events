@@ -44,6 +44,20 @@ from pathlib import Path
 # are also the values stored in briefing_cache.product / briefing_history.product.
 PRODUCT_NOW = "now"
 PRODUCT_DAILY = "daily"
+PRODUCT_RADAR = "radar"
+
+# Under the Radar pilot views (must match dashboard/views.py::UNDER_THE_RADAR_VIEWS).
+# Refreshed on the 6h secondary cadence (4 runs/day x 6 views = 24 small calls/day).
+RADAR_VIEWS = (
+    "",
+    "semiconductors",
+    "cyber-attacks",
+    "oss-vulnerabilities",
+    "public-health",
+    "supply-chain-alerts",
+)
+RADAR_CADENCE_HOURS = 6
+RADAR_FRESH_S = RADAR_CADENCE_HOURS * 3600
 
 # The GDELT-BriefingPrewarm trigger repeats every this many hours (8 runs/day).
 # The trigger is anchored to a LOCAL clock time, so every hourly rule in this
@@ -115,6 +129,38 @@ def next_eligible_at(view, generated_at=None, after=None):
     if not slot_runs(view, slot):
         slot += timedelta(hours=CADENCE_HOURS)
     return slot
+
+
+def radar_slot_runs(at=None) -> bool:
+    """Whether Under the Radar editorial refresh runs on the slot containing ``at``.
+
+    Runs on the 6h secondary cadence (every second 3h slot), same parity grid as
+    secondary Now views so the schedule stays predictable.
+    """
+    at = at or datetime.utcnow()
+    slot = at.replace(minute=0, second=0, microsecond=0)
+    slot -= timedelta(hours=slot.hour % CADENCE_HOURS)
+    index = int(slot.replace(tzinfo=timezone.utc).timestamp()) // (CADENCE_HOURS * 3600)
+    return index % 2 == 0
+
+
+def next_radar_eligible_at(after=None):
+    """First strictly future 6h slot for Under the Radar, as naive UTC."""
+    slot = next_run_at(CADENCE_HOURS, after)
+    if not radar_slot_runs(slot):
+        slot += timedelta(hours=CADENCE_HOURS)
+    return slot
+
+
+def radar_prewarm_due(generated_at, now=None) -> bool:
+    """Whether an Under the Radar editorial cache row must refresh this slot."""
+    now = now or datetime.utcnow()
+    try:
+        generated = datetime.strptime(generated_at, "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return True
+    next_run = next_radar_eligible_at(now)
+    return (next_run - generated).total_seconds() >= RADAR_FRESH_S
 
 
 def fresh_s(hours) -> int:
@@ -264,7 +310,7 @@ def classify(key, payload, elapsed):
     if attempt.startswith("failed:"):
         return Outcome(key, "fail", attempt.split(":", 1)[1] or "unknown", elapsed,
                        str(payload.get("error") or "")[:120])
-    if attempt == "ok" and payload.get("briefing"):
+    if attempt == "ok" and (payload.get("briefing") or payload.get("mode") == "editorial"):
         return Outcome(key, "ok", "generated", elapsed)
     if attempt == "skipped_fresh" or attempt == "skipped_existing":
         return Outcome(key, "skip", "fresh" if attempt == "skipped_fresh" else "existing",
@@ -335,6 +381,16 @@ def warm_now(view, base_url, timeout=CLIENT_TIMEOUT_S, force=False):
         params += f"&view={view}"
     return _post(f"{base_url}/api/now?{params}",
                  f"now:{view or 'global'}", timeout)
+
+
+def warm_radar(view, base_url, timeout=CLIENT_TIMEOUT_S, force=False):
+    """Warm one pilot view's editorial Under the Radar cache."""
+    mode = "refresh" if force else "prewarm"
+    params = f"{mode}=1"
+    if view:
+        params += f"&view={view}"
+    return _post(f"{base_url}/api/radar?{params}",
+                 f"radar:{view or 'global'}", timeout)
 
 
 def warm_daily(view, recap_date, base_url, timeout=CLIENT_TIMEOUT_S):
@@ -500,13 +556,18 @@ def now_combos():
     return [{"key": f"now:{view or '_all'}", "view": view} for view in CURATED_VIEWS]
 
 
+def radar_combos():
+    """Cache keys for the Under the Radar pilot phase."""
+    return [{"key": f"radar:{view or '_all'}", "view": view} for view in RADAR_VIEWS]
+
+
 def cache_plan(now=None):
     """Read-only product cache status for --plan and unit tests."""
     import sqlite3
     from datetime import datetime, timezone
     now = now or datetime.now(timezone.utc)
     now_naive = now.replace(tzinfo=None)
-    caches, daily = {}, {}
+    caches, daily, radar = {}, {}, {}
     try:
         con = sqlite3.connect(f"file:{DATA_DIR / 'users.db'}?mode=ro", uri=True)
         caches = {r[0]: r[1] for r in con.execute(
@@ -516,6 +577,11 @@ def cache_plan(now=None):
                 "SELECT view_id, recap_date, state FROM daily_recap_state")}
         except sqlite3.OperationalError:
             daily = {}
+        try:
+            radar = {r[0]: r[1] for r in con.execute(
+                "SELECT view_id, generated_at FROM radar_cache")}
+        except sqlite3.OperationalError:
+            radar = {}
         con.close()
     except Exception:
         pass
@@ -550,6 +616,19 @@ def cache_plan(now=None):
                      "date": date, "state": state,
                      "fresh": state == "ready",
                      "action": "skip" if state == "ready" else "generate"})
+    for row in radar_combos():
+        generated_at = radar.get(row["view"])
+        fresh = _fresh(generated_at, RADAR_FRESH_S)
+        if not radar_slot_runs(now_naive):
+            action = "off-slot"
+        elif radar_prewarm_due(generated_at, now=now_naive):
+            action = "generate"
+        else:
+            action = "skip"
+        plan.append({"product": PRODUCT_RADAR, "key": row["key"], "view": row["view"],
+                     "fresh": fresh, "action": action,
+                     "cadence_h": RADAR_CADENCE_HOURS,
+                     "generated_at": generated_at})
     return plan
 
 
@@ -566,7 +645,8 @@ def main():
     parser.add_argument("--all-slots", action="store_true",
                         help="Bootstrap: warm every view now, ignoring the tiered slot. "
                              "Use after an outage; the schedule resumes on the next run.")
-    parser.add_argument("--daily-only", action="store_true", help="Skip the Now phase")
+    parser.add_argument("--daily-only", action="store_true", help="Skip the Now and Radar phases")
+    parser.add_argument("--radar-only", action="store_true", help="Run only the Under the Radar phase")
     args = parser.parse_args()
 
     base_url = f"http://localhost:{args.port}"
@@ -591,8 +671,9 @@ def main():
                   f"cap {cap} (a larger pool only collects failed:busy)", flush=True)
 
     tasks = []
-    if not args.daily_only:
-        now_utc = datetime.utcnow()
+    radar_tasks = []
+    now_utc = datetime.utcnow()
+    if not args.daily_only and not args.radar_only:
         due_views = [row for row in now_combos()
                      if args.all_slots or slot_runs(row["view"], now_utc)]
         skipped_tier = [row["view"] for row in now_combos()
@@ -603,19 +684,36 @@ def main():
         tasks += [(f"now:{row['view'] or 'global'}",
                    (lambda v=row["view"]: warm_now(v, base_url, force=args.force)))
                   for row in due_views]
-    if not args.now_only:
+    if not args.now_only and not args.radar_only:
         tasks += [(f"daily:{view or 'global'}:{date}",
                    (lambda v=view, d=date: warm_daily(v, d, base_url)))
                   for view, date in daily_combos()]
+    if not args.daily_only:
+        if args.all_slots or args.radar_only or radar_slot_runs(now_utc):
+            radar_tasks = [(f"radar:{row['view'] or 'global'}",
+                            (lambda v=row["view"]: warm_radar(v, base_url, force=args.force)))
+                           for row in radar_combos()]
+        else:
+            print(f"[{time.strftime('%H:%M:%S')}] off-slot for {len(RADAR_VIEWS)} "
+                  f"Under the Radar view(s)", flush=True)
 
-    total = len(tasks)
+    total = len(tasks) + len(radar_tasks)
     target = daily_target_date()
     print(f"[{time.strftime('%H:%M:%S')}] refreshing {total} briefing products on port "
           f"{args.port} with {workers} worker{'s' if workers != 1 else ''} "
-          f"(Now cadence {CADENCE_HOURS}h; Daily target {target} UTC)"
-          + (" (forced Now regeneration)" if args.force else ""), flush=True)
+          f"(Now cadence {CADENCE_HOURS}h; Radar cadence {RADAR_CADENCE_HOURS}h; "
+          f"Daily target {target} UTC)"
+          + (" (forced Now/Radar regeneration)" if args.force else ""), flush=True)
 
-    report = run_products(tasks, workers=workers)
+    report = run_products(tasks, workers=workers) if tasks else RunReport(workers=workers)
+    if radar_tasks:
+        # Run Radar AFTER Now so freshly updated Main Stories are excluded.
+        radar_report = run_products(radar_tasks, workers=workers)
+        report.outcomes.update(radar_report.outcomes)
+        report.elapsed += radar_report.elapsed
+        report.max_in_flight = max(report.max_in_flight, radar_report.max_in_flight)
+        report.retried += radar_report.retried
+        report.attempts += radar_report.attempts
     skipped = report.count("skip")
     print(f"[{time.strftime('%H:%M:%S')}] no LLM call: {skipped}/{total}", flush=True)
     if report.retried:

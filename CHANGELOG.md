@@ -22,9 +22,10 @@ Format for each entry:
 **What** — Fix non-pilot single-column grid layout when `#radarPane` is hidden,
 add in-process discovery caching and Main Stories exclusion to `/api/radar`,
 harden client fetch cancellation/URL validation/external links, update sidebar
-copy to "Niche developments Main Stories may have missed", and add a
-worker-only editorial stage (`dashboard/radar_editorial.py` + SQLite
-`radar_cache` + `POST /api/radar`).
+copy to "Niche developments Main Stories may have missed", add a worker-only
+editorial stage (`dashboard/radar_editorial.py` + SQLite `radar_cache` +
+`POST /api/radar`), and wire the 6 pilot views into
+`pipeline/prewarm_briefings.py` on the 6h cadence.
 
 **Why** — Non-pilot views retained an empty second grid column; uncached
 per-request DuckDB scans ran on every homepage load and could repeat Main
@@ -38,10 +39,10 @@ discovery on dev before deciding on production rollout.
 `topics_layout.mjs`, `daily_tabs.mjs`).
 
 **Files** — `dashboard/radar_editorial.py`, `dashboard/routes/api_radar.py`,
-`dashboard/models.py`, `dashboard/templates/index.html`,
-`dashboard/static/css/dashboard.css`, `dashboard/static/js/dashboard.js`,
-`dashboard/static/sw.js`, `tests/test_radar_editorial.py`,
-`tests/js/radar_pane.mjs`, `CHANGELOG.md`.
+`pipeline/prewarm_briefings.py`, `dashboard/models.py`,
+`dashboard/templates/index.html`, `dashboard/static/css/dashboard.css`,
+`dashboard/static/js/dashboard.js`, `dashboard/static/sw.js`,
+`tests/test_radar_editorial.py`, `tests/js/radar_pane.mjs`, `CHANGELOG.md`.
 
 **Notes** — `GET /api/radar` never calls an LLM. It serves fresh cached
 editorial picks from `radar_cache` (zero DuckDB work) or falls back to cached

@@ -271,3 +271,76 @@ def test_api_radar_post_requires_worker_token(isolated_user_db, monkeypatch):
     )
     assert ok.status_code == 200
     assert ok.get_json()["mode"] == "editorial"
+    assert ok.get_json()["last_attempt_outcome"] == "ok"
+
+
+def test_api_radar_prewarm_skips_fresh_cache_and_matches_prewarm_classifier(
+    isolated_user_db, monkeypatch
+):
+    from pipeline import prewarm_briefings as pw
+    from views import UNDER_THE_RADAR_VIEWS
+
+    assert pw.RADAR_VIEWS == UNDER_THE_RADAR_VIEWS
+
+    app = Flask(__name__)
+    app.register_blueprint(api_radar.bp)
+    client = app.test_client()
+    monkeypatch.setenv("GDELT_BRIEFING_WORKER_TOKEN", "secret-token")
+
+    now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    radar_editorial.write_radar_cache(
+        "semiconductors",
+        [],
+        generated_at=now_str,
+        candidate_count=3,
+    )
+    # prewarm=1 with fresh cache must NOT call generate_editorial
+    monkeypatch.setattr(
+        api_radar, "generate_editorial",
+        lambda view_id: (_ for _ in ()).throw(AssertionError("should have skipped fresh")),
+    )
+    monkeypatch.setattr(api_radar, "radar_prewarm_due", lambda generated_at: False)
+    r_skip = client.post(
+        "/api/radar?view=semiconductors&prewarm=1",
+        headers={"X-GDELT-Briefing-Token": "secret-token"},
+    )
+    assert r_skip.status_code == 200
+    body = r_skip.get_json()
+    assert body["last_attempt_outcome"] == "skipped_fresh"
+    out_skip = pw.classify("radar:semiconductors", body, 0.1)
+    assert out_skip.status == "skip" and out_skip.reason == "fresh"
+
+    # classify() accepts editorial 0-pick ok responses too
+    out_ok = pw.classify(
+        "radar:oss-vulnerabilities",
+        {"mode": "editorial", "picks": [], "last_attempt_outcome": "ok"},
+        1.2,
+    )
+    assert out_ok.status == "ok" and out_ok.reason == "generated"
+
+    # refresh=1 bypasses freshness check
+    called = []
+    monkeypatch.setattr(
+        api_radar, "generate_editorial",
+        lambda view_id: called.append(view_id) or {
+            "view": view_id,
+            "mode": "editorial",
+            "picks": [],
+            "count": 0,
+            "generated_at": now_str,
+            "candidate_count": 0,
+        },
+    )
+    r_force = client.post(
+        "/api/radar?view=semiconductors&refresh=1",
+        headers={"X-GDELT-Briefing-Token": "secret-token"},
+    )
+    assert r_force.status_code == 200
+    assert called == ["semiconductors"]
+
+    # cache_plan includes radar rows
+    monkeypatch.setattr(pw, "DATA_DIR", isolated_user_db.parent)
+    plan = {row["key"]: row for row in pw.cache_plan()}
+    assert "radar:semiconductors" in plan
+    assert plan["radar:semiconductors"]["product"] == pw.PRODUCT_RADAR
+    assert plan["radar:semiconductors"]["fresh"] is True

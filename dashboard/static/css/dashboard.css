@@ -1424,3 +1424,16 @@ body.dark .topic-sparkline canvas { filter: brightness(1.55); }
   #topProgress::before { width: 100%; }
   .article:hover { transform: none; }
 }
+.radar-pilot-status {
+  font-size: 0.82rem;
+  margin: 0.35rem 0 0.7rem;
+}
+
+.radar-pilot-badge {
+  display: inline-block;
+  margin-inline-start: 0.35em;
+  padding-inline: 0.35em;
+  border: 1px solid currentColor;
+  border-radius: 0.25em;
+  font-size: 0.7em;
+}

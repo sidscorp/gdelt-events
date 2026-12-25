@@ -1279,7 +1279,13 @@ function syncPageTitle() {
   document.title = title + ' — GDELT Monitor';
 }
 
+function radarPilotViews() {
+  return JSON.parse(document.getElementById('radarPilot')?.dataset.views || '[]');
+}
+
 function syncFeedControls() {
+  const radarPilot = document.getElementById('radarPilot');
+  if (radarPilot) radarPilot.hidden = !radarPilotViews().includes(state.view || '');
   syncPageTitle();
   document.getElementById('moreFiltersDot').hidden = !hasMoreFilters();
   for (const button of document.querySelectorAll('.time-pill, .view-pill')) {
@@ -1881,6 +1887,7 @@ async function fetchViews() {
     const bar = document.getElementById('viewsBar');
     bar.innerHTML = '';
     const GROUP_ORDER = ["Technology & AI", "Security", "Health & Science", "World & Economy"];
+    const pilotViews = new Set(radarPilotViews());
     const groups = {};
     (data.views || []).forEach(v => {
       const g = v.group || 'Other';
@@ -1907,6 +1914,13 @@ async function fetchViews() {
         const btn = document.createElement('button');
         btn.className = 'view-pill' + (state.view === v.id ? ' active' : '');
         btn.textContent = v.name;
+        if (pilotViews.has(v.id)) {
+          const badge = document.createElement('span');
+          badge.className = 'radar-pilot-badge';
+          badge.textContent = 'Pilot';
+          badge.title = 'Under the Radar pilot';
+          btn.appendChild(badge);
+        }
         if (v.description) btn.dataset.tip = v.description;
         btn.dataset.viewId = v.id;
 

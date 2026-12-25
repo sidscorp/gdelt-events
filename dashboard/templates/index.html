@@ -18,7 +18,7 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=36">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=37">{% endblock %}
 {% block theme_toggle %}{% endblock %}
 {% block content %}
 <a class="skip-link" href="#coverage">Skip to briefing</a>
@@ -53,12 +53,16 @@
   <h2 class="visually-hidden">News briefings</h2>
   <div class="coverage-nav">
     <div id="briefingTabs" role="tablist" aria-label="News briefings">
-      <button type="button" id="latestTab" role="tab" aria-selected="true" aria-controls="briefingPanel">Latest</button>
+      <button type="button" id="latestTab" role="tab" aria-selected="true" aria-controls="briefingPanel">Main Stories</button>
       <button type="button" id="dailyRecapTab" role="tab" aria-selected="false" aria-controls="dailyRecapPanel" tabindex="-1">Daily Recap</button>
     </div>
     <button id="jumpToArticles" aria-label="Source articles">Articles <span aria-hidden="true">↓</span></button>
   </div>
   <button id="clearTopic" hidden>Clear topic</button>
+  <p id="radarPilot" class="radar-pilot-status" data-views='{{ radar_views|default([])|tojson }}'
+     {% if (ssr_view or '') not in radar_views|default([]) %}hidden{% endif %}>
+    <strong>Under the Radar pilot</strong> · Selected for expanded story discovery
+  </p>
   <div class="match-profile" id="matchProfile" role="group" aria-label="Match mode">
     <span class="match-profile-label">Mode</span>
   </div>
@@ -286,6 +290,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=39"></script>
+<script src="/static/js/dashboard.js?v=40"></script>
 <script src="/static/js/markdown.js?v=40"></script>
 {% endblock %}

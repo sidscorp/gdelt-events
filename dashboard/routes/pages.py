@@ -13,7 +13,7 @@ import duckdb
 from flask import Blueprint, render_template, current_app, request, Response
 
 from db import get_db
-from views import VIEWS, find_view
+from views import UNDER_THE_RADAR_VIEWS, VIEWS, find_view
 
 bp = Blueprint("pages", __name__)
 
@@ -323,6 +323,7 @@ def index():
         ssr_briefing_generated_at=briefing_generated_at,
         ssr_view=initial_view,
         ssr_view_name=view["name"] if view else None,
+        radar_views=UNDER_THE_RADAR_VIEWS,
         ssr_hours=hours,
     ))
     response.vary.add("Cookie")

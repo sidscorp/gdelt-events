@@ -250,6 +250,12 @@ GROUP_ORDER = [
 ]
 
 
+UNDER_THE_RADAR_VIEWS = (
+    "", "semiconductors", "cyber-attacks", "oss-vulnerabilities",
+    "public-health", "supply-chain-alerts",
+)
+
+
 def find_view(view_id: str) -> dict | None:
     for v in VIEWS:
         if v["id"] == view_id:

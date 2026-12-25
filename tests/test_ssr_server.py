@@ -124,6 +124,18 @@ def test_offline_home_does_not_replay_a_topic_or_filter():
                    check=True, timeout=20)
 
 
+@pytest.mark.parametrize("view, active", [
+    ("", True), ("semiconductors", True), ("cyber-attacks", True),
+    ("oss-vulnerabilities", True), ("public-health", True),
+    ("supply-chain-alerts", True), ("europe", False),
+])
+def test_first_paint_marks_radar_pilot_views(client, warm, view, active):
+    text = client.get(f"/?view={view}").get_data(as_text=True)
+    marker = text.split('id="radarPilot"', 1)[1].split(">", 1)[0]
+    assert ("hidden" not in marker) is active
+    assert ">Main Stories</button>" in text
+
+
 def test_view_page_has_its_own_title_and_canonical(client, warm):
     view = VIEWS[0]
     home = client.get("/").get_data(as_text=True)

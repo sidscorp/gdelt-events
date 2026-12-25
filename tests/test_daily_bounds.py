@@ -45,6 +45,49 @@ def bounds():
     return ts(start), ts(end), start, end
 
 
+def test_radar_discovery_uses_topic_and_window_before_shortlisting(con, monkeypatch):
+    import radar_discovery
+
+    monkeypatch.setattr(radar_discovery, "_gal_table", lambda *args, **kwargs: "gal_recent")
+    cited = "late.test/a"
+    con.execute("INSERT INTO article_tags VALUES (?, ?, 'gal', ?)",
+                [cited, find_view("semiconductors")["tag_category"], ts(dt(23, 50))])
+    as_of = dt(23, 59)
+    global_candidates = radar_discovery.discover(con, "", as_of)
+    assert any(row["url"] == cited for row in global_candidates)
+    assert all("after.test" not in row["url"] for row in global_candidates)
+    chips = radar_discovery.discover(con, "semiconductors", as_of)
+    assert [row["url"] for row in chips] == [cited]
+    assert radar_discovery.discover(con, "semiconductors", as_of, [chips[0]["link"]]) == []
+    with pytest.raises(ValueError, match="pilot"):
+        radar_discovery.discover(con, "europe", as_of)
+
+
+def test_radar_replay_does_not_use_future_or_unselected_history(con, monkeypatch):
+    import sqlite3
+
+    import radar_discovery
+
+    link = "/event/c_example"
+    monkeypatch.setattr(radar_discovery, "discover",
+                        lambda *args: [{"link": link, "url": "https://example.test/"}])
+    with sqlite3.connect(":memory:") as history:
+        history.execute("""CREATE TABLE briefing_history (
+            id INTEGER PRIMARY KEY, view_id TEXT, product TEXT, generated_at TEXT, sources_json TEXT
+        )""")
+        history.executemany("INSERT INTO briefing_history VALUES (?, '_all', ?, ?, ?)", [
+            (1, "now", "2026-12-24 20:00:00", json.dumps([{"link": link, "chosen": True}])),
+            (2, "daily", "2026-12-24 22:00:00", json.dumps([{"link": link, "chosen": False}])),
+            (3, "now", "2026-12-25 01:00:00", json.dumps([{"link": link, "chosen": True}])),
+        ])
+        result = radar_discovery.replay(con, history, "", datetime(2026, 12, 25))
+    assert result["main_generated_at"] == "2026-12-24 20:00:00"
+    assert result["history_rows"] == 2
+    assert [r["generated_at"] for r in result["candidates"][0]["earlier_coverage"]] == [
+        "2026-12-24 20:00:00"
+    ]
+
+
 @pytest.fixture
 def con(monkeypatch):
     db = duckdb.connect(":memory:")

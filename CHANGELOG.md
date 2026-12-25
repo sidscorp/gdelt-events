@@ -17,6 +17,23 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-25 — Mark Under the Radar pilot views and prepare discovery replay
+
+**What** — Rename Latest to Main Stories and mark Global, Semiconductors,
+Cybersecurity, Open Source Vulnerabilities, Public Health, and Supply Chain
+Alerts as pilot views. Add read-only alternate discovery and history replay.
+
+**Why** — An importance-ranked shortlist can omit worthwhile specialist or
+local developments before the editor sees them.
+
+**How it was verified** — 48 focused offline tests and the Daily tab and
+Topics layout JavaScript checks passed. Fixtures cover all six initial
+dashboard markers, a non-pilot view, topic filtering, time bounds, exclusion
+of a Main Stories link, and history replay without future records.
+
+**Notes** — The badge identifies the pilot scope. A reader-facing Under the
+Radar tab and scheduled editorial generation require the replay quality gate.
+
 ## 2026-12-24 — Keep published Bluesky evidence links available
 
 **What** — Use the saved publication's evidence when the live event lookup

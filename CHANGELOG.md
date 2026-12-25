@@ -17,6 +17,32 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-25 — Add isolated 5-source official public feeds ingestion pipeline
+
+**What** — Add an isolated SQLite sidecar (`data/public_feeds.db`, WAL mode) and
+ingestion pipeline (`pipeline/public_feeds_schema.py`,
+`pipeline/public_feeds_ingest.py`, `scripts/register_public_feeds_task.ps1`) for
+five free, zero-auth official sources: CISA KEV, Federal Register (9 monitored
+agencies, boilerplate PRA/meeting notices filtered), WHO Disease Outbreak News,
+GitHub Security Advisories (reviewed high/critical), and CDC Health Alert
+Network. Backend ingestion only — zero frontend, DuckDB, LLM, or Bluesky changes.
+
+**Why** — GDELT GAL is a mainstream press crawler with structural blind spots in
+primary regulatory notices, actively exploited vulnerabilities, and public
+health alerts (e.g. `oss-vulnerabilities` averaged only 1–6 real GDELT articles
+per day). Storing official records in an isolated sidecar like `sec.db` lets us
+measure signal quality without touching `GDELT-Ingest` or DuckDB locks.
+
+**How it was verified** — 7 offline unit tests (`tests/test_public_feeds.py`)
+covering all 5 normalizers, curated topic mapping, HTTPS validation,
+idempotent upserts (`first_seen_at` preserved), and per-source error isolation;
+plus two-pass live ingestion against all 5 upstream APIs verifying idempotency
+and cleaned summaries.
+
+**Files** — `pipeline/public_feeds_schema.py`, `pipeline/public_feeds_ingest.py`,
+`scripts/register_public_feeds_task.ps1`, `tests/test_public_feeds.py`,
+`CHANGELOG.md`.
+
 ## 2026-12-25 — Polish Under the Radar pilot and add cached editorial stage
 
 **What** — Fix non-pilot single-column grid layout when `#radarPane` is hidden,

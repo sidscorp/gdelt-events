@@ -647,6 +647,8 @@ def main():
                              "Use after an outage; the schedule resumes on the next run.")
     parser.add_argument("--daily-only", action="store_true", help="Skip the Now and Radar phases")
     parser.add_argument("--radar-only", action="store_true", help="Run only the Under the Radar phase")
+    parser.add_argument("--no-social", action="store_true",
+                        help="Skip publishing the Under the Radar Bluesky thread after radar refresh")
     args = parser.parse_args()
 
     base_url = f"http://localhost:{args.port}"
@@ -714,6 +716,17 @@ def main():
         report.max_in_flight = max(report.max_in_flight, radar_report.max_in_flight)
         report.retried += radar_report.retried
         report.attempts += radar_report.attempts
+        # Publish grouped Under the Radar Bluesky thread on prod (:8015) only,
+        # non-fatally so a Bluesky hiccup never fails briefing prewarm.
+        if not args.no_social and args.port == 8015:
+            try:
+                from pipeline import radar_social
+                rs = radar_social.publish_radar_thread()
+                print(f"[{time.strftime('%H:%M:%S')}] radar bluesky: {rs.get('status')} "
+                      f"(posted={rs.get('posted', 0)})", flush=True)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[{time.strftime('%H:%M:%S')}] radar bluesky failed (non-fatal): {exc}",
+                      flush=True)
     skipped = report.count("skip")
     print(f"[{time.strftime('%H:%M:%S')}] no LLM call: {skipped}/{total}", flush=True)
     if report.retried:

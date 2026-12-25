@@ -17,6 +17,28 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-25 — Publish grouped Under the Radar Bluesky threads and document public feeds
+
+**What** — Add `pipeline/radar_social.py` to publish one grouped Bluesky thread
+per 6h Under the Radar editorial cycle (root summary post + 1 reply per unique
+new editorial pick across the 6 pilot views, deduped across views and against
+the trailing 72h in `data/social.db`), wired non-fatally into
+`pipeline/prewarm_briefings.py` (prod `:8015` only). Also add
+`docs/PUBLIC-FEEDS.md` documenting the new 5-source official public feeds
+sidecar (`data/public_feeds.db`) for future wiring.
+
+**Why** — Posting every niche story individually would 3–4× `@gdeltmonitor.com`
+volume and crowd out Main Stories; a single 6h thread surfaces every unique
+niche pick cleanly in one feed entry with clickable facets and external cards.
+
+**How it was verified** — Offline unit tests (`tests/test_radar_social.py`)
+verifying UTF-8 facet byte offsets, 300-char limit, cross-view and repeat
+dedup, and ATProto `reply.{root,parent}` chaining; plus full prewarm and public
+feeds test suites.
+
+**Files** — `pipeline/radar_social.py`, `pipeline/prewarm_briefings.py`,
+`tests/test_radar_social.py`, `docs/PUBLIC-FEEDS.md`, `CHANGELOG.md`.
+
 ## 2026-12-25 — Add isolated 5-source official public feeds ingestion pipeline
 
 **What** — Add an isolated SQLite sidecar (`data/public_feeds.db`, WAL mode) and

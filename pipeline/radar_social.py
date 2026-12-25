@@ -48,7 +48,9 @@ log = logging.getLogger("gdelt.radar_social")
 CANON_BASE = sp.CANON_BASE
 POST_LIMIT = 300
 MAX_RADAR_THREADS_24H = 4
-MAX_PICKS_PER_THREAD = 12
+MAX_PICKS_PER_THREAD = 18
+MIN_THREAD_GAP_S = 3 * 3600
+ROOT_HIGHLIGHTS_MAX = 4
 DEDUP_LOOKBACK_H = 72
 DEDUP_JACCARD = 0.65
 RADAR_MAX_AGE_S = 24 * 3600
@@ -270,29 +272,60 @@ def select_unposted_picks(candidates: list[dict], social_con: sqlite3.Connection
     return selected
 
 
+def _root_hook_picks(picks: list[dict]) -> list[dict]:
+    """Order picks for root-post one-liners: specialist topics first, 1 per topic before repeats."""
+    non_world = [p for p in picks if p.get("view_id")]
+    world = [p for p in picks if not p.get("view_id")]
+    ranked = non_world + world
+    first_per_topic: list[dict] = []
+    rest: list[dict] = []
+    seen_topics: set[str] = set()
+    for p in ranked:
+        tid = p.get("view_id") or ""
+        if tid not in seen_topics:
+            seen_topics.add(tid)
+            first_per_topic.append(p)
+        else:
+            rest.append(p)
+    return first_per_topic + rest
+
+
 def build_root_post(picks: list[dict], *, now: datetime | None = None) -> tuple[str, list[dict], dict]:
-    """Build the thread's root post (text, facets, external embed)."""
+    """Build the thread's root post with concrete one-line story hooks (<= 300 chars)."""
     ref = (now or _utcnow()).astimezone(timezone.utc)
     stamp = ref.strftime("%b %d · %H:%M UTC")
-    topics = list(dict.fromkeys(p["topic_label"] for p in picks))
-    topic_str = ", ".join(topics[:4]) + (f" +{len(topics) - 4}" if len(topics) > 4 else "")
     link_label = "gdeltmonitor.com"
+    header = f"Under the Radar ({stamp}):"
     n = len(picks)
     noun = "story" if n == 1 else "stories"
-    text = (
-        f"Under the Radar — Niche developments Main Stories may have missed ({stamp})\n\n"
-        f"{n} {noun} across {topic_str}. Thread ↓\n\n"
-        f"{link_label}"
-    )
-    if len(text) > POST_LIMIT:
-        budget = POST_LIMIT - len(text) + len(topic_str)
-        topic_str = _trim(topic_str, max(16, budget))
-        text = (
-            f"Under the Radar — Niche developments Main Stories may have missed ({stamp})\n\n"
-            f"{n} {noun} across {topic_str}. Thread ↓\n\n"
-            f"{link_label}"
+
+    ordered = _root_hook_picks(picks)
+    bullets: list[str] = []
+    used = 0
+    for idx, pick in enumerate(ordered[:ROOT_HIGHLIGHTS_MAX]):
+        rem_after = n - (idx + 1)
+        footer = (
+            f"+{rem_after} more in thread ↓ · {link_label}"
+            if rem_after > 0 else f"Details in thread ↓ · {link_label}"
         )
-    assert len(text) <= POST_LIMIT
+        # Account for header + existing bullets + newline before this bullet + newline before footer
+        fixed_len = len(header) + sum(len(b) + 1 for b in bullets) + 1 + len(footer) + 1
+        avail = POST_LIMIT - fixed_len - 2  # "- 2" for "• "
+        if avail < 24:
+            break
+        # Target crisp ~52-char one-liners so 4 distinct stories fit cleanly
+        hook = _trim(pick["title"], min(54, avail))
+        bullets.append(f"• {hook}")
+        used += 1
+
+    remaining = n - used
+    footer = (
+        f"+{remaining} more in thread ↓ · {link_label}"
+        if remaining > 0 else f"Details in thread ↓ · {link_label}"
+    )
+    text = "\n".join([header, *bullets, footer])
+    assert len(text) <= POST_LIMIT, f"root post exceeded {POST_LIMIT} chars: {len(text)}"
+
     facets = [_facet_for_label(text, link_label, f"{CANON_BASE}/")]
     embed = {
         "$type": "app.bsky.embed.external",
@@ -367,13 +400,14 @@ def _create_record(did: str, access: str, rkey: str, record: dict) -> tuple[str,
         return existing["uri"], existing["cid"]
 
 
-def _threads_in_last_24h(social_con: sqlite3.Connection, now: datetime) -> int:
+def _threads_in_last_24h(social_con: sqlite3.Connection, now: datetime) -> tuple[int, str | None]:
     cutoff = (now - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
     row = social_con.execute(
-        "SELECT count(*) FROM radar_social_threads WHERE published_at >= ? AND root_uri IS NOT NULL",
+        "SELECT count(*), max(published_at) FROM radar_social_threads "
+        "WHERE published_at >= ? AND root_uri IS NOT NULL",
         (cutoff,),
     ).fetchone()
-    return int(row[0] or 0)
+    return int(row[0] or 0), row[1]
 
 
 def publish_radar_thread(*, dry_run: bool = False, data_dir: Path | None = None,
@@ -385,11 +419,20 @@ def publish_radar_thread(*, dry_run: bool = False, data_dir: Path | None = None,
     slot_key = ref.strftime("radar-%Y%m%d-%H%M")
     social_con = _connect_social(data_dir)
     try:
-        recent_threads = _threads_in_last_24h(social_con, ref)
-        if recent_threads >= MAX_RADAR_THREADS_24H:
+        recent_threads, latest_thread_at = _threads_in_last_24h(social_con, ref)
+        if not dry_run and recent_threads >= MAX_RADAR_THREADS_24H:
             log.info("radar_social skipped: %d threads in trailing 24h (cap %d)",
                      recent_threads, MAX_RADAR_THREADS_24H)
             return {"status": "skipped_cap", "threads_24h": recent_threads, "posted": 0}
+        if not dry_run and latest_thread_at:
+            try:
+                last_dt = datetime.strptime(latest_thread_at, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+                if (ref - last_dt).total_seconds() < MIN_THREAD_GAP_S:
+                    log.info("radar_social skipped: last thread at %s (< %ds cooldown)",
+                             latest_thread_at, MIN_THREAD_GAP_S)
+                    return {"status": "skipped_cooldown", "last_thread_at": latest_thread_at, "posted": 0}
+            except ValueError:
+                pass
 
         candidates = load_cached_radar_picks(data_dir, now=ref)
         picks = select_unposted_picks(candidates, social_con, now=ref)

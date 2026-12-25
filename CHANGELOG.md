@@ -20,12 +20,13 @@ Format for each entry:
 ## 2026-12-25 — Publish grouped Under the Radar Bluesky threads and document public feeds
 
 **What** — Add `pipeline/radar_social.py` to publish one grouped Bluesky thread
-per 6h Under the Radar editorial cycle (root summary post + 1 reply per unique
-new editorial pick across the 6 pilot views, deduped across views and against
-the trailing 72h in `data/social.db`), wired non-fatally into
-`pipeline/prewarm_briefings.py` (prod `:8015` only). Also add
-`docs/PUBLIC-FEEDS.md` documenting the new 5-source official public feeds
-sidecar (`data/public_feeds.db`) for future wiring.
+per 6h Under the Radar editorial cycle (root post listing crisp one-line hooks
+for top stories across specialist beats + `+N more in thread ↓`, followed by 1
+reply per unique new editorial pick across the 6 pilot views, deduped across
+views and against the trailing 72h in `data/social.db`, max 18 picks/thread and
+3h cooldown), wired non-fatally into `pipeline/prewarm_briefings.py` (prod
+`:8015` only). Also add `docs/PUBLIC-FEEDS.md` documenting the new 5-source
+official public feeds sidecar (`data/public_feeds.db`) for future wiring.
 
 **Why** — Posting every niche story individually would 3–4× `@gdeltmonitor.com`
 volume and crowd out Main Stories; a single 6h thread surfaces every unique

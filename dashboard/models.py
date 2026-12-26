@@ -116,6 +116,7 @@ def init_user_db():
     _migrate_briefing_history(con)
     _migrate_briefing_threads(con)
     _migrate_briefing_products(con)
+    _migrate_event_day_summaries(con)
     con.close()
 
 
@@ -213,6 +214,30 @@ def _migrate_briefing_products(con):
     con.execute(
         "CREATE INDEX IF NOT EXISTS ix_bh_product_time "
         "ON briefing_history (product, view_id, generated_at DESC)"
+    )
+    con.commit()
+
+
+def _migrate_event_day_summaries(con):
+    """Frozen append-only per-(cluster_id, day_iso) timeline summaries."""
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS event_day_summaries (
+            cluster_id    TEXT NOT NULL,
+            day_iso       TEXT NOT NULL,
+            summary       TEXT NOT NULL,
+            kind          TEXT NOT NULL DEFAULT 'progression',
+            article_count INTEGER NOT NULL DEFAULT 0,
+            frozen        INTEGER NOT NULL DEFAULT 0,
+            model         TEXT,
+            generated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+            PRIMARY KEY (cluster_id, day_iso)
+        )
+        """
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS ix_eds_cluster_day "
+        "ON event_day_summaries (cluster_id, day_iso ASC)"
     )
     con.commit()
 

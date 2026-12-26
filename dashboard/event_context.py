@@ -452,3 +452,51 @@ def load_primary_records(data_dir: Path | None, cluster_id: str) -> list[dict]:
                 con.close()
             except Exception:
                 pass
+
+
+_KIND_LABELS = {
+    "initial": "Started",
+    "progression": "New turn",
+    "continued_coverage": "Continued",
+}
+
+
+def build_unfolded_sequence(
+    days: list[dict],
+    user_db: sqlite3.Connection | None,
+    cluster_id: str,
+) -> tuple[list[dict], bool]:
+    """Assemble the two-tier 'How It Unfolded' day-by-day sequence (AI + extractive fallback)."""
+    from pipeline import event_timeline as et
+
+    valid_days = [d for d in days if d.get("date_iso") and d["date_iso"] != "undated" and d.get("articles")]
+    if len(valid_days) < 2:
+        return [], False
+
+    ai_map = et.load_saved_day_summaries(user_db, cluster_id)
+    ext_map = et.build_extractive_sequence(valid_days)
+
+    rows: list[dict] = []
+    any_ai = False
+    for idx, d in enumerate(valid_days):
+        di = d["date_iso"]
+        ai_row = ai_map.get(di)
+        ext_row = ext_map.get(di)
+        chosen = ai_row or ext_row
+        if not chosen or not chosen.get("summary"):
+            continue
+        if ai_row:
+            any_ai = True
+        kind = chosen.get("kind") or ("initial" if idx == 0 else "progression")
+        rows.append({
+            "date_iso": di,
+            "short_label": d["short_label"],
+            "label": d["label"],
+            "count": d["count"],
+            "summary": chosen["summary"],
+            "kind": kind,
+            "kind_label": _KIND_LABELS.get(kind, "Update"),
+            "source": "ai" if ai_row else "extractive",
+            "outlet": "" if ai_row else (chosen.get("outlet") or ""),
+        })
+    return rows, any_ai

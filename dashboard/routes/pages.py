@@ -715,10 +715,13 @@ def event_detail(cluster_id):
         member_urls.add(rep_url)
 
     briefing_ctx = None
+    unfolded = []
+    has_ai_sequence = False
     uc = None
     try:
         uc = get_user_db()
         briefing_ctx = ec.load_briefing_context(uc, cid, member_urls)
+        unfolded, has_ai_sequence = ec.build_unfolded_sequence(analytics["days"], uc, cid)
     except Exception:
         briefing_ctx = None
     finally:
@@ -769,6 +772,8 @@ def event_detail(cluster_id):
         social=social,
         briefing_ctx=briefing_ctx,
         primary_records=primary_records,
+        unfolded=unfolded,
+        has_ai_sequence=has_ai_sequence,
         back_link=back_link,
         error=None,
         archived=archived,

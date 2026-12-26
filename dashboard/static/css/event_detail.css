@@ -279,6 +279,96 @@ body.dark .ev-card-primary .ev-section-kicker { color: #5eead4; }
   line-height: 1.5;
 }
 
+/* How It Unfolded day-by-day sequence card */
+.ev-card-unfolded {
+  border-left: 3px solid var(--text);
+}
+.ev-unfolded-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .35rem .75rem;
+  margin-bottom: .75rem;
+}
+.ev-unfolded-sub {
+  font-size: .76rem;
+  color: var(--text-tertiary);
+}
+.ev-seq {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: .7rem;
+}
+.ev-seq-item {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr);
+  gap: .25rem .85rem;
+  align-items: baseline;
+  padding-top: .65rem;
+  border-top: 1px solid var(--border);
+}
+.ev-seq-item:first-child { padding-top: 0; border-top: 0; }
+@media (max-width: 34rem) {
+  .ev-seq-item { grid-template-columns: 1fr; }
+}
+.ev-seq-date {
+  font-size: .82rem;
+  font-weight: 700;
+  color: var(--text);
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ev-seq-date:hover { color: var(--accent-brand); text-decoration: underline; }
+.ev-seq-body {
+  font-size: .94rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+.ev-seq-tag {
+  display: inline-block;
+  font-size: .66rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .045em;
+  padding: .08rem .4rem;
+  border-radius: 3px;
+  margin-right: .4rem;
+  vertical-align: .08em;
+}
+.seq-tag-initial {
+  color: #0f766e;
+  background: rgba(15, 118, 110, .1);
+}
+body.dark .seq-tag-initial {
+  color: #5eead4;
+  background: rgba(45, 212, 191, .15);
+}
+.seq-tag-progression {
+  color: var(--accent-brand);
+  background: var(--accent-soft);
+}
+.seq-tag-continued_coverage {
+  color: var(--text-tertiary);
+  background: var(--bg-hover);
+}
+.ev-seq-item.seq-continued_coverage .ev-seq-text {
+  color: var(--text-secondary);
+}
+.ev-seq-jump {
+  display: inline-block;
+  margin-left: .45rem;
+  font-size: .78rem;
+  color: var(--text-tertiary);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.ev-seq-jump:hover { color: var(--accent-brand); text-decoration: underline; }
+
 /* Pulse + Milestones two-column row */
 .ev-arc-grid {
   display: grid;

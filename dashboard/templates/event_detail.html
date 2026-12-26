@@ -14,7 +14,7 @@
   <meta name="twitter:image" content="{{ og_image }}">
   {% endif %}
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/event_detail.css?v=2">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/event_detail.css?v=3">{% endblock %}
 {% block content %}
 <main class="ev-wrap">
   <nav class="ev-topbar" aria-label="Breadcrumb">
@@ -170,6 +170,29 @@
         </li>
         {% endfor %}
       </ul>
+    </section>
+    {% endif %}
+
+    {% if unfolded %}
+    <section class="ev-card ev-card-unfolded" aria-labelledby="unfolded-heading">
+      <div class="ev-unfolded-head">
+        <h2 id="unfolded-heading" class="ev-section-kicker" style="margin:0;">How It Unfolded</h2>
+        <span class="ev-unfolded-sub">{{ 'Day-by-day AI sequence' if has_ai_sequence else 'Key reporting highlight by day' }}</span>
+      </div>
+      <ol class="ev-seq">
+        {% for row in unfolded %}
+        <li class="ev-seq-item seq-{{ row.kind }}">
+          <a class="ev-seq-date" href="#day-{{ row.date_iso }}">{{ row.short_label }}</a>
+          <div class="ev-seq-body">
+            <span class="ev-seq-tag seq-tag-{{ row.kind }}">{{ row.kind_label }}</span>
+            <span class="ev-seq-text">{{ row.summary }}</span>
+            <a class="ev-seq-jump" href="#day-{{ row.date_iso }}">
+              {% if row.outlet %}{{ row.outlet }} · {% endif %}{{ row.count }} article{{ '' if row.count == 1 else 's' }} &rarr;
+            </a>
+          </div>
+        </li>
+        {% endfor %}
+      </ol>
     </section>
     {% endif %}
 

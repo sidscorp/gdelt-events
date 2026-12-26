@@ -725,7 +725,7 @@ def _distinct_latest_angle(event):
     return None, None
 
 
-def temporal_tooltip(event, evidence, window_start, now=None):
+def temporal_tooltip(event, evidence, window_start, now=None, latest_progression=None):
     """Plain-English, item-specific hover card explaining what is happening on this story."""
     code = temporal_label(event, evidence, window_start, now=now)
     ref_now = _resolve_ref_now(event, window_start, now)
@@ -751,6 +751,21 @@ def temporal_tooltip(event, evidence, window_start, now=None):
         start_s = _fmt_human_date(anchor, ref_now) if anchor else "earlier"
         has_span = bool(ls_date and anchor and ls_date > anchor)
         thru_s = _fmt_human_date(ls_date, ref_now) if has_span else ""
+        if (
+            isinstance(latest_progression, dict)
+            and latest_progression.get("summary")
+            and latest_progression.get("kind") == "progression"
+        ):
+            p_day = latest_progression.get("day_iso") or ""
+            try:
+                p_lbl = _fmt_human_date(datetime.strptime(p_day, "%Y-%m-%d").date(), ref_now)
+            except ValueError:
+                p_lbl = p_day
+            p_sum = " ".join(str(latest_progression["summary"]).split()).rstrip(".")
+            if len(p_sum) > 125:
+                p_sum = p_sum[:122].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
+            when_p = f" ({p_lbl})" if p_lbl else ""
+            return f"Developing since {start_s} ({n_sources} articles). Latest{when_p}: {p_sum}. {cta}"
         angle_outlet, angle_title = _distinct_latest_angle(event)
         if angle_title:
             by = f" ({angle_outlet})" if angle_outlet else ""

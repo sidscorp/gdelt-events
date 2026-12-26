@@ -221,14 +221,37 @@ def _now_sources_payload(candidates, selected, evidence, window_start, now=None)
     writer's opinion, so the panel cannot disagree with the rendered text.
     """
     chosen = {c["n"]: c for c in selected}
+    progressions = {}
+    if chosen:
+        try:
+            from models import get_user_db
+            from pipeline import event_timeline as et
+            uc = get_user_db()
+            try:
+                for c in chosen.values():
+                    cid = c.get("cluster_id")
+                    if cid:
+                        prog = et.latest_ai_progression(uc, cid)
+                        if prog:
+                            progressions[cid] = prog
+            finally:
+                uc.close()
+        except Exception:
+            progressions = {}
     payload = []
     for c in candidates:
         n = c["n"]
         ev = evidence.get(n) or {}
+        cid = c.get("cluster_id")
         label = temporal_label(chosen[n], ev, window_start, now=now) if n in chosen else None
         display = temporal_display(chosen[n], ev, window_start, now=now) if n in chosen else None
-        tooltip = temporal_tooltip(chosen[n], ev, window_start, now=now) if n in chosen else None
-        cid = c.get("cluster_id")
+        tooltip = (
+            temporal_tooltip(
+                chosen[n], ev, window_start, now=now,
+                latest_progression=progressions.get(cid),
+            )
+            if n in chosen else None
+        )
         event_url = f"/event/{cid}" if cid else c.get("link")
         payload.append({
             "n": n,

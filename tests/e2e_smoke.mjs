@@ -14,7 +14,7 @@ const TARGET = process.env.URL || 'https://gdeltmonitor.com';
 const ORIGIN = new URL(TARGET).origin;
 const ownFailures = [];
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({ channel: process.env.CHANNEL || undefined });
 const page = await browser.newPage();
 page.on('response', (res) => {
   const u = res.url(), s = res.status();
@@ -63,11 +63,17 @@ async function checkCoverageLists() {
 }
 
 async function checkReadingOrder() {
-  const latest = page.getByRole('tab', { name: 'Latest' });
+  const latest = page.getByRole('tab', { name: 'Main Stories', exact: true });
+  const radar = page.getByRole('tab', { name: 'Under the Radar', exact: true });
   const recap = page.getByRole('tab', { name: 'Daily Recap' });
   assert.equal(await latest.getAttribute('aria-selected'), 'true');
   const title = await page.title();
   await latest.press('ArrowRight');
+  if (await radar.isVisible()) {
+    assert.ok(await radar.evaluate(tab => document.activeElement === tab));
+    assert.equal(await radar.getAttribute('aria-selected'), 'false');
+    await radar.press('ArrowRight');
+  }
   assert.ok(await recap.evaluate(tab => document.activeElement === tab));
   assert.equal(await recap.getAttribute('aria-selected'), 'false');
   await recap.press('Enter');

@@ -196,8 +196,25 @@ def test_ongoing_cluster_never_shows_later_event_date_than_first_seen():
     assert be.temporal_label(old, ev_later, WINDOW_START, now=NOW) == "ONGOING"
     assert be.temporal_display(old, ev_later, WINDOW_START, now=NOW) == "ONGOING · SINCE DEC 18"
     tip = be.temporal_tooltip(old, ev_later, WINDOW_START, now=NOW)
-    assert "Dec 18, 2026" in tip
-    assert "full event page" in tip
+    assert "Dec 18" in tip
+    assert "Open full timeline" in tip
+
+
+def test_weekday_mismatch_is_rejected_and_static_singleton_renders_reported_date():
+    # Mis-computed weekday ("Thursday" mapped to Sunday Dec 20) must be ignored
+    cl = _cand(1, first=datetime(2026, 12, 21, 22, 0, 0))
+    cl["cluster_id"] = "cl-bill"
+    bad_ev = _ev(1, event_date="2026-12-20", event_date_evidence="told NBC News on Thursday")
+    assert be.temporal_display(cl, bad_ev, WINDOW_START, now=NOW) == "ONGOING · SINCE DEC 21"
+
+    # Single static older article (n=1, first==latest) says REPORTED DEC 23, not ONGOING
+    single = _cand(2, first=datetime(2026, 12, 23, 9, 0, 0))
+    single["n_sources"] = 1
+    single["latest_seen"] = single["first_seen"]
+    single["outlet"] = "Army Times"
+    assert be.temporal_display(single, _ev(2), NOW - timedelta(hours=72), now=NOW) == "REPORTED DEC 23"
+    tip = be.temporal_tooltip(single, _ev(2), NOW - timedelta(hours=72), now=NOW)
+    assert "Single report published Dec 23 from Army Times" in tip
 
 
 def test_widened_quiet_window_never_stamps_old_story_as_new():

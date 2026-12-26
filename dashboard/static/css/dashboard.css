@@ -1192,24 +1192,26 @@ body.dark .topic-sparkline canvas { filter: brightness(1.55); }
     content: attr(data-tip);
     position: absolute;
     left: 0;
-    bottom: calc(100% + .45rem);
-    z-index: 40;
+    top: calc(100% + .45rem);
+    z-index: 38;
     width: max-content;
-    max-width: min(23rem, 78vw);
+    max-width: min(24rem, calc(100vw - 3rem));
     white-space: normal;
-    font-size: .78rem;
+    font-family: var(--font-ui);
+    font-size: .8rem;
     font-weight: 450;
     letter-spacing: 0;
-    line-height: 1.4;
+    line-height: 1.45;
     text-transform: none;
-    color: var(--surface);
-    background: var(--text);
-    padding: .45rem .65rem;
-    border-radius: 6px;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, .2);
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--control-border);
+    padding: .55rem .75rem;
+    border-radius: 7px;
+    box-shadow: var(--shadow-hover);
     pointer-events: none;
     opacity: 0;
-    transform: translateY(3px);
+    transform: translateY(-3px);
     transition: opacity .12s ease, transform .12s ease;
   }
   .temporal-badge[data-tip]:hover::after,

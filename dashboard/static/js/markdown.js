@@ -144,7 +144,7 @@ function passageCite(number, passages) {
     '<span class="citation-passage" id="' + id + '" popover>' + links.join('') + '</span>';
 }
 
-const _TEMPORAL_BADGE_RE = /\[(NEW|ONGOING(?: · [^\]]+)?|MATERIAL UPDATE(?: · [^\]]+)?|YESTERDAY · [^\]]+|EVENT [A-Z]{3} \d{1,2} · [^\]]+|FOLLOW-UP COVERAGE|PRIOR COVERAGE)\]/;
+const _TEMPORAL_BADGE_RE = /\[(NEW|ONGOING(?: · [^\]]+)?|REPORTED [A-Z]{3} \d{1,2}|MATERIAL UPDATE(?: · [^\]]+)?|YESTERDAY · [^\]]+|EVENT [A-Z]{3} \d{1,2} · [^\]]+|FOLLOW-UP COVERAGE|PRIOR COVERAGE)\]/;
 const _CITE_REF_RE = /<sup class="cite"><(?:a|button)\b[^>]*>(\d+)<\/(?:a|button)><\/sup>/;
 const _MONTHS_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 

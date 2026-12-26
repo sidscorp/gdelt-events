@@ -172,7 +172,8 @@ def _md_inline(s, sources):
 
 
 _TEMPORAL_BADGE_RE = re.compile(
-    r"\[(NEW|ONGOING(?: · [^\]]+)?|MATERIAL UPDATE(?: · [^\]]+)?|"
+    r"\[(NEW|ONGOING(?: · [^\]]+)?|REPORTED [A-Z]{3} \d{1,2}|"
+    r"MATERIAL UPDATE(?: · [^\]]+)?|"
     r"YESTERDAY · [^\]]+|EVENT [A-Z]{3} \d{1,2} · [^\]]+|"
     r"FOLLOW-UP COVERAGE|PRIOR COVERAGE)\]"
 )

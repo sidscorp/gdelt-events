@@ -39,23 +39,6 @@ body.dark {
   --spark: #5fd4c4;
   --spark-rise: #f0c05a;
 }
-body.sepia {
-  --bg: #f3e9d2;
-  --bg-hover: #e9ddc0;
-  --surface: #f8f0dd;
-  --surface-border: #ddceac;
-  --border: #d3c29d;
-  --control-border: #857352;
-  --text: #2f2618;
-  --text-secondary: #4d412d;
-  --text-tertiary: #645438;
-  --accent-brand: #883a08;
-  --accent-soft: #eed9b6;
-  --tag-bg: #ecdfc2;
-  --tag-border: #d3c29d;
-  --spark: #0d6058;
-  --spark-rise: #835400;
-}
 header, #topics, .coverage-nav, #articleHeading, #selectedRegion, .time-pills,
 button, select, input, .filters, .results-meta, .active-filters, .pagination,
 .article-header, .match-line, .briefing-head, .briefing-meta, .briefing-freshness,
@@ -777,68 +760,6 @@ body.dark .topic-sparkline canvas { filter: brightness(1.55); }
   .topic-tabs button, .chart-word { font-size: .8125rem; }
   .chart-word { display: none; }
   #chartToggle { margin-left: 0; }
-}
-
-/* Aa reading settings. Font and size apply to reading copy, not controls. */
-.reading-dialog {
-  width: min(28rem, calc(100vw - 1.5rem));
-  max-height: calc(100dvh - 1.5rem);
-  margin: auto;
-  padding: 1rem 1.25rem;
-  overflow-y: auto;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--control-border);
-  border-top: 3px solid var(--accent-brand);
-  border-radius: var(--radius);
-  font-family: var(--font-ui);
-}
-.reading-dialog::backdrop { background: rgba(20, 16, 12, .45); }
-.reading-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-.reading-head h2 { font-size: 1.2rem; }
-.reading-dialog button {
-  min-height: var(--control-height);
-  padding: .3rem .8rem;
-  background: var(--surface);
-  color: var(--text);
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius-sm);
-  font-size: .875rem;
-  font-weight: 600;
-}
-.reading-dialog fieldset { display: flex; flex-wrap: wrap; gap: .5rem; border: 0; margin-top: .85rem; }
-.reading-dialog legend { margin-bottom: .35rem; font-size: .8125rem; font-weight: 700; color: var(--text-secondary); }
-.reading-dialog label {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: .4rem;
-  min-height: var(--control-height);
-  padding: .3rem .55rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  font-size: .875rem;
-  cursor: pointer;
-}
-.reading-dialog .swatch { flex-direction: column; gap: .15rem; }
-.reading-dialog label { white-space: nowrap; justify-content: center; }
-.reading-dialog label:has(:checked) { border-color: var(--accent-brand); box-shadow: inset 0 -3px var(--accent-brand); }
-.reading-dialog .swatch > span { font: 700 1.05rem Georgia, serif; }
-.reading-dialog .swatch-paper { background: #faf9f6; color: #201e1b; }
-.reading-dialog .swatch-sepia { background: #f3e9d2; color: #2f2618; }
-.reading-dialog .swatch-night { background: #1a1714; color: #e8e4df; }
-.reading-sample {
-  margin: 1rem 0;
-  padding: .6rem 0;
-  border-block: 1px solid var(--border);
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: calc(1.0625rem * var(--read-scale, 1));
-  line-height: 1.6;
-}
-body.reading-small { --read-scale: .92; }
-body.reading-large { --read-scale: 1.14; }
-body.reading-sans :is(.discovery li a, .discovery-excerpt, .briefing-body, .article-title, .article-desc, .radar-item-title, .radar-item-why, .reading-sample) {
-  font-family: "Avenir Next", Verdana, sans-serif;
 }
 
   /* Verified badge for contextual FDA matches */

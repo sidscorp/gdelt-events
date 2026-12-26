@@ -1,20 +1,36 @@
 {% extends "base.html" %}
 {% block title %}Methodology — GDELT Monitor{% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/about.css?v=4">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/about.css?v=5">
+<link rel="stylesheet" href="/static/css/reading.css?v=1">{% endblock %}
+{% block theme_toggle %}{% endblock %}
 {% block content %}
 
-<h1>Methodology</h1>
-<p class="subtitle">How GDELT Monitor selects stories, writes briefings and measures how well they match the reporting.</p>
+{% set section = 'methodology' %}
+{% include '_reader_header.html' %}
 
-<h2>When was this news reported?</h2>
+<div class="page-head">
+  <h1>Methodology</h1>
+  <p class="subtitle">How GDELT Monitor selects stories, writes briefings and measures how well they match the reporting.</p>
+</div>
+<nav class="section-nav" aria-label="On this page">
+  <a href="#timing">Timing</a>
+  <a href="#briefings">Briefings</a>
+  <a href="#ranking">Top stories</a>
+  <a href="#topics">Topics and trends</a>
+  <a href="#precision">Precision</a>
+  <a href="#discovery">Search preview</a>
+</nav>
+
+<main class="reader-prose">
+<h2 id="timing">When was this news reported?</h2>
 <p>We check the <a href="https://www.gdeltproject.org/">GDELT Project</a> every 15 minutes. An article’s crawl time tells you when GDELT found it. The publisher may have posted it earlier, and the event itself may be older still.</p>
 <p>The article feed uses GDELT’s Global Article List. We also collect metadata from the Global Knowledge Graph (GKG). {% if storage_days %}Our GKG records span {{ storage_days }} days ({{ storage_earliest }} through {{ storage_latest }}).{% else %}The GKG storage span is temporarily unavailable.{% endif %} The article feed and semantic search index can cover different periods.</p>
 
-<h2 id="briefings">Latest and Daily Recap</h2>
+<h2 id="briefings">Main Stories and Daily Recap</h2>
 <p>A scheduled worker prepares AI briefings for world news and curated topics. Opening a page reads the saved version. If an update fails, the previous version can stay visible. Check the generation time and any overdue notice.</p>
 <p>Choose a topic to change the briefing. The time range, language, search and chart controls filter the source articles. Each briefing has its own coverage period.</p>
 
-<h3>Latest</h3>
+<h3>Main Stories</h3>
 {% if now_cadence_h and secondary_cadence_h %}
 <p>We aim to update {{ priority_views|join(', ') }} every {{ now_cadence_h }} hours and other curated topics every {{ secondary_cadence_h }} hours.</p>
 {% endif %}
@@ -23,14 +39,14 @@
   <li>{% if now_window_h and now_widened_h %}It looks for coverage in the past {{ now_window_h }} hours. If there are no candidates in that period, it widens the window to {{ now_widened_h }} hours.{% else %}It looks for recent coverage and can widen the window for quiet topics.{% endif %}</li>
   <li>An AI editor selects stories. The system gathers evidence for each one, checks for stale reporting and prioritizes significant developments. A writer summarizes the selection{% if now_max_items %} of up to {{ now_max_items }} stories{% endif %} and adds numbered citations.</li>
 </ol>
-<p><strong>New</strong> means the monitor first saw the story within the coverage window. <strong>Material update</strong> means the reporting points to a significant change in an older story. <strong>Ongoing</strong> identifies continuing coverage.</p>
+<p><strong>New</strong> means the monitor first saw the story recently, within the coverage window, and event-date checks did not show it to be an older event. It does not prove the event happened today. <strong>Material update</strong> means the reporting points to a significant change in an older story. <strong>Ongoing</strong> identifies continuing coverage. New reporting on an earlier event can instead be marked as prior coverage.</p>
 <p>When a recent previous briefing is available, the writer compares the current evidence with headlines from that briefing’s candidate list. The comparison can miss changes. After a gap, the briefing describes the current situation without claiming what changed.</p>
 
 <h3>Daily Recap</h3>
 <p>Each recap covers reports collected from 00:00 through 23:59 UTC on one completed day.{% if daily_lag_min %} A day becomes eligible {{ daily_lag_min }} minutes after it ends, allowing time for delayed reports.{% endif %}{% if daily_max_items %} The editor selects up to {{ daily_max_items }} highlights.{% endif %} The <a href="/daily">archive</a> lists available recaps by date and topic. A quiet topic or a failed update can leave a gap.</p>
 
 <h3>How to check a claim</h3>
-<p>Open a numbered citation to see the reporting behind it. <em>How this was made</em> on Latest shows the saved details for that update, including the candidates and editorial decisions when available.{% if model %} The current briefing configuration requests <code>{{ model }}</code> through a self-hosted gateway.{% endif %}</p>
+<p>Open a numbered citation to see the reporting behind it. <em>How this was made</em> on Main Stories shows the saved details for that update, including the candidates and editorial decisions when available.{% if model %} The current briefing configuration requests <code>{{ model }}</code> through a self-hosted gateway.{% endif %}</p>
 <p>Briefings can rely on headlines and short descriptions, which may omit context. When full-text checks are enabled, each selected story requires two usable reports. An additional model checks sentences against passages and can remove unsupported claims. Public metadata omits prompts containing publisher text.</p>
 <p>AI can misstate dates, numbers and who said what. A citation identifies the source used. Read the original reports to verify important details.</p>
 {% if briefing_support_pct %}
@@ -59,9 +75,12 @@
 <p>Keywords and similarity to a topic description can put an article up for review. For topics configured to match FDA-registered companies, company names supply the candidates. The FDA actions panel shows openFDA device records separately. Briefings draw on news reporting.</p>
 <p>For eligible candidates, an AI judge{% if judge_model %} (<code>{{ judge_model }}</code>){% endif %} assesses the headline and available description. Strict topics accept only relevant matches. Other topics also accept borderline matches.</p>
 <p>Keyword matches may appear before review and disappear after a rejection. They can remain when review fails or an article lacks an embedding, including many non-English articles. Custom topics use the reader’s keywords or similarity threshold and skip the AI judge.</p>
-<p>Topic counts include all languages before grouping. The trend compares the most recent three hours with the average three-hour period in the preceding 24 hours. A value of 2× means twice as many articles. The seven-day charts show hourly counts. Selecting a day opens that 24-hour interval with your article filters applied.</p>
+<h3>Counts, sparklines and trends</h3>
+<p>Topic counts are tagged articles across all languages, before grouping, for your selected time window. Each small line in the Topics panel shows hourly articles for the past 24 hours, whatever window you select. Every line is scaled to its own peak, so compare shapes, not heights.</p>
+<p>The trend compares the most recent three hours with the average three-hour period in the preceding 24 hours. A value of 2× means twice as many articles. A topic counts as rising at 1.5× or more with at least 10 articles in the last three hours. With live data, trends are hidden when the activity snapshot is more than 90 minutes old. Dated preview snapshots show activity as of the displayed time.</p>
+<p>The optional seven-day charts show hourly counts. Selecting a day opens that 24-hour interval with your article filters applied.</p>
 
-<h3>How relevant are the matches?</h3>
+<h3 id="precision">How relevant are the matches?</h3>
 {% if eval_rows %}
 <p>For each topic we sample articles already in the feed. An automated judge gives a relevant match one point, a borderline match half a point and an irrelevant match zero. The precision score is the average over judged matches. Recall is not measured because this sample cannot tell us how many relevant articles were missed.</p>
 <p>Across {{ eval_pills }} sampled topic{{ '' if eval_pills == 1 else 's' }}, scores range from {{ eval_min }} to {{ eval_max }}, with a median of {{ eval_median }}. Each row shows the latest available sample for that topic.</p>
@@ -79,6 +98,12 @@
 <p>Topic precision measurements are temporarily unavailable.</p>
 {% endif %}
 
+<h2 id="discovery">Searching stories and names (preview, where available)</h2>
+<p>Where a search index has been built, typing three or more characters under <em>All</em> in the Topics panel also searches article titles and summaries in all languages, over a dated window shown with the results. Matching is for the literal phrase. Related-topic counts come from the newest 500 matching articles.</p>
+<p>Company, person and place names are extracted by GDELT and counted in their own documents. They are not verified identities. A match in the FDA device registry connects a firm name to that registry. It is not evidence about the articles. Without an index, the panel says search is unavailable.</p>
+
 <p><a href="/">← Back to the dashboard</a> · <a href="/about">About the project</a></p>
+</main>
 
 {% endblock %}
+{% block scripts %}<script src="/static/js/reading.js?v=1"></script>{% endblock %}

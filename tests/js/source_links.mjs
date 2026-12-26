@@ -23,7 +23,7 @@ const ctx = vm.createContext({
     addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] },
   location: { search: '' }, localStorage: { getItem: () => null },
   URLSearchParams, AbortController, performance, console,
-  addEventListener() {}, matchMedia: () => ({ matches: false }),
+  addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }),
   setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},
   fetch: url => url.startsWith('/api/briefing_meta?')
     ? Promise.resolve({ ok: true, json: async () => ({ sources, meta }) })

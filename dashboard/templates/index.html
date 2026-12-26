@@ -18,7 +18,8 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=52">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=53">
+<link rel="stylesheet" href="/static/css/reading.css?v=1">{% endblock %}
 {% block theme_toggle %}{% endblock %}
 {% block content %}
 <a class="skip-link" href="#coverage">Skip to briefing</a>
@@ -295,7 +296,7 @@
           <summary>About these numbers</summary>
           <p>Counts are tagged articles across all languages, before grouping, so they differ from the stories in a Now briefing.</p>
           <p>The ratio compares the last 3h with the average 3h period over the prior 24h. Rising means at least 1.5× and 10 or more articles in the last 3h. Lines run oldest to newest and each has its own scale. Gold marks rising topics.</p>
-          <p id="chartHelp" hidden>7-day charts show articles/hour. Choose a day to open its articles with your filters applied. Use ← and → to move between days.</p>
+          <p id="chartHelp" hidden>Articles/hour for the past seven days. Choose a day to open its articles with your filters applied. Use ← and → to move between days.</p>
         </details>
       </div>
       <p class="topic-notice" id="activityError" role="status" hidden><span id="activityErrorText"></span> <button type="button" id="activityRetry">Retry</button></p>
@@ -316,31 +317,7 @@
         title="Show topics"><span aria-hidden="true">&#8249;</span> Topics</button>
 </div>
 
-<dialog id="readingDialog" class="reading-dialog" aria-labelledby="readingTitle">
-  <div class="reading-head">
-    <h2 id="readingTitle">Reading settings</h2>
-    <button type="button" id="readingClose">Close</button>
-  </div>
-  <fieldset>
-    <legend>Page</legend>
-    <label class="swatch swatch-paper"><input type="radio" name="readingTheme" value="paper"><span aria-hidden="true">Aa</span> Paper</label>
-    <label class="swatch swatch-sepia"><input type="radio" name="readingTheme" value="sepia"><span aria-hidden="true">Aa</span> Sepia</label>
-    <label class="swatch swatch-night"><input type="radio" name="readingTheme" value="night"><span aria-hidden="true">Aa</span> Night</label>
-  </fieldset>
-  <fieldset>
-    <legend>Reading font</legend>
-    <label><input type="radio" name="readingFont" value="serif"> Serif</label>
-    <label><input type="radio" name="readingFont" value="sans"> Sans</label>
-  </fieldset>
-  <fieldset>
-    <legend>Text size</legend>
-    <label><input type="radio" name="readingSize" value="small"> Small</label>
-    <label><input type="radio" name="readingSize" value="standard"> Standard</label>
-    <label><input type="radio" name="readingSize" value="large"> Large</label>
-  </fieldset>
-  <p class="reading-sample">Briefings and article summaries will read like this: a clear line, with room to follow the story.</p>
-  <button type="button" id="readingReset">Reset</button>
-</dialog>
+{% include '_reading_dialog.html' %}
 
 <footer>
   <div>We check the <a href="https://www.gdeltproject.org">GDELT Project</a> for news every 15 minutes. Coverage can lag publication.</div>
@@ -358,6 +335,7 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=54"></script>
+<script src="/static/js/dashboard.js?v=55"></script>
+<script src="/static/js/reading.js?v=1"></script>
 <script src="/static/js/markdown.js?v=42"></script>
 {% endblock %}

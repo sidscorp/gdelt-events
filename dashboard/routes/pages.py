@@ -483,9 +483,8 @@ def daily_archive_page():
              "href": _href(r["recap_date"], vid)})
     days = []
     for date, recaps in groups.items():
-        global_recap = next((v for v in recaps if not v["view"]), None)
-        days.append({"date": date, "views": recaps,
-                     "href": (global_recap or recaps[0])["href"]})
+        label = datetime.strptime(date, "%Y-%m-%d").strftime("%A, %B %d, %Y").replace(" 0", " ")
+        days.append({"date": date, "label": label, "views": recaps})
     views = [{"id": "", "name": "Global"}]
     for vid in CURATED_VIEWS:
         if not vid:
@@ -537,6 +536,10 @@ def daily_recap_page(recap_date):
         ), 404
 
     briefing, article_count, generated_at, sources, meta = cached
+    # The page masthead already renders the writer's title line.
+    first, _, rest = briefing.lstrip().partition("\n")
+    if first.strip() == f"## {_view_label(view_id)} — Daily Recap, {recap_date}":
+        briefing = rest
     recap = {
         "html": _render_briefing_markdown(briefing, sources) or "",
         "article_count": article_count,

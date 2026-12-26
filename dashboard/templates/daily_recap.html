@@ -9,14 +9,22 @@
 <meta property="og:url" content="{{ canonical }}">
 {% endblock %}
 {% block page_css %}
-<link rel="stylesheet" href="/static/css/about.css?v=4">
-<link rel="stylesheet" href="/static/css/daily.css?v=1">
+<link rel="stylesheet" href="/static/css/about.css?v=5">
+<link rel="stylesheet" href="/static/css/daily.css?v=2">
+<link rel="stylesheet" href="/static/css/reading.css?v=1">
 {% endblock %}
+{% block theme_toggle %}{% endblock %}
 {% block content %}
 
-<p class="recap-kicker"><a href="/">GDELT Monitor</a> &middot; <a href="/daily{% if view_id %}?view={{ view_id }}{% endif %}">Daily recaps</a></p>
-<h1>{{ view_label }} — Daily Recap</h1>
-<p class="subtitle">{{ recap_date }} &middot; 00:00–23:59 UTC{% if recap %} &middot; <span id="dailyGeneratedAt" data-utc="{{ recap.generated_at }}">generated {{ recap.generated_at }} UTC</span>{% endif %}</p>
+{% set section = 'daily' %}
+{% include '_reader_header.html' %}
+
+<main class="recap-page">
+<p class="recap-back"><a href="/daily{% if recap or view_id %}?view={{ view_id }}{% endif %}">&larr; {{ view_label }} recaps</a></p>
+<div class="page-head">
+  <h1>{{ view_label }} — Daily Recap</h1>
+  <p class="subtitle"><time datetime="{{ recap_date }}">{{ recap_date }}</time> &middot; 00:00–23:59 UTC{% if recap %} &middot; <span id="dailyGeneratedAt" data-utc="{{ recap.generated_at }}">generated {{ recap.generated_at }} UTC</span>{% endif %}</p>
+</div>
 
 {% if error %}
 <div class="recap-card">
@@ -25,7 +33,7 @@
   <p><a href="/daily{% if view_id %}?view={{ view_id }}{% endif %}">Browse available recaps &rarr;</a></p>
 </div>
 {% else %}
-<div class="recap-card">
+<article>
   <div class="recap-head">
     <span class="recap-label">AI recap</span>
     <span class="recap-meta">{{ recap.article_count }} {{ 'story' if recap.article_count == 1 else 'stories' }}{% if recap.model %} &middot; {{ recap.model }}{% endif %}</span>
@@ -36,12 +44,13 @@
     Follow the numbered citations to check the reporting.
     <a href="/methodology">How this is made</a>.
   </div>
-</div>
+</article>
 <p class="recap-nav">
   <a href="/daily?view={{ view_id }}">All {{ view_label }} recaps</a>
   &middot; <a href="/{% if view_id %}?view={{ view_id }}{% endif %}">Live dashboard</a>
 </p>
 {% endif %}
+</main>
 
 {% if recap %}
 <script>
@@ -62,3 +71,4 @@
 {% endif %}
 
 {% endblock %}
+{% block scripts %}<script src="/static/js/reading.js?v=1"></script>{% endblock %}

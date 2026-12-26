@@ -2,9 +2,11 @@
 
 [![tests](https://github.com/sidscorp/gdelt-events/actions/workflows/tests.yml/badge.svg)](https://github.com/sidscorp/gdelt-events/actions/workflows/tests.yml)
 
-Real-time global news intelligence dashboard. Continuously ingests the GDELT Project's news feed — 44,000+ sources worldwide — de-duplicates it into distinct events, and surfaces the signals that matter through curated topic filters, custom keyword/semantic monitoring, semantic search, and scheduled AI briefings.
+A global news monitor built on the GDELT Project's news feed. It loads new data on a 15-minute schedule, groups similar reports into events, and offers curated topic filters, custom keyword and semantic topics, search, and scheduled AI briefings. Schedules are targets, not guarantees.
 
 Live at [gdeltmonitor.com](https://gdeltmonitor.com)
+
+*Screenshots are illustrative. They were taken in November 2026 and show an earlier interface.*
 
 ![GDELT Monitor home page: curated topic pills over the Now briefing](docs/assets/home.png)
 
@@ -12,7 +14,7 @@ Curated views filter the feed to one topic. Each article card shows why it match
 
 ![Semiconductors curated view with AI-judged article cards, source outlets, and event rollups](docs/assets/curated-view.png)
 
-Every event gets a shareable permalink that gathers the outlets covering it, with an AI-assisted explanation checked against those sources:
+An event has a shareable permalink that gathers the outlets covering it. Some events also carry an AI-assisted explanation checked against those sources:
 
 ![Event permalink page for one story covered by 40 sources, with a source-grounded explanation](docs/assets/event.png)
 
@@ -22,9 +24,30 @@ Every event gets a shareable permalink that gathers the outlets covering it, wit
 - **Custom keyword pills**: define keyword sets; the system builds an Aho-Corasick automaton and scans the corpus.
 - **Semantic pills + search**: describe what to monitor in natural language; FAISS-indexed embedding similarity (nomic-embed-text, IVF-PQ index).
 - **Event clustering**: near-duplicate articles about the same story are rolled up into a single event card with a shareable `/event/<id>` permalink (FAISS candidate gen + exact-cosine re-rank, leader clustering).
-- **AI briefings**: two scheduled products per curated view — a **Now** briefing of what changed since its previous update (~3h cadence), and one canonical **Daily Recap** per completed UTC day, browsable at `/daily`. Both are served from cache with citations back to sources; the feed's time controls do not affect them. Current model and routing are documented on [Methodology](https://gdeltmonitor.com/methodology).
-- **Installable PWA**: offline app-shell via a service worker; global dark mode.
-- **15-minute update cycle**; the measured storage span is published on [Methodology](https://gdeltmonitor.com/methodology).
+- **Main Stories (Now)**: a scheduled AI briefing for each curated view. Priority views aim for every 3 hours, the others every 6 hours.
+- **Under the Radar**: on selected topics, low-coverage stories Main Stories may have missed. Low coverage is not verified importance.
+- **Daily Recap**: one saved briefing per completed UTC day, browsable at [`/daily`](https://gdeltmonitor.com/daily). A failed or quiet day can leave a gap.
+- **Source articles**: the underlying reporting. Time, language and search controls filter these articles, not the briefings.
+- **Reading settings**: page colour, reading font and text size, saved in the browser.
+- **Installable PWA**: offline app-shell via a service worker.
+- **15-minute ingest schedule**; the measured storage span is published on [Methodology](https://gdeltmonitor.com/methodology).
+
+Briefings are read from cache, with numbered citations back to sources. The configured model and briefing schedule are documented on [Methodology](https://gdeltmonitor.com/methodology).
+
+Development only: search across stories and names from the Topics panel needs an offline index and is not wired up in production. See [docs/discovery-dev.md](docs/discovery-dev.md). Features described here may be ahead of the production site until released; [CHANGELOG.md](CHANGELOG.md) marks candidates.
+
+## Documentation
+
+| Document | Covers |
+|---|---|
+| [/methodology](https://gdeltmonitor.com/methodology) | How stories are selected, ranked, summarized and measured |
+| [dashboard/PAGEVIEWS.md](dashboard/PAGEVIEWS.md) | What reader analytics records and for how long |
+| [docs/PUBLIC-FEEDS.md](docs/PUBLIC-FEEDS.md) | The official public-feeds sidecar |
+| [docs/discovery-dev.md](docs/discovery-dev.md) | Development acceptance for story and name search |
+| [tests/README.md](tests/README.md) | Test layers and how to run them |
+| [CHANGELOG.md](CHANGELOG.md) | Why each change was made and how it was verified |
+
+Plans and studies under `docs/` (the intelligence-graph report, the Bluesky threads plan, the entity audit) are historical records. They are not descriptions of current behaviour.
 
 ## Architecture
 
@@ -32,9 +55,9 @@ Every event gets a shareable permalink that gathers the outlets covering it, wit
 GDELT feeds (every 15 min)
     │  pipeline/
     ▼
-Downloader → Parser → DuckDB (tens of millions of articles; measured span on /methodology)
+Downloader → Parser → DuckDB (measured span on /methodology)
     ├─ Tagger          (Aho-Corasick, keyword patterns)
-    ├─ FDA Matcher     (Aho-Corasick, ~8500 companies)
+    ├─ FDA Matcher     (Aho-Corasick, FDA-registered companies)
     ├─ Embedder        (nomic-embed-text via Ollama)
     ├─ FAISS index     (IVF-PQ, candidate neighbours)
     └─ Clusterer       (leader clustering → event clusters)
@@ -53,7 +76,7 @@ Browser  ←→  routes/ → services (articles.py, briefing.py) → db.py
 | Pattern matching | Aho-Corasick via pyahocorasick |
 | Embeddings | nomic-embed-text v1.5 via Ollama |
 | Event clustering / search | FAISS IVF-PQ + exact-cosine re-rank |
-| AI briefings | Open-weights model via self-hosted LLM gateway (see `/methodology`) |
+| AI briefings | Configured model via a self-hosted LLM gateway (see `/methodology`) |
 | Observability | Langfuse (briefing token/cost/latency traces) |
 | Web framework | Flask + Waitress |
 | Front-end | Server-rendered Jinja + buildless CSS/JS (no bundler); installable PWA |
@@ -70,14 +93,12 @@ copies. Articles are embedded, near-duplicates found with FAISS and re-ranked by
 cosine, then rolled into a single event with a source count and a permalink. The feed
 shows events, not copies.
 
-**First paint never waits on the database.** Server rendering reads a warmed in-process
-cache. `warm_feed.py` keeps page 1 hot, and a cache miss degrades to the client-rendered
-shell instead of opening DuckDB mid-request.
+**The server-rendered feed comes from a warm cache.** `warm_feed.py` keeps page 1 of
+common views hot, and a feed cache miss falls back to the client-rendered shell.
 
-**Pills are judged, then measured.** Keyword matching and embeddings propose candidates;
-an LLM judge rules on the ambiguous ones. Each pill's precision is measured against a
-sample before its tags go live (Europe 0.94, Asia 0.88, United States 0.98 at the last
-measurement), and a pill that scores badly is retuned rather than shipped.
+**Topic matches are reviewed and sampled.** Keywords and embeddings propose candidates and
+an LLM judge reviews eligible ones; keyword matches can appear before review. Sampled precision
+per topic, with sample sizes and dates, is published on `/methodology`.
 
 **Briefing grounding is measured, not assumed.** `eval/briefing_audit` judges sampled sentences
 against their supplied sources and maintains a hand-labelled gold set for judge evaluation; Now's
@@ -151,11 +172,15 @@ Production runs on Windows via **Task Scheduler** (`deploy/register_dashboard.ps
 ## Tests
 
 ```bash
-BASE=https://gdeltmonitor.com bash tests/smoke.sh     # 20 endpoint checks
-npm i playwright && npx playwright install chromium    # one-time
-URL=https://gdeltmonitor.com node tests/e2e_smoke.mjs  # dashboard UI smoke
-pytest tests/                                          # golden queries
+pytest tests/                                        # offline tests, the CI default
+CHANNEL=chrome node tests/topics_viewport.mjs        # isolated browser check, no server
+pytest -m live tests/test_queries.py                 # golden queries against a running site
+BASE=https://gdeltmonitor.com bash tests/smoke.sh    # endpoint checks against a running site
+URL=https://gdeltmonitor.com node tests/e2e_smoke.mjs  # dashboard UI smoke against a running site
 ```
+
+The browser checks need Playwright (`npm i playwright && npx playwright install chromium`,
+or `CHANNEL=chrome` to use an installed Chrome). See [tests/README.md](tests/README.md).
 
 ## License
 

@@ -1,0 +1,11 @@
+{% include '_reading_dialog.html' %}
+<header class="reader-header">
+  <a class="reader-brand" href="/"><img src="/static/favicon.svg?v=2" width="32" height="32" alt="">GDELT <span>Monitor</span></a>
+  <button type="button" class="theme-toggle" id="themeBtn" aria-label="Reading settings" title="Reading settings" aria-haspopup="dialog" aria-controls="readingDialog" hidden>Aa</button>
+  <nav aria-label="Site">
+    <a href="/">Dashboard</a>
+    <a href="/daily"{% if section == 'daily' %} aria-current="page"{% endif %}><span class="nav-extra">Daily </span>Recaps</a>
+    <a href="/about"{% if section == 'about' %} aria-current="page"{% endif %}>About</a>
+    <a href="/methodology"{% if section == 'methodology' %} aria-current="page"{% endif %}>Methodology</a>
+  </nav>
+</header>

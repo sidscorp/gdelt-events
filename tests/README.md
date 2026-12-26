@@ -1,8 +1,19 @@
 # Dashboard test harness
 
-Three layers, each independently runnable. The live layers require a running
+Offline tests (`pytest tests/`, the CI default) use isolated fixtures and need no running
+dashboard. Beyond them are an isolated browser check and three further layers. The live layers require a running
 dashboard and mutable current-news data, so the default offline pytest suite
 excludes them. Layer 3 is a manual relevance tool and never gates CI.
+
+## Isolated browser check
+
+```bash
+CHANNEL=chrome node tests/topics_viewport.mjs
+```
+
+Loads the real templates, CSS and JS with every API stubbed: no server, database or network.
+Covers the Topics panel at phone, short-landscape and desktop sizes, story and name search,
+and reading settings. Needs Playwright; `CHANNEL=chrome` uses an installed Chrome.
 
 ## Layer 1 — smoke tests (bash)
 

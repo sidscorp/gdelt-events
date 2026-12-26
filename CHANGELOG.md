@@ -17,6 +17,27 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Candidate: reader pages share the dashboard look, docs refreshed
+
+**What** — `/daily`, the recap page, `/about` and `/methodology` get the dashboard masthead, palette
+and Aa reading settings (now shared in `_reading_dialog.html`, `reading.js` and `reading.css`). The
+archive has a topic selector, readable dates and collapsible topic recaps per day; About and
+Methodology have on-page navigation and current wording. README and test docs drop stale counts and
+cadence claims.
+**Why** — The reader pages were narrow, unrelated to the dashboard and ignored reading settings; the
+archive was a wall of links and unlabeled dates could open an arbitrary topic.
+**How it was verified** — Candidate only, not deployed. Targeted pytest files and the full offline
+suite, `tests/js/*.mjs`, `CHANNEL=chrome node tests/topics_viewport.mjs`, and a local render of the
+four templates at 320, 390 and 1200px in three themes. The full suite still has two failures that
+also occur on the base commit 182b5f0 (`test_loader_lock_retry`, `test_social`).
+**Files** — `dashboard/templates/` (`_reader_header.html`, `_reading_dialog.html`, `index.html`,
+`about.html`, `methodology.html`, `daily_archive.html`, `daily_recap.html`), `dashboard/routes/pages.py`,
+`dashboard/static/` (`css/about.css`, `css/daily.css`, `css/dashboard.css`, `css/reading.css`,
+`js/dashboard.js`, `js/reading.js`, `sw.js`), `README.md`, `tests/`
+**Notes** — about.css v5, daily.css v2, dashboard.css v53, dashboard.js v55, shell v80. SEC pages and
+base templates are unchanged. Also repairs two tests this branch had broken earlier:
+`test_source_links` (its `matchMedia` stub lacked `addEventListener`) and the "Articles/hour" help text.
+
 ## 2026-12-26 — Candidate: search stories and names from Topics (dev only)
 
 **What** — With three or more characters, the All tab also searches an offline index of the article

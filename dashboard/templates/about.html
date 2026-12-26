@@ -1,17 +1,39 @@
 {% extends "base.html" %}
 {% block title %}About — GDELT Monitor{% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/about.css?v=4">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/about.css?v=5">
+<link rel="stylesheet" href="/static/css/reading.css?v=1">{% endblock %}
+{% block theme_toggle %}{% endblock %}
 {% block content %}
 
-<h1>About GDELT Monitor</h1>
-<p class="subtitle">Read the latest world news, catch up on a day you missed and follow each story back to its sources.</p>
+{% set section = 'about' %}
+{% include '_reader_header.html' %}
 
-<h2>How to read the dashboard</h2>
-<p><a href="/">Latest</a> opens the most recent AI briefing. It highlights important stories and compares them with earlier coverage when a recent briefing is available. Check the generation time to see how current it is.</p>
+<div class="page-head">
+  <h1>About GDELT Monitor</h1>
+  <p class="subtitle">Read the latest world news, catch up on a day you missed and follow each story back to its sources.</p>
+</div>
+<nav class="section-nav" aria-label="On this page">
+  <a href="#dashboard">Using the dashboard</a>
+  <a href="#sources">Sources</a>
+  {% if view_groups %}<a href="#topic-list">Topics</a>{% endif %}
+  <a href="#privacy">Privacy</a>
+  <a href="#note">Leave a note</a>
+</nav>
+
+<main class="reader-prose">
+<h2 id="dashboard">Using the dashboard</h2>
+<h3>Main Stories</h3>
+<p><a href="/">Main Stories</a> shows the latest saved AI briefing. It highlights important stories and compares them with earlier coverage when a recent briefing is available. Check the generation time to see how current it is.</p>
+<h3>Under the Radar</h3>
+<p>On selected topics, Under the Radar lists stories with little coverage that Main Stories may have missed. Low coverage says nothing about whether a story is verified or important.</p>
+<h3>Daily Recap</h3>
 <p>Choose <em>Daily Recap</em> for a completed day in UTC, or browse the <a href="/daily">recap archive</a>. Follow the numbered citations to check the reporting behind a claim. AI summaries can miss details or get them wrong.</p>
-<p>Open <em>Articles</em> to explore the reporting. <em>Top stories</em> groups related reports. <em>Everything</em> lists individual articles by the time GDELT found them. The date, language and search controls apply to the articles. Each briefing has its own coverage period.</p>
+<h3>Source articles</h3>
+<p>Open <em>Source articles</em> to explore the reporting. <em>Top stories</em> groups related reports. <em>Everything</em> lists individual articles by the time GDELT found them. The date, language and search controls apply to the articles. Each briefing has its own coverage period.</p>
+<h3>Topics and reading settings</h3>
+<p>The Topics panel shows what each topic covers and which are moving. Star a topic to keep it under <em>Following</em>. <em>Aa</em> changes the page colour, reading font and text size. Stars and reading settings are saved in your browser.</p>
 
-<h2>Where the news comes from</h2>
+<h2 id="sources">Where the news comes from</h2>
 <p>We check the <a href="https://www.gdeltproject.org/">GDELT Project</a> for new data every 15 minutes. The reading feed comes from its Global Article List. Publication, discovery by GDELT and the next scheduled briefing can be hours apart.</p>
 <p>We find potential topic matches using keywords and similarity in meaning. An AI judge reviews many of these matches. Articles can also appear on a keyword match alone, including while review is pending. Signed-in readers can create their own keyword or semantic topics.</p>
 {% if eval_pills %}
@@ -20,7 +42,7 @@
 <p>Topic relevance measurements are temporarily unavailable.</p>
 {% endif %}
 {% if view_groups %}
-<h2>{{ n_views }} curated topics</h2>
+<h2 id="topic-list">{{ n_views }} curated topics</h2>
 <ul>
 {% for group, views in view_groups.items() %}
   <li><strong>{{ group }}</strong> — {% for view in views %}<a href="/?view={{ view.id }}">{{ view.name }}</a>{{ ", " if not loop.last }}{% endfor %}</li>
@@ -54,7 +76,7 @@
 <h2>Support it</h2>
 <p>GDELT Monitor is free to read. The hardware sits in my house and the AI bills are mine — if the site helped you follow a story, you can <a href="https://ko-fi.com/gdeltmonitor" target="_blank" rel="noopener">leave a tip on Ko-fi</a>. Tips go straight to server and model costs.</p>
 
-<h2>Leave a note</h2>
+<h2 id="note">Leave a note</h2>
 <p>Tell me what worked, what broke or what you’d like to see. I receive your note and any contact details you include. The site stores these with the time, your browser user agent and a daily IP hash used to limit spam.</p>
 <form id="noteForm" class="note-form" autocomplete="off">
   <textarea id="noteText" aria-label="Your note" maxlength="2000" rows="4" required
@@ -97,9 +119,11 @@ document.getElementById('noteForm').addEventListener('submit', async function (e
   }
 });
 </script>
+</main>
 
 <footer>
   <a href="/">Back to dashboard</a> · Data from <a href="https://www.gdeltproject.org" target="_blank">GDELT Project</a>
 </footer>
 
 {% endblock %}
+{% block scripts %}<script src="/static/js/reading.js?v=1"></script>{% endblock %}

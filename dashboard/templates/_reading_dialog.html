@@ -1,0 +1,25 @@
+<dialog id="readingDialog" class="reading-dialog" aria-labelledby="readingTitle">
+  <div class="reading-head">
+    <h2 id="readingTitle">Reading settings</h2>
+    <button type="button" id="readingClose">Close</button>
+  </div>
+  <fieldset>
+    <legend>Page</legend>
+    <label class="swatch swatch-paper"><input type="radio" name="readingTheme" value="paper"><span aria-hidden="true">Aa</span> Paper</label>
+    <label class="swatch swatch-sepia"><input type="radio" name="readingTheme" value="sepia"><span aria-hidden="true">Aa</span> Sepia</label>
+    <label class="swatch swatch-night"><input type="radio" name="readingTheme" value="night"><span aria-hidden="true">Aa</span> Night</label>
+  </fieldset>
+  <fieldset>
+    <legend>Reading font</legend>
+    <label><input type="radio" name="readingFont" value="serif"> Serif</label>
+    <label><input type="radio" name="readingFont" value="sans"> Sans</label>
+  </fieldset>
+  <fieldset>
+    <legend>Text size</legend>
+    <label><input type="radio" name="readingSize" value="small"> Small</label>
+    <label><input type="radio" name="readingSize" value="standard"> Standard</label>
+    <label><input type="radio" name="readingSize" value="large"> Large</label>
+  </fieldset>
+  <p class="reading-sample">Briefings and article summaries will read like this: a clear line, with room to follow the story.</p>
+  <button type="button" id="readingReset">Reset</button>
+</dialog>

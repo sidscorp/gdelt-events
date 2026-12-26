@@ -5,37 +5,59 @@
 <link rel="canonical" href="{{ canonical }}">
 {% endblock %}
 {% block page_css %}
-<link rel="stylesheet" href="/static/css/about.css?v=4">
-<link rel="stylesheet" href="/static/css/daily.css?v=1">
+<link rel="stylesheet" href="/static/css/about.css?v=5">
+<link rel="stylesheet" href="/static/css/daily.css?v=2">
+<link rel="stylesheet" href="/static/css/reading.css?v=1">
 {% endblock %}
+{% block theme_toggle %}{% endblock %}
 {% block content %}
+{% set section = 'daily' %}
+{% include '_reader_header.html' %}
 
-<p class="recap-kicker"><a href="/">GDELT Monitor</a></p>
-<h1>Daily Recaps</h1>
-<p class="subtitle">
-  {% if selected is not none %}{{ view_label }}{% else %}All topics{% endif %} &middot; Each recap covers one completed day in UTC.
-</p>
+<main class="archive">
+<div class="page-head">
+  <h1>Daily Recaps</h1>
+  <p class="subtitle">Each recap covers one completed day, 00:00–23:59 UTC.</p>
+</div>
 
-<p class="recap-filter">
-  View:
-  <a href="/daily"{% if selected is none %} class="active"{% endif %}>All</a>
-  {% for v in views %}
-  <a href="/daily?view={{ v.id }}"{% if selected == v.id %} class="active"{% endif %}>{{ v.name }}</a>
-  {% endfor %}
-</p>
+<div class="archive-bar">
+  <form class="archive-filter" method="get" action="/daily">
+    <label for="recapView">Topic</label>
+    <select id="recapView" name="view">
+      {% if selected is none or selected not in views|map(attribute='id')|list %}<option selected disabled>Choose a topic</option>{% endif %}
+      {% for v in views %}<option value="{{ v.id }}"{% if selected == v.id %} selected{% endif %}>{{ v.name }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit">Show</button>
+  </form>
+  <a href="/daily"{% if selected is none %} aria-current="true"{% endif %}>All topics</a>
+</div>
 
 {% if days %}
-<ul class="recap-list">
+<p class="recap-note">{% if selected is not none %}{{ view_label }} &middot; {% endif %}{{ total }} recap{{ '' if total == 1 else 's' }} across {{ date_count }} date{{ '' if date_count == 1 else 's' }} on this page. Counts show selected stories, not source articles.</p>
+{% macro recap_link(v, label) -%}
+<a class="recap-view-link" href="{{ v.href }}"><span>{{ label }}</span>{% if v.article_count %} <span class="recap-count">{{ v.article_count }} {{ 'story' if v.article_count == 1 else 'stories' }}</span>{% endif %}</a>
+{%- endmacro %}
+<ol class="recap-days">
   {% for day in days %}
   <li>
-    <a href="{{ day.href }}">{{ day.date }}</a>
-    <span class="recap-list-meta">
-      {% for v in day.views %}<a class="recap-view-link" href="{{ v.href }}">{{ v.label }}{% if v.article_count %} ({{ v.article_count }}){% endif %}</a>{% if not loop.last %} &middot; {% endif %}{% endfor %}
-    </span>
+    <h2><time datetime="{{ day.date }}">{{ day.label }}</time></h2>
+    {% if selected is not none or day.views|length == 1 %}
+      {% for v in day.views %}<p class="recap-direct">{{ recap_link(v, v.label) }}</p>{% endfor %}
+    {% else %}
+      {% set topics = day.views|rejectattr('view', 'equalto', '')|list %}
+      {% for v in day.views if not v.view %}<p class="recap-direct">{{ recap_link(v, v.label) }}</p>{% endfor %}
+      <details{% if loop.first %} open{% endif %}>
+        <summary>{{ topics|length }} topic recap{{ '' if topics|length == 1 else 's' }}</summary>
+        <ul class="recap-topics">
+          {% for v in topics %}<li>{{ recap_link(v, v.label) }}</li>
+          {% endfor %}
+        </ul>
+      </details>
+    {% endif %}
   </li>
   {% endfor %}
-</ul>
-<p class="recap-note">Showing {{ total }} recap{{ '' if total == 1 else 's' }} across {{ date_count }} date{{ '' if date_count == 1 else 's' }}. Numbers in parentheses count selected stories.</p>
+</ol>
 {% if has_more and next_before %}
 <p class="recap-more"><a href="/daily?{% if selected is not none %}view={{ view_id }}&amp;{% endif %}before={{ next_before }}">Older recaps &rarr;</a></p>
 {% endif %}
@@ -44,5 +66,7 @@
   <p>No recaps are available here yet. <a href="/">Read the latest news</a>.</p>
 </div>
 {% endif %}
+</main>
 
 {% endblock %}
+{% block scripts %}<script src="/static/js/reading.js?v=1"></script>{% endblock %}

@@ -406,6 +406,54 @@ def test_twenty_views_on_one_date_is_one_archive_date(users_db, client):
     assert page.count("2026-11-19") >= 1
 
 
+def _days(page):
+    """The archive's date rows, newest first."""
+    return page.split('<ol class="recap-days">')[1].split("</ol>")[0].split("<time ")[1:]
+
+
+def test_day_without_a_global_recap_offers_only_named_topic_links(users_db, client):
+    for view in ("europe", "asia"):
+        seed_daily(users_db, view=view, date="2026-11-20")
+    seed_daily(users_db, view="_all", date="2026-11-19")
+    seed_daily(users_db, view="europe", date="2026-11-19")
+    newest, older = _days(client.get("/daily").get_data(as_text=True))
+
+    assert newest.startswith('datetime="2026-11-20">Friday, November 20, 2026</time>')
+    assert 'href="/daily/2026-11-20"' not in newest
+    assert "Global News" not in newest and "Europe" in newest and "Asia" in newest
+    assert "<details open>" in newest and "2 topic recaps" in newest
+    assert "<details>" in older and "1 topic recap<" in older
+    # The global recap is visible without opening anything.
+    assert older.index('href="/daily/2026-11-19"') < older.index("<details>")
+    assert older.count('class="recap-view-link"') == 2
+
+
+def test_archive_selector_separates_all_topics_from_global(users_db, client):
+    _seed_three_views(users_db)
+
+    every = client.get("/daily").get_data(as_text=True)
+    assert "<option selected disabled>Choose a topic</option>" in every
+    assert '<option value="">Global</option>' in every
+    assert "<details open>" in every
+
+    only_global = client.get("/daily?view=").get_data(as_text=True)
+    assert '<option value="" selected>Global</option>' in only_global
+    assert "Choose a topic" not in only_global and "<details" not in only_global
+    assert only_global.count('class="recap-view-link"') == 1
+
+    europe = client.get("/daily?view=europe").get_data(as_text=True)
+    assert '<option value="europe" selected>Europe</option>' in europe
+    assert "<details" not in europe and europe.count('class="recap-view-link"') == 1
+
+
+def test_recap_page_does_not_repeat_the_masthead_title(users_db, client):
+    seed_daily(users_db, text=f"## Global News — Daily Recap, {COMPLETED}\n\n### New\n\nA day.")
+    page = client.get(f"/daily/{COMPLETED}").get_data(as_text=True)
+    body = page.split('<div class="recap-body">')[1].split('<div class="recap-foot">')[0]
+    assert "Daily Recap" not in body
+    assert "New</h4>" in body and "A day." in body
+
+
 # ---------------------------------------------------------------------------
 # Per-view archive: the row fetch must honor the same view predicate as dates
 # ---------------------------------------------------------------------------

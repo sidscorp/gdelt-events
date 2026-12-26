@@ -12,7 +12,8 @@ const ORIGIN = 'https://gdeltmonitor.com';
 const read = file => fs.readFileSync(path.join(DASH, file), 'utf8').replace(/^\uFEFF/, '');
 
 function fixture() {
-  const index = read('templates/index.html');
+  const index = read('templates/index.html')
+    .replace("{% include '_reading_dialog.html' %}", () => read('templates/_reading_dialog.html'));
   const block = name => index.match(new RegExp(`{% block ${name} %}([\\s\\S]*?){% endblock %}`))[1];
   return read('templates/base.html')
     .replace(/{% block theme_toggle %}[\s\S]*?{% endblock %}/, '')

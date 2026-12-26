@@ -1,51 +1,155 @@
-/* about.css — page-specific styles for the About page (tokens/reset in base.css). */
-body { max-width: 640px; margin: 60px auto; padding: 0 1.5rem; line-height: 1.7; }
-h1 { font-size: 1.6rem; margin-bottom: 0.3rem; }
-h2 { font-size: 1.1rem; margin-top: 2rem; margin-bottom: 0.5rem; color: var(--text); }
-h3 { font-size: 1rem; margin: 1.25rem 0 .4rem; }
+/* about.css — shared shell for About, Methodology and Daily Recap pages.
+   Palette matches the dashboard; base.css holds the reset, reading.css the
+   Aa dialog and Sepia. */
+body {
+  --font-ui: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --text: #201e1b;
+  --text-secondary: #494741;
+  --text-tertiary: #625e57;
+  --accent-brand: #98400c;
+  --accent-soft: #faebdd;
+  --bg: #faf9f6;
+  --bg-hover: #f1efe9;
+  --border: #d9d6ce;
+  --control-border: #8a857b;
+  --focus: #065fbe;
+  --control-height: 2.75rem;
+  max-width: 68rem;
+  margin: 0 auto;
+  padding: 0 max(1.25rem, env(safe-area-inset-right))
+    3rem max(1.25rem, env(safe-area-inset-left));
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+body.dark {
+  --text-secondary: #d3cec7;
+  --text-tertiary: #bab6af;
+  --accent-brand: #ffb471;
+  --accent-soft: #402d1e;
+  --control-border: #8d857b;
+  --focus: #83c7ff;
+}
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+a { color: var(--accent-brand); text-underline-offset: .16em; }
 p { margin-bottom: 1rem; }
-.subtitle { color: var(--text-secondary); margin-bottom: 1.5rem; }
-ol, ul:not([class]) { margin: 0 0 1rem 1.3rem; }
-ol li + li, ul:not([class]) li + li { margin-top: .35rem; }
+
+.reader-header {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  grid-template-areas: "brand nav aa";
+  align-items: center;
+  gap: .25rem 1.25rem;
+  padding: 1rem 0 .7rem;
+  border-bottom: 2px solid var(--text);
+  font-family: var(--font-ui);
+}
+.reader-brand {
+  grid-area: brand;
+  color: var(--text);
+  font-size: 1.6rem;
+  font-weight: 700;
+  letter-spacing: -.045em;
+  line-height: 1.15;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.reader-brand img { width: 1.13em; height: auto; margin-right: .32em; vertical-align: -.15em; }
+.reader-brand span { color: var(--accent-brand); }
+.reader-header nav { grid-area: nav; display: flex; flex-wrap: wrap; gap: 0 1.1rem; }
+.reader-header nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  color: var(--text-secondary);
+  font-size: .9rem;
+  text-decoration: none;
+  border-bottom: 3px solid transparent;
+  white-space: nowrap;
+}
+.reader-header nav a:hover { color: var(--accent-brand); }
+.reader-header nav a[aria-current] { color: var(--accent-brand); border-color: currentColor; font-weight: 600; }
+.nav-extra { white-space: pre; }
+.theme-toggle, .archive-filter button {
+  min-height: var(--control-height);
+  min-width: var(--control-height);
+  padding: .35rem .8rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  font: 600 .9rem var(--font-ui);
+  cursor: pointer;
+}
+.theme-toggle { grid-area: aa; }
+.theme-toggle[hidden] { display: none; }
+
+.page-head { margin: 1.75rem 0 1.25rem; padding-bottom: .9rem; border-bottom: 1px solid var(--accent-brand); }
+h1 { font-size: clamp(1.8rem, 5vw, 2.6rem); line-height: 1.15; letter-spacing: -.025em; text-wrap: balance; }
+.subtitle { margin: .4rem 0 0; color: var(--text-secondary); max-width: 62ch; }
+.section-nav { display: flex; flex-wrap: wrap; gap: 0 1.1rem; margin-bottom: 1rem; font: .875rem var(--font-ui); }
+.section-nav a { display: inline-flex; align-items: center; min-height: var(--control-height); }
+
+.reading-head h2 { margin: 0; padding: 0; border: 0; }
+.reader-prose { max-width: 70ch; font-size: calc(1.0625rem * var(--read-scale, 1)); }
+.recap-page { max-width: 70ch; }
+body.reading-sans :is(.reader-prose, .recap-body) { font-family: "Avenir Next", Verdana, sans-serif; }
+h2 {
+  margin: 2.25rem 0 .75rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+  font-size: 1.4em;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+h3 { margin: 1.4rem 0 .4rem; font-size: 1.1em; line-height: 1.3; }
+.reader-prose > h2:first-child { margin-top: 0; border-top: 0; }
+h2, h3 { scroll-margin-top: 1rem; }
+ol, ul:not([class]) { margin: 0 0 1rem 1.4rem; }
+ol li + li, ul:not([class]) li + li { margin-top: .4rem; }
+li::marker { color: var(--accent-brand); }
 details { margin-bottom: 1rem; }
 summary { cursor: pointer; font-weight: 600; }
 .topic-results { overflow-x: auto; margin-bottom: 1.5rem; }
-.topic-results table { width: 100%; border-collapse: collapse; font-size: .9rem; }
-.topic-results th, .topic-results td { padding: .45rem; border-bottom: 1px solid var(--border); }
+.topic-results table { width: 100%; border-collapse: collapse; font: .85em var(--font-ui); overflow-wrap: normal; }
+.topic-results th, .topic-results td { padding: .45rem .35rem; border-bottom: 1px solid var(--border); }
 .topic-results th { text-align: left; }
 .topic-results td, .topic-results th:not(:first-child) { text-align: right; white-space: nowrap; }
-.tech-list { list-style: none; padding: 0; }
-.tech-list li { font-size: .9rem; padding: .35rem 0; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 1rem; }
+.tech-list { list-style: none; padding: 0; margin-bottom: 1rem; }
+.tech-list li { font-size: .9em; padding: .35rem 0; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 1rem; }
 .tech-list li span:first-child { font-weight: 600; }
 .tech-list li span:last-child { color: var(--text-secondary); text-align: right; overflow-wrap: anywhere; }
-@media (max-width: 480px) {
-  body { margin: 2.5rem auto; padding: 0 1rem; }
+@media (max-width: 40rem) {
+  .reader-header { grid-template-columns: 1fr auto; grid-template-areas: "brand aa" "nav nav"; }
+  .reader-header nav { justify-content: space-between; gap: 0 .75rem; }
   .tech-list li { display: grid; gap: .1rem; }
   .tech-list li span:last-child { text-align: left; }
 }
-a { color: var(--text); }
-footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--border); font-size: 0.75rem; color: var(--text-tertiary); }
+@media (max-width: 23rem) {
+  body { padding-inline: .875rem; }
+  .reader-brand { font-size: 1.35rem; }
+  .reader-header nav a { font-size: .8125rem; }
+  .nav-extra { display: none; }
+}
+footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--border); font: .8125rem var(--font-ui); color: var(--text-tertiary); }
 
 /* Built-by note + the visitor note box. */
-.ai-note { font-size: 0.82rem; color: var(--text-secondary); font-style: italic; }
+.ai-note { font-size: .9em; color: var(--text-secondary); font-style: italic; }
 .note-form { display: flex; flex-direction: column; gap: 0.6rem; margin-bottom: 1rem; }
 .note-form textarea, .note-form input[type="text"] {
-  font-family: inherit; font-size: 0.86rem; padding: 0.6rem 0.7rem; width: 100%;
+  font-family: var(--font-ui); font-size: 1rem; padding: 0.6rem 0.7rem; width: 100%;
   background: var(--surface); color: var(--text); border-radius: var(--radius-sm);
-  border: 1px solid var(--border); resize: vertical;
+  border: 1px solid var(--control-border); resize: vertical;
 }
-.note-form textarea:focus, .note-form input[type="text"]:focus {
-  outline: none; border-color: var(--accent-brand);
-}
+.note-form textarea:focus, .note-form input[type="text"]:focus { border-color: var(--accent-brand); }
 .note-form button {
-  align-self: flex-start; font-family: inherit; font-size: 0.82rem; cursor: pointer;
-  padding: 0.4rem 1.1rem; border-radius: var(--radius-sm);
+  align-self: flex-start; min-height: var(--control-height); font-family: var(--font-ui);
+  font-size: .9rem; cursor: pointer; padding: 0.4rem 1.1rem; border-radius: var(--radius-sm);
   border: 1px solid var(--accent-brand); background: none; color: var(--accent-brand);
 }
 .note-form button:hover:not(:disabled) { background: var(--accent-soft); }
 .note-form button:disabled { opacity: 0.5; cursor: default; }
-.note-status { font-size: 0.78rem; color: var(--text-tertiary); }
-.note-thanks { font-size: 0.88rem; color: var(--accent-brand); }
+.note-status { font: .8125rem var(--font-ui); color: var(--text-tertiary); }
+.note-thanks { font-size: 1em; color: var(--accent-brand); }
 /* Honeypot: off-screen rather than display:none, which some bots skip. */
 .hp { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
 

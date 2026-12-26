@@ -155,6 +155,7 @@ def test_fresh_now_reports_its_generation_baseline_and_next_run(users_db, client
     """A fresh Now must carry its real generation time, the baseline it changed
     from, and the next cadence slot — observations, not promises."""
     generated_at = _utc(timedelta(minutes=-10))
+    baseline = _utc(timedelta(hours=-3, minutes=-10))
     _seed_cache(users_db, "now:_all", generated_at, "## Global News — Now\n\n### Newly discovered\n- x [1]")
     con = sqlite3.connect(users_db)
     con.execute("INSERT INTO briefing_cache (cache_key, briefing, article_count, generated_at, "
@@ -162,7 +163,7 @@ def test_fresh_now_reports_its_generation_baseline_and_next_run(users_db, client
                 "('now:_all', '## Global News — Now\n\n### Newly discovered\n- x [1]', 1, ?, ?, ?, 'now') "
                 "ON CONFLICT(cache_key) DO UPDATE SET meta_json=excluded.meta_json",
                 (generated_at, json.dumps([{"n": 1, "title": "A source", "link": "https://example.org"}]),
-                 json.dumps({"baseline_generated_at": _utc(timedelta(hours=-3, minutes=-10)),
+                 json.dumps({"baseline_generated_at": baseline,
                              "delta_mode": "since", "delta_comprehensive": True,
                              "quiet": False, "counts": {"new": 1, "material": 0, "continuing": 0}})))
     con.commit()
@@ -171,7 +172,7 @@ def test_fresh_now_reports_its_generation_baseline_and_next_run(users_db, client
     body = client.get("/api/now?view=&hours=24").json
 
     assert body["generated_at"] == generated_at
-    assert body["baseline_generated_at"] == _utc(timedelta(hours=-3, minutes=-10))
+    assert body["baseline_generated_at"] == baseline
     assert body["delta_mode"] == "since"
     assert body["delta_comprehensive"] is True
     assert body["next_eligible_at"], "Now must report the next cadence slot"

@@ -193,6 +193,9 @@ def open_duck_ro(path=DUCK, temp_dir=TMPDIR):
     # later query on the connection. This is a documented db.py gotcha; do not drop it.
     os.makedirs(temp_dir, exist_ok=True)
     con.execute("SET temp_directory=?", [str(temp_dir)])
+    # The scan shares a host with ingest and the dashboard.
+    con.execute("SET threads=2")
+    con.execute("SET memory_limit='1500MB'")
     return con
 
 
@@ -445,6 +448,18 @@ DDL = [
 ]
 
 
+def _insert_columns(con, table, rows):
+    """Bulk insert, one typed list per column. `table` must be a constant of this module."""
+    if not rows:
+        return
+    # Cast explicitly: a column that is all NULL or all empty lists has no type to infer.
+    types = [r[0] for r in con.execute(
+        "SELECT data_type FROM information_schema.columns WHERE table_name=? "
+        "ORDER BY ordinal_position", [table]).fetchall()]
+    columns = [list(column) for column in zip(*rows)]
+    con.execute(f"INSERT INTO {table} SELECT " + ",".join(f"unnest(?::{t}[])" for t in types), columns)
+
+
 def write(entities, aliases, report, path=ENTDB):
     """One short write burst into the registry's own database file (see WHY A SEPARATE DATABASE
     FILE). The read-only connection to gdelt.duckdb is already closed by now."""
@@ -463,10 +478,8 @@ def write(entities, aliases, report, path=ENTDB):
         con.execute("BEGIN TRANSACTION")
         for stmt in DDL:
             con.execute(stmt)
-        con.executemany(
-            "INSERT INTO entity_registry VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ent_rows)
-        con.executemany(
-            "INSERT INTO entity_alias VALUES (?,?,?,?,?,?,?,?,?)", ali_rows)
+        _insert_columns(con, "entity_registry", ent_rows)
+        _insert_columns(con, "entity_alias", ali_rows)
         con.execute("INSERT INTO entity_build_log VALUES (?,?,?)",
                     (ts, BUILD_VERSION, json.dumps(report)))
         con.execute("CREATE INDEX IF NOT EXISTS ix_alias_norm ON entity_alias(norm_alias)")

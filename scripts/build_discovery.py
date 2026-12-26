@@ -319,6 +319,8 @@ def refresh_registry(data_dir, staging_dir=None):
     if empty:
         raise RuntimeError(f"registry inputs look incomplete (zero {', '.join(empty)}); "
                            "previous registry left in place")
+    if not any(e.cik and e.live and e.tickers for e in entities.values()):
+        raise RuntimeError("no live ticker data; previous registry left in place")
     with tempfile.TemporaryDirectory(dir=staging_dir or root, prefix="registry-") as staging:
         temporary = Path(staging) / "registry.duckdb"
         entity_registry.write(entities, aliases, report, path=str(temporary))

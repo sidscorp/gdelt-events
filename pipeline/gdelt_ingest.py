@@ -68,6 +68,7 @@ DISCOVERY_MIN_BUDGET_S = 90
 DISCOVERY_REGISTRY_TIMEOUT_S = 120
 DISCOVERY_REGISTRY_MIN_BUDGET_S = 300
 DISCOVERY_REGISTRY_MAX_AGE_S = 24 * 3600
+DISCOVERY_REGISTRY_RETRY_S = 3600
 DEFER_EXIT_CODE = 3  # non-zero: a deferral is not success (see #42)
 
 
@@ -224,7 +225,7 @@ def _discovery_budget(cycle_started: float) -> int:
     return int(INGEST_CYCLE_TARGET_S - (time.monotonic() - cycle_started) - 15)
 
 
-def _run_discovery_worker(flag: str, timeout: int) -> None:
+def _run_discovery_worker(flag: str, timeout: int) -> bool:
     """One bounded run of the discovery builder. Never fails the ingest cycle."""
     log = logging.getLogger("gdelt_ingest")
     started = time.monotonic()
@@ -244,6 +245,8 @@ def _run_discovery_worker(flag: str, timeout: int) -> None:
         log.exception("Discovery refresh failed (non-fatal) %s", flag)
     else:
         log.info("Discovery %s complete in %.1fs", flag, time.monotonic() - started)
+        return True
+    return False
 
 
 def _refresh_discovery(cycle_started: float) -> None:
@@ -252,11 +255,21 @@ def _refresh_discovery(cycle_started: float) -> None:
     try:
         if not (DATA_DIR / "discovery.sqlite3").is_file():
             return
+    except Exception:
+        log.exception("Discovery index check failed (non-fatal)")
+        return
+    try:
         registry = DATA_DIR / "discovery-companies.duckdb"
+        # Present and recent after an attempt that did not succeed.
+        retry = DATA_DIR / "discovery-registry.retry"
         if (registry.is_file()
                 and time.time() - registry.stat().st_mtime > DISCOVERY_REGISTRY_MAX_AGE_S
-                and _discovery_budget(cycle_started) >= DISCOVERY_REGISTRY_MIN_BUDGET_S):
-            _run_discovery_worker("--refresh-registry", DISCOVERY_REGISTRY_TIMEOUT_S)
+                and _discovery_budget(cycle_started) >= DISCOVERY_REGISTRY_MIN_BUDGET_S
+                and not (retry.exists()
+                         and time.time() - retry.stat().st_mtime < DISCOVERY_REGISTRY_RETRY_S)):
+            retry.touch()
+            if _run_discovery_worker("--refresh-registry", DISCOVERY_REGISTRY_TIMEOUT_S):
+                retry.unlink(missing_ok=True)
     except Exception:
         log.exception("Discovery registry check failed (non-fatal)")
 

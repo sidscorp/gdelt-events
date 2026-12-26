@@ -680,7 +680,7 @@ def test_registry_refresh_writes_only_discoverys_own_file(client, tmp_path):
     assert run_builder(tmp_path, "--refresh-registry", "--if-changed").returncode == 2
 
 
-@pytest.mark.parametrize("damage", ["empty SEC", "unreadable SEC", "missing column"])
+@pytest.mark.parametrize("damage", ["empty SEC", "unreadable SEC", "missing column", "no tickers"])
 def test_failed_registry_refresh_keeps_the_last_good_file(tmp_path, damage):
     make_data(tmp_path)
     make_registry_inputs(tmp_path)
@@ -692,9 +692,13 @@ def test_failed_registry_refresh_keeps_the_last_good_file(tmp_path, damage):
             con.execute("DELETE FROM companies")
     elif damage == "unreadable SEC":
         (tmp_path / "sec.db").write_bytes(b"not a database" * 100)
-    else:
+    elif damage == "missing column":
         with duckdb.connect(str(tmp_path / "gdelt.duckdb")) as con:
             con.execute("ALTER TABLE gkg DROP COLUMN V1ORGANIZATIONS")
+    else:
+        with closing(sqlite3.connect(tmp_path / "sec.db")) as con, con:
+            con.execute("DELETE FROM tickers")
+            con.execute("UPDATE companies SET ticker=NULL")
     assert run_builder(tmp_path, "--refresh-registry").returncode != 0
     assert own.read_bytes() == good
     assert not list(tmp_path.glob("registry-*"))
@@ -715,6 +719,113 @@ def test_interrupted_registry_write_keeps_the_previous_tables(tmp_path, monkeypa
     with duckdb.connect(path, read_only=True) as con:
         assert con.execute("SELECT count(*) FROM entity_registry").fetchone()[0] == len(entities)
         assert con.execute("SELECT count(*) FROM entity_alias").fetchone()[0] == len(aliases)
+
+
+def test_bulk_insert_keeps_every_column_per_entity(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from pipeline import entity_registry
+
+    def entity(entity_id, **values):
+        return entity_registry.Entity(**{
+            "entity_id": entity_id, "tickers": [], "fda_firm_ids": [], "alt_names": [],
+            "sources": [], "live": False, **values})
+
+    entities = {e.entity_id: e for e in [
+        entity("sec:1", canonical_name="Alpha", norm_name="ALPHA", cik=1, tickers=["AA", "AAB"],
+               exchange="NYSE", sic="3711", sic_description="Autos", fda_firm_ids=[5, 6],
+               device_classes="2", medical_specialties="CV", alt_names=["Alpha Co"],
+               last_filing="2026-09-30", live=True, sources=["sec", "fda"],
+               match_tier="T1_NAME_SINGLE", confidence=1.0),
+        entity("fda:9", canonical_name="Beta", norm_name="BETA", fda_firm_ids=[9], sources=["fda"],
+               confidence=0.5),
+        entity("sec:3", canonical_name="Gamma", norm_name="GAMMA", cik=3, confidence=0.9),
+    ]}
+    aliases = [dict(entity_id=i, alias=n, norm_alias=n.upper(), alias_source="sec_name", tier="T1",
+                    auto_join=auto, confidence=c, gkg_mentions=m)
+               for i, n, auto, c, m in [("sec:1", "Alpha", True, 0.95, 12), ("fda:9", "Beta", False, 0.3, 0)]]
+    report = {"built_at": "2026-12-20T04:05:06"}
+    path = str(tmp_path / "registry.duckdb")
+    entity_registry.write(entities, aliases, report, path=path)
+
+    fields = [f for f in entity_registry.Entity.__slots__]
+    with duckdb.connect(path, read_only=True) as con:
+        stored = {row[0]: dict(zip(fields, row)) for row in con.execute(
+            f"SELECT {','.join(fields)} FROM entity_registry").fetchall()}
+        extra = con.execute("SELECT DISTINCT domains,CAST(built_at AS VARCHAR) FROM entity_registry").fetchall()
+        saved = con.execute("SELECT entity_id,alias,norm_alias,alias_source,tier,auto_join,confidence,"
+                            "gkg_mentions FROM entity_alias ORDER BY entity_id").fetchall()
+    assert stored == {i: {f: getattr(e, f) for f in fields} for i, e in entities.items()}
+    assert extra == [([], "2026-12-20 04:05:06")]
+    assert saved == sorted(tuple(a.values()) for a in aliases)
+
+    # Columns that are entirely NULL or empty still take their declared types.
+    bare = {"sec:4": entity("sec:4", canonical_name="Delta", norm_name="DELTA")}
+    entity_registry.write(bare, [], report, path=path)
+    with duckdb.connect(path, read_only=True) as con:
+        assert con.execute("SELECT entity_id,tickers,cik,exchange FROM entity_registry").fetchall() == [
+            ("sec:4", [], None, None)]
+        assert con.execute("SELECT count(*) FROM entity_alias").fetchone() == (0,)
+
+
+def test_ingest_waits_an_hour_after_a_failed_registry_refresh(tmp_path, monkeypatch, caplog):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from pipeline import gdelt_ingest as ingest
+
+    monkeypatch.setattr(ingest, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(ingest, "time", SimpleNamespace(monotonic=lambda: 100.0, time=time.time))
+    calls, failing = [], [True]
+
+    def worker(command, **kwargs):
+        flag = command[command.index("--staging-dir") - 1]
+        calls.append(flag)
+        if flag == "--refresh-registry" and failing[0]:
+            raise subprocess.CalledProcessError(1, "build", stderr=b"too slow")
+
+    monkeypatch.setattr(ingest.subprocess, "run", worker)
+    (tmp_path / "discovery.sqlite3").write_bytes(b"index")
+    registry = tmp_path / "discovery-companies.duckdb"
+    registry.write_bytes(b"registry")
+    day_old = time.time() - 25 * 3600
+    os.utime(registry, (day_old, day_old))
+    marker = tmp_path / "discovery-registry.retry"
+
+    ingest._refresh_discovery(0.0)
+    assert calls == ["--refresh-registry", "--if-changed"] and marker.exists()
+    calls.clear()
+    ingest._refresh_discovery(0.0)
+    assert calls == ["--if-changed"]
+
+    stale = time.time() - 3700
+    os.utime(marker, (stale, stale))
+    calls.clear()
+    failing[0] = False
+    ingest._refresh_discovery(0.0)
+    assert calls == ["--refresh-registry", "--if-changed"] and not marker.exists()
+
+
+def test_ingest_still_refreshes_the_index_when_the_registry_cannot_be_read(tmp_path, monkeypatch, caplog):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from pipeline import gdelt_ingest as ingest
+
+    class Guarded:
+        def __truediv__(self, name):
+            if name == "discovery-companies.duckdb":
+                raise PermissionError("denied")
+            return tmp_path / name
+
+        def __str__(self):
+            return str(tmp_path)
+
+        def __fspath__(self):
+            return str(tmp_path)
+
+    worker = Mock()
+    monkeypatch.setattr(ingest, "DATA_DIR", Guarded())
+    monkeypatch.setattr(ingest.subprocess, "run", worker)
+    (tmp_path / "discovery.sqlite3").write_bytes(b"index")
+    ingest._refresh_discovery(time.monotonic())
+    assert worker.call_count == 1 and "--if-changed" in worker.call_args.args[0]
+    assert "Discovery registry check failed (non-fatal)" in caplog.text
 
 
 def test_ingest_refreshes_an_old_registry_before_the_index(tmp_path, monkeypatch, caplog):

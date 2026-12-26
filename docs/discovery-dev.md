@@ -56,8 +56,8 @@ instead of the shared one.
 
 It is opt-in. Nothing creates it automatically. In order:
 
-1. Derive it by hand. This scans every GKG row and holds a read lock while it does, so run it when
-   no ingest is due, and note how long it takes:
+1. Derive it by hand. This scans every GKG row and holds a read lock while it does (two threads and
+   1500 MB at most), so run it when no ingest is due, and note how long it takes:
 
        python scripts/build_discovery.py --data-dir <dev data dir> --refresh-registry
 
@@ -67,12 +67,18 @@ It is opt-in. Nothing creates it automatically. In order:
 
 Once both `discovery.sqlite3` and the private registry exist, ingest re-derives the registry when it
 is more than 24 hours old and at least 300 seconds of the cycle remain, with a 120-second limit, then
-refreshes the index with whatever time is left. A failure is logged and keeps the last good file, and
-is tried again on a later cycle. **If the derivation takes longer than 120 seconds on the real data,
-every eligible cycle will try and fail**: check the manual timing first, and do not leave the private
-file in place if it is near the limit.
+refreshes the index with whatever time is left. A failure is logged, keeps the last good file and
+leaves a `discovery-registry.retry` marker in the data directory, which defers the next attempt for
+one hour; the index is still refreshed. **A derivation that takes longer than 120 seconds on the real
+data will keep failing hourly**: check the manual timing first, and do not leave the private file in
+place if it is near the limit.
 
-A refresh is refused if the SEC, FDA or GKG input comes up empty, or the new file does not validate.
+On an isolated Windows copy with full row counts, a preliminary run of the first version took
+119.19 s (57.7 s computing, about 61.5 s inserting). Inserts have since changed to bulk column
+inserts; that has not been re-timed there, so treat the headroom as unproven.
+
+A refresh is refused if the SEC, FDA or GKG input comes up empty, no live company has a ticker, or
+the new file does not validate.
 The registry date shown in the panel is when the registry was derived, not how current the SEC or FDA
 data behind it is.
 
@@ -82,7 +88,7 @@ stop all automatic refresh, move both `discovery-companies.duckdb` and `discover
 ## Measured on the development data
 
 A historical baseline: Dec 26, 2026, candidate `eb4c059`, Windows development machine, before the
-private registry existed. The registry derivation has not been timed on real data.
+private registry existed.
 
 | Check | Result |
 |---|---|

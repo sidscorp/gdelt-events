@@ -18,7 +18,7 @@ An event has a shareable permalink that gathers its reporting. This one, about a
 
 ![Event page for a story about a community center and a sober holiday season: coverage summary, daily count and outlets](docs/assets/event.png)
 
-Search in the Topics panel (development preview) matches consecutive words in recent headlines and summaries. Related topics, company suggestions and names are offered beside the results as explicit choices; your search is never rewritten.
+Search in the Topics panel (a gated preview, not enabled by default) matches consecutive words in recent headlines and summaries. Related topics, company suggestions and names are offered beside the results as explicit choices; your search is never rewritten.
 
 ![Searching the Topics panel for Hormuz: matching article count, related topics and recent coverage beside the briefing](docs/assets/discovery.png)
 
@@ -38,7 +38,7 @@ Search in the Topics panel (development preview) matches consecutive words in re
 
 Briefings are read from cache, with numbered citations back to sources. The configured model and briefing schedule are documented on [Methodology](https://gdeltmonitor.com/methodology).
 
-Development preview only: searching stories and names from the Topics panel needs an index of the latest 72 hours, built once by hand for a data directory and refreshed from then on. It is not enabled in production. See [docs/discovery-dev.md](docs/discovery-dev.md). Features described here may be ahead of the production site until released; [CHANGELOG.md](CHANGELOG.md) marks candidates.
+Gated preview: searching stories and names from the Topics panel is not enabled by default. It needs an index of the latest 72 hours, built once by hand for a data directory and refreshed from then on. See [docs/discovery-dev.md](docs/discovery-dev.md). Features described here may be ahead of the production site until released; [CHANGELOG.md](CHANGELOG.md) marks candidates.
 
 ## Documentation
 
@@ -47,7 +47,7 @@ Development preview only: searching stories and names from the Topics panel need
 | [/methodology](https://gdeltmonitor.com/methodology) | How stories are selected, ranked, summarized and measured |
 | [dashboard/PAGEVIEWS.md](dashboard/PAGEVIEWS.md) | What reader analytics records and for how long |
 | [docs/PUBLIC-FEEDS.md](docs/PUBLIC-FEEDS.md) | The official public-feeds sidecar |
-| [docs/discovery-dev.md](docs/discovery-dev.md) | Development preview of story and name search: build, refresh, limits, rollback |
+| [docs/discovery-dev.md](docs/discovery-dev.md) | Gated preview of story and name search: build, refresh, limits, rollback |
 | [tests/README.md](tests/README.md) | Test layers and how to run them |
 | [CHANGELOG.md](CHANGELOG.md) | Why each change was made and how it was verified |
 

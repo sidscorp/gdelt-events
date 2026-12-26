@@ -34,8 +34,10 @@ After that:
 - Ingest rebuilds it at the end of a cycle when the directory has an index and at least 90 seconds
   of the cycle remain (at most 180 seconds). A failure or deferral is logged, never fails ingest,
   and is retried next cycle.
-- The dev snapshot rebuild runs the builder again after swapping in a new slice. If that fails the
-  script exits non-zero and the previous index stays.
+- The dev snapshot rebuild runs the builder again after swapping in a new slice. Where the private
+  registry also exists, it re-derives that first. If either step fails the script exits non-zero
+  with the new slice in place; a failed derivation keeps the previous registry and still rebuilds
+  the index, and a failed index build keeps the previous index.
 - `--if-changed` skips the build when the database, entity registry and data version are unchanged.
 
 Each build reads DuckDB read-only, copies the 72-hour window into temporary tables, writes a new
@@ -73,9 +75,7 @@ one hour; the index is still refreshed. **A derivation that takes longer than 12
 data will keep failing hourly**: check the manual timing first, and do not leave the private file in
 place if it is near the limit.
 
-On an isolated Windows copy with full row counts, a preliminary run of the first version took
-119.19 s (57.7 s computing, about 61.5 s inserting). Inserts have since changed to bulk column
-inserts; that has not been re-timed there, so treat the headroom as unproven.
+Timings at full scale are below.
 
 A refresh is refused if the SEC, FDA or GKG input comes up empty, no live company has a ticker, or
 the new file does not validate.
@@ -84,6 +84,24 @@ data behind it is.
 
 To go back to the shared registry, move `discovery-companies.duckdb` aside and rebuild the index. To
 stop all automatic refresh, move both `discovery-companies.duckdb` and `discovery.sqlite3` aside.
+
+## Measured at full scale, isolated
+
+Dec 26, 2026, on an isolated Windows copy with full row counts, not on the development instance or
+production. The copy was a projected offline snapshot taken across two reads with the same data
+version. These figures are separate from the development baseline further down.
+
+| Check | Result |
+|---|---|
+| Private registry derivation | 65.3 s (the first version took 119.19 s) |
+| Index build | 69.9 s |
+| Indexed URLs | 328,105 |
+| Distinct company ids | 8,775 |
+| URL, name and kind rows | 590,889 |
+| HTTP requests during a reload, isolated waitress with 4 threads | 384 of 384 succeeded, median 83.8 ms, max 331.4 ms |
+
+The registry's companies and aliases were identical to the earlier derivation apart from timestamps.
+65.3 s is within the 120-second limit on that copy; a busy host can be slower.
 
 ## Measured on the development data
 

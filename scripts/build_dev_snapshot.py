@@ -195,12 +195,24 @@ def build(days, dry_run=False):
     if os.path.exists(os.path.join(DEV_DATA, "discovery.sqlite3")):
         builder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "build_discovery.py")
         # No timeout: this is an offline job, and abandoning a builder does not stop it.
+        registry_failed = False
+        # A private registry here opted this directory into re-deriving it from the new slice.
+        if os.path.exists(os.path.join(DEV_DATA, "discovery-companies.duckdb")):
+            try:
+                subprocess.run([sys.executable, "-X", "utf8", builder, "--data-dir", DEV_DATA,
+                                "--refresh-registry"], check=True)
+            except (OSError, subprocess.SubprocessError) as e:
+                log.error("new slice is in place but the company registry was not refreshed; "
+                          "the previous registry remains: %s", e)
+                registry_failed = True
         try:
             subprocess.run([sys.executable, "-X", "utf8", builder, "--data-dir", DEV_DATA,
                             "--if-changed"], check=True)
         except (OSError, subprocess.SubprocessError) as e:
             log.error("new slice is in place but the search index was not rebuilt; "
                       "the previous index remains: %s", e)
+            return 4
+        if registry_failed:
             return 4
 
     log.info("done in %.1fs, %d rows total", time.time() - t0, sum(counts.values()))

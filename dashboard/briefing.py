@@ -1632,7 +1632,7 @@ def _fetch_now_events(view_id):
     genuine development in a three-day-old story can be found. Nothing here
     decides recency; that is the deterministic classification's job.
     """
-    from articles import _window_events
+    from articles import _window_events, global_now_candidates
 
     con = get_db()
     if con is None:
@@ -1648,7 +1648,7 @@ def _fetch_now_events(view_id):
             view_desc = view.get("description", "") or view_desc
 
         seen = set()
-        for c in _window_events(con, view, cutoff):
+        for c in (_window_events(con, view, cutoff) if view_id else global_now_candidates(con, cutoff)):
             if len(events) >= BRIEFING_CANDIDATE_LIMIT:
                 break
             title = (c.get("title") or "").strip()

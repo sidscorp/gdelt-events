@@ -35,6 +35,29 @@ of the 25 runtime paths on a separate copy. See `docs/discovery-dev.md` for the 
 **Notes** — JS v57, dashboard CSS v53, service worker v82. No production scheduler run or release
 is implied. No account migrations. Keep the last known good registry and index together on rollback.
 
+## 2026-12-26 — Candidate: keep relevant stories in view between Now editions
+
+**What** — Global Now draws a wider candidate pool (240 clusters, 80 newest singles, up to 6 recent
+items per public topic) and shortlists 40. After an edition is checked, earlier supported stories and
+candidates approved again are shown dated and marked ongoing under "Still in focus". They fill the page
+up to 6 main stories (up to 12 new ones can still appear, with none carried), 10 are stored, and each
+is kept 24–168 hours from last coverage by feed. A story on that list also counts as already seen, so
+it cannot come back as new; one judged off-feed or below the significance floor is removed. Verified changes move to the top and
+are listed once; an empty change section is no longer printed.
+**Why** — With the relevance gates, live runs were often empty or showed one or two items, so the front
+page between editions was of little use.
+**How it was verified** — Pre-deployment checks: `tests/test_rolling_now.py` and the offline suite with
+synthetic data and a scripted model. No new live model generation; candidate query cost has not been
+measured on real data.
+**Files** — `dashboard/rolling_now.py`, `dashboard/articles.py`, `dashboard/briefing.py`,
+`dashboard/briefing_evidence.py`, `dashboard/routes/api_briefing.py`, `dashboard/routes/api_feed.py`,
+`pipeline/story_memory.py`, `dashboard/templates/methodology.html`, tests
+**Notes** — Carried stories never enter an edition's payload, change claims or publication memory, are
+not indexed again in story memory and are left out of Topics previews. An edition that only carries
+stories is stored as not quiet, with `context_only`. Full-text mode carries only previously checked
+text. Older cached editions seed nothing: the list builds from the first run after this. A story
+approved again with newer coverage can reappear after it had aged out.
+
 ## 2026-12-26 — Candidate: Now keeps only stories that are central, consequential and current
 
 **What** — The editor and the fact stage share a feed scope; the fact stage also returns relevance and

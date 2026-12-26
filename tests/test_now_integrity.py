@@ -404,7 +404,7 @@ def test_a_retitled_report_of_a_published_procedure_is_not_news(run, named):
     written = writer(item(1, "Ape gets heart device"))
     _, calls, (briefing, meta, _, _) = run([retold], picks(1), [dict(fact(1), prior_story=named)], written)
     assert "1. Florida chimpanzee receives pacemaker" in calls[1]
-    assert meta["quiet"] is (named == 1)
+    assert bool(meta.get("context_only")) is (named == 1)
 
 
 def test_memory_takes_the_time_and_wording_of_a_supported_update_only():
@@ -430,7 +430,7 @@ def test_memory_without_a_baseline_says_nothing_about_the_previous_briefing(run)
 
     seed()
     _, _, (briefing, _, _, _) = run([ferry], picks(1), [fact(1)])
-    assert "stories already briefed" in briefing and "previous briefing" not in briefing
+    assert "[ONGOING]" in briefing and "previous briefing" not in briefing and "[NEW]" not in briefing
     seed()
     _, _, (briefing, _, _, _) = run([story("x", "Paper mill announces closure of its second line")],
                                     picks(1), [fact(1)], writer(item(1, "Mill line closes")))
@@ -574,16 +574,15 @@ def test_only_repeats_is_a_quiet_edition_that_keeps_the_original_memory(run):
     events = [story("dredge", BASE, first=2)]
     response, calls, (briefing, meta, sources, _) = run(
         events, picks(1), [fact(1, change="New story not previously briefed")])
-    assert response.status_code == 200 and response.json["quiet"] and len(calls) == 2
-    assert "No verified new developments since the previous briefing." in briefing
-    assert "What changed" not in briefing and "[NEW]" not in briefing
-    assert meta["payload"]["what_matters_now"] == [] and not any(s["chosen"] for s in sources)
+    assert response.status_code == 200 and meta["context_only"] and len(calls) == 2
+    assert "[ONGOING]" in briefing and "What changed" not in briefing and "[NEW]" not in briefing
+    assert meta["payload"]["what_matters_now"] == [] and all(s["carried"] for s in sources if s["chosen"])
     assert meta["gate_rejections"] and meta["change_rejections"]
     original = meta["last_substantive"]["generated_at"]
     assert original == meta["baseline_generated_at"]
 
     _, _, (_, again, _, generated) = run(events, picks(1), [fact(1)])
-    assert again["quiet"] and again["last_substantive"]["generated_at"] == original != generated
+    assert again["context_only"] and again["last_substantive"]["generated_at"] == original != generated
     assert "latest_coverage" in again["last_substantive"]["published"][0]
     assert "last_substantive" not in again["last_substantive"]["published"][0]
 
@@ -618,8 +617,9 @@ def test_repeats_and_copies_leave_genuine_developments_to_the_writer(run):
         writer(item(2, "Three dead in ferry fire"), item(4, "Five dead in second ferry fire")))
     assert "STORY 2" in calls[1] and "STORY 3 " not in calls[1]
     assert "STORY 1" not in calls[2]
-    assert [s["n"] for s in sources if s["chosen"]] == [2, 4]
-    assert "No verified updates to previously briefed stories." in briefing
+    assert [s["n"] for s in sources if s["chosen"] and not s.get("carried")] == [2, 4]
+    assert [s["n"] for s in sources if s.get("carried")] == [1]
+    assert "**Still in focus**" in briefing and "What changed" not in briefing
     assert {r["n"] for r in meta["gate_rejections"]} == {1, 3}
 
 
@@ -716,7 +716,7 @@ def test_a_story_that_recurs_after_another_edition_is_still_a_repeat(run):
     first = meta["recent_publications"][0]["at"]
 
     response, calls, (briefing, meta, sources, _) = run([ferry], picks(1), [fact(1)])
-    assert response.json["quiet"] and len(calls) == 2 and "[NEW]" not in briefing
+    assert meta["context_only"] and len(calls) == 2 and "[NEW]" not in briefing
     assert "Ferry" not in calls[1].split("PREVIOUS BRIEFING")[1].split("STORIES:")[0]
     assert meta["recent_publications"][0]["at"] == first
     assert all("recent_publications" not in e for e in meta["recent_publications"])
@@ -850,11 +850,12 @@ def test_an_older_story_without_a_supported_change_is_left_out_whatever_its_sali
     _, calls, (briefing, meta, sources, _) = run(
         events, picks(1, 2), [fact(1, salience=5), fact(2, salience=3)],
         writer(item(2, "Ferry resumes")))
-    assert [s["n"] for s in sources if s["chosen"]] == [2] and "spillway" not in briefing
+    assert [s["n"] for s in sources if s["chosen"] and not s.get("carried")] == [2]
+    assert "spillway" not in briefing.split("**Still in focus**")[0]
     assert [r["why"] for r in meta["gate_rejections"]] == ["not classified as new and no supported update"]
 
     _, calls, (briefing, meta, _, _) = run(events[:1], picks(1), [fact(1, salience=5)])
-    assert len(calls) == 2 and meta["quiet"] and not meta["widened"]
+    assert len(calls) == 2 and meta["context_only"] and not meta["widened"]
 
 
 def two_stories():

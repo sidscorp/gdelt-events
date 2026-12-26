@@ -18,6 +18,7 @@ from briefing_access import parse_key, worker_authorized
 import time as _time
 
 import briefing_entailment
+import rolling_now
 import briefing_evidence
 import now_integrity
 import fulltext_fetch
@@ -297,6 +298,11 @@ def _now_sources_payload(candidates, selected, evidence, window_start, now=None)
             "uncertainty": ev.get("uncertainty"),
             "description": c.get("description"),
             "change_url": ev.get("change_url"),
+            "relevance": ev.get("relevance"),
+            "impact": ev.get("impact"),
+            "reach": ev.get("reach"),
+            "url": c.get("url"),
+            "undated": bool(c.get("_undated")),
             "latest_coverage": [
                 {"url": m.get("url"), "title": m.get("title") or "",
                  "outlet": m.get("outlet") or "",
@@ -429,7 +435,7 @@ def _publications(history, shown, at):
 
 
 def _continuity_context(view_id, hours):
-    """(headline list, generated_at, published records, recent fingerprints).
+    """(headline list, generated_at, published records, recent fingerprints, rolling stories).
 
     The first three describe the briefing this one continues. A quiet edition
     showed nothing new, so it hands on the last substantive one with that
@@ -447,10 +453,11 @@ def _continuity_context(view_id, hours):
     except BriefingGenerationError:
         raise
     if not prev or not prev.get("generated_at"):
-        return None, None, [], []
+        return None, None, [], [], []
     history = _recent_publications(prev)
     meta = prev.get("meta") or {}
-    if meta.get("quiet"):
+    rolling = meta.get("rolling_stories") or []
+    if meta.get("quiet") or meta.get("context_only"):
         memory = meta.get("last_substantive") or {}
         generated, records = memory.get("generated_at"), memory.get("published") or []
     else:
@@ -458,11 +465,11 @@ def _continuity_context(view_id, hours):
         records = now_integrity.published(prev.get("sources"), meta.get("payload"))
     age_h = _stamp_age_h(generated)
     if age_h is None or not 0 <= age_h <= max(2 * hours, 6):
-        return None, generated, [], history
+        return None, generated, [], history, rolling
     # Kept in step: the model refers to these records by their number in the list.
     records = [r for r in records if _told(r)]
     told = [_told(r) for r in records]
-    return (told or None), generated, records, history
+    return (told or None), generated, records, history, rolling
 
 
 NOW_WINDOW_H = briefing_evidence.WINDOW_HOURS
@@ -491,7 +498,7 @@ def _generate_now(view_id, trigger):
     last call. See dashboard/briefing_evidence.py for the stage contracts.
     """
     hours = NOW_WINDOW_H
-    previous_titles, previous_at, prior_items, history = _continuity_context(view_id, hours)
+    previous_titles, previous_at, prior_items, history, rolling = _continuity_context(view_id, hours)
     candidate_observed_at = datetime.utcnow()
     events, view_name, view_desc = _fetch_now_events(view_id)
 
@@ -510,13 +517,17 @@ def _generate_now(view_id, trigger):
                     <= candidate_observed_at]
     for i, e in enumerate(windowed):
         e["n"] = i + 1
+    # Stories the page has been keeping in view were seen too. They only mark repeats:
+    # they come after the numbered items the model is shown and are never a baseline.
+    on_page = [dict(r["source"], headline=r.get("headline"), text=r.get("text"))
+               for r in rolling if isinstance(r, dict) and isinstance(r.get("source"), dict)]
 
     t0 = _time.time()
     try:
         result = briefing_evidence.generate(
             windowed, view_name, view_desc, hours, previous_titles, previous_at,
             chat=_evidence_chat, freshness=_source_freshness,
-            now=candidate_observed_at, prior_items=prior_items + history)
+            now=candidate_observed_at, prior_items=prior_items + history + on_page)
     except briefing_evidence.PipelineError as exc:
         raise BriefingGenerationError("now_pipeline", str(exc)) from exc
     except BriefingGenerationError:
@@ -641,19 +652,32 @@ def _generate_now(view_id, trigger):
         meta["last_substantive"] = ({"generated_at": previous_at, "published": _memory(prior_items)}
                                     if previous_titles else {"generated_at": None, "published": []})
     meta["recent_publications"] = _publications(history, shown, generated_at)
+    # Presentation only, after every check and memory above: keep earlier stories in view.
+    meta["context_ids"] = pmeta.get("context_ids") or []
+    meta["disqualified_ids"] = (list(pmeta.get("disqualified_ids") or [])
+                                + [r.get("n") for r in pmeta.get("freshness_rejected") or []])
+    meta["fulltext_mode"] = fulltext_fetch.enabled()
+    edition_text = briefing
+    briefing, sources_payload, meta = rolling_now.compose(
+        briefing, sources_payload, meta, rolling, view_id, candidate_observed_at)
+    if meta.get("context_only"):
+        # Whatever a widened search listed was replaced, so it was not published.
+        meta["recent_publications"] = history
+    meta["briefing_chars"] = len(briefing)
+    article_count = sum(1 for s in sources_payload if s.get("chosen"))
     from models import get_user_db
     uc = get_user_db()
     uc.execute(
         "INSERT OR REPLACE INTO briefing_cache "
         "(cache_key, briefing, article_count, generated_at, sources_json, meta_json, product) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (cache_key, briefing, len(selected), generated_at,
+        (cache_key, briefing, article_count, generated_at,
          json.dumps(sources_payload), json.dumps(meta), PRODUCT_NOW),
     )
     uc.commit()
     uc.close()
     record_briefing_history(cache_key, view_id or "_all", 0, briefing,
-                            json.dumps(sources_payload), len(selected),
+                            json.dumps(sources_payload), article_count,
                             json.dumps(meta), generated_at, trigger=trigger,
                             product=PRODUCT_NOW)
 
@@ -666,7 +690,7 @@ def _generate_now(view_id, trigger):
         import story_context as _sc
 
         sc_mode, sc_enabled = _sc.is_view_enabled(view_id)
-        if sc_enabled:
+        if sc_enabled and selected and not meta.get("context_only"):
             dcon = None
             live_checker = None
             try:
@@ -700,7 +724,7 @@ def _generate_now(view_id, trigger):
                     briefing_text=briefing,
                     sources=sources_payload,
                     meta=meta,
-                    article_count=len(selected),
+                    article_count=article_count,
                 )
             finally:
                 sm_con.close()
@@ -708,8 +732,9 @@ def _generate_now(view_id, trigger):
         pass
 
     record_now_attempt(view_id, "ok", trigger=trigger)
-    if should_update_threads(cache_key, trigger):
-        update_threads_async(cache_key, [], briefing)
+    # A widened list that carried stories replaced was never shown.
+    if should_update_threads(cache_key, trigger) and not meta.get("context_only"):
+        update_threads_async(cache_key, [], edition_text)
     return briefing, sources_payload, generated_at, meta
 
 
@@ -1216,8 +1241,10 @@ def api_briefing_meta():
     if not cached:
         return jsonify({"error": "No cached briefing for this product yet"}), 404
     briefing, article_count, generated_at, sources, meta = cached
-    if "fulltext" in meta:
+    if "fulltext" in meta or meta.get("fulltext_mode"):
         sources = [{k: v for k, v in source.items() if k != "passages"} for source in sources]
+    # Stored story copies are working memory, not edition metadata.
+    meta = {k: v for k, v in meta.items() if k != "rolling_stories"}
     return jsonify({
         "product": product,
         "view": view_id or None,

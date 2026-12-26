@@ -6,8 +6,10 @@ orchestrator that the /api/articles route in app.py drives.
 """
 
 import json
+import logging
+import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
 import duckdb
@@ -19,7 +21,7 @@ from parsers import (
     parse_tone, parse_enhanced_list, parse_locations,
     extract_title, format_timestamp, time_ago,
 )
-from views import find_view
+from views import VIEWS, find_view
 from models import get_pill
 from webutil import _phase, usable_title
 from importance import explain_importance
@@ -32,6 +34,8 @@ from briefing import (
     _cluster_ids, _cluster_meta, _cluster_meta_in_range,
     BRIEFING_DESC_CHARS, BRIEFING_EVENT_BUFFER,
 )
+
+log = logging.getLogger("gdelt")
 
 
 # Over-fetch multiplier for the within-buffer rollup (pills/FDA views), so a
@@ -1250,7 +1254,8 @@ def _global_day_events(con, start, end, en_only=True):
     return cards
 
 
-def _global_window_events(con, cutoff, en_only=True, end=None):
+def _global_window_events(con, cutoff, en_only=True, end=None,
+                          cluster_limit=IMP_GLOBAL_CLUSTERS, singles_limit=IMP_GLOBAL_SINGLES):
     """Global view candidates: the window's most-covered events (clusters table,
     so it spans the whole window) + recent breaking singletons.
 
@@ -1265,7 +1270,7 @@ def _global_window_events(con, cutoff, en_only=True, end=None):
             "SELECT cluster_id, rep_url, title, image, size, first_seen, latest_seen, members_json "
             "FROM clusters WHERE latest_seen >= ? AND status = 'active' "
             "ORDER BY size DESC LIMIT ?",
-            [cutoff, IMP_GLOBAL_CLUSTERS],
+            [cutoff, cluster_limit],
         ).fetchall()
         for row in rows:
             card = _card_from_cluster(*row)
@@ -1279,12 +1284,12 @@ def _global_window_events(con, cutoff, en_only=True, end=None):
             f"SELECT {GAL_COLS} FROM {_gal_table(con, cutoff=cutoff)} "
             f"WHERE crawled_at >= ? {lang_cond}AND title IS NOT NULL "
             f"ORDER BY crawled_at DESC LIMIT ?",
-            [cutoff, IMP_GLOBAL_SINGLES * 2],
+            [cutoff, singles_limit * 2],
         ).fetchall()
         cmap = _cluster_ids(con, [r[0] for r in srows])
         added = 0
         for r in srows:
-            if added >= IMP_GLOBAL_SINGLES:
+            if added >= singles_limit:
                 break
             art = _gal_row_to_article(r)
             if cmap.get(art.get("url")) or not usable_title(art.get("title")):
@@ -1297,6 +1302,104 @@ def _global_window_events(con, cutoff, en_only=True, end=None):
     except Exception:
         pass
     return cards
+
+
+NOW_CLUSTER_SEEDS = 240
+NOW_SINGLE_SEEDS = 80
+NOW_PER_TOPIC = 6
+
+
+def _topic_cards(con, cutoff):
+    """The newest few articles of every public topic, so breadth does not depend on coverage."""
+    categories = [v["tag_category"] for v in VIEWS
+                  if v.get("kind") == "tag_match" and v.get("tag_category") and not v.get("custom")]
+    if not categories:
+        return []
+    table = _gal_table(con, cutoff=cutoff)
+    holders = ",".join("?" for _ in categories)
+    # Rank on keys alone, then read the wide columns for the rows kept.
+    rows = con.execute(
+        f"WITH picked AS (SELECT t.article_id, t.crawled_at FROM article_tags t "
+        f"JOIN {table} g ON g.url = t.article_id AND g.crawled_at = t.crawled_at "
+        f"WHERE t.source_type = 'gal' AND t.category IN ({holders}) AND t.crawled_at >= ? "
+        f"AND g.crawled_at >= ? AND g.language = 'en' AND g.title IS NOT NULL "
+        f"QUALIFY row_number() OVER (PARTITION BY t.category ORDER BY t.crawled_at DESC, t.article_id) <= ?) "
+        f"SELECT {_GAL_G_COLS} FROM {table} g "
+        f"SEMI JOIN picked p ON g.url = p.article_id AND g.crawled_at = p.crawled_at "
+        f"ORDER BY g.crawled_at DESC, g.url",
+        categories + [cutoff, cutoff, NOW_PER_TOPIC],
+    ).fetchall()
+    return _cards_from_gal_rows(con, rows)
+
+
+def shortlist(ranked, topical, now, limit=40):
+    """Up to ``limit`` candidates: importance leaders, topic breadth, then recent remainder.
+
+    ``ranked`` is in importance order; ``topical`` are the members of it that a
+    public topic brought in. Older running stories get a bounded share.
+    """
+    def seen_at(card, field):
+        try:
+            return datetime.strptime(str(int(card.get(field) or card.get("sort_key"))), "%Y%m%d%H%M%S")
+        except (TypeError, ValueError):
+            return datetime.min
+
+    def older(card):
+        return now - seen_at(card, "first_seen") > timedelta(hours=24)
+
+    def covered(card):
+        return now - seen_at(card, "latest_seen") <= timedelta(hours=24)
+
+    chosen, keys, outlets = [], set(), {}
+    old_count = 0
+
+    def fill(cards, stop, max_older):
+        nonlocal old_count
+        for card in cards:
+            if len(chosen) >= stop:
+                return
+            if max(seen_at(card, "first_seen"), seen_at(card, "latest_seen")) > now:
+                continue
+            title = " ".join(re.findall(r"\w+", (card.get("title") or "").lower()))[:70]
+            mine = {("title", title), ("url", card.get("url")), ("cluster", card.get("cluster_id"))}
+            mine = {k for k in mine if k[1]}
+            outlet = (card.get("outlet_name") or card.get("source") or "").lower()
+            if (not usable_title(card.get("title")) or keys & mine or outlet and outlets.get(outlet, 0) >= 3
+                    or older(card) and old_count >= max_older):
+                continue
+            chosen.append(card)
+            keys.update(mine)
+            outlets[outlet] = outlets.get(outlet, 0) + 1
+            old_count += older(card)
+
+    # Coverage that stopped more than a day ago would fall outside the briefing window.
+    recent = [c for c in ranked if covered(c)]
+    fill(recent, min(20, limit), 6)
+    fill([c for c in topical if covered(c)], min(len(chosen) + 10, limit), 10)
+    fill(sorted(recent, key=older), limit, 10)
+    fill(ranked, limit, 10)
+    return chosen
+
+
+def global_now_candidates(con, cutoff):
+    """Global Now candidates: a wider coverage pool plus a little from every public topic."""
+    base = _global_window_events(con, cutoff, cluster_limit=NOW_CLUSTER_SEEDS,
+                                 singles_limit=NOW_SINGLE_SEEDS)
+    try:
+        topics = _topic_cards(con, cutoff)
+    except Exception:
+        log.warning("topic candidates unavailable for Now", exc_info=True)
+        topics = []
+    pool, topical = {}, set()
+    for card in base:
+        pool.setdefault(card.get("cluster_id") or card.get("url"), card)
+    for card in topics:
+        key = card.get("cluster_id") or card.get("url")
+        pool.setdefault(key, card)
+        topical.add(key)
+    ranked = compute_importance(list(pool.values()))
+    return shortlist(ranked, [c for c in ranked if (c.get("cluster_id") or c.get("url")) in topical],
+                     datetime.utcnow())
 
 
 def _window_events(con, view, cutoff, en_only=True, end=None):

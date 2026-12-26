@@ -229,6 +229,8 @@ def selection_prompt(candidates, view_name, view_desc, hours):
         "quote/profile pages, paywalls, routine police-blotter entries, lottery results, "
         "promotional or local-interest filler, and interviews or features recounting an older "
         "milestone with no actual new development.\n\n"
+        "A consequential development that is still running can clear the bar without a new fact; "
+        "judge it by the same test. Never include one to fill space.\n\n"
         "There is NO quota and no minimum. Include only stories that clear the bar. Give a verdict "
         "for every candidate; if none clears the bar, mark every one include false.\n\n"
         "Return ONLY a JSON array:\n"
@@ -1596,6 +1598,8 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
     if gated:
         # An omitted judgement is a broken reply, not a quiet feed.
         world = _is_global(view_name)
+        # Judged off this feed; earlier editions' copies of these are not to be carried either.
+        meta["disqualified_ids"] = []
         unjudged = [c["n"] for c in selected
                     if evidence[c["n"]]["relevance"] is None or evidence[c["n"]]["impact"] is None
                     or world and evidence[c["n"]]["reach"] is None]
@@ -1603,6 +1607,7 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
             raise PipelineError(f"no usable relevance judgement for stories {unjudged}")
         relevant = []
         for c in selected:
+            kept_so_far = len(relevant)
             relevance, impact = evidence[c["n"]]["relevance"], evidence[c["n"]]["impact"]
             reach = evidence[c["n"]]["reach"]
             if relevance != "direct":
@@ -1616,11 +1621,16 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
                     _rejection(c, "sector reach without high salience, too narrow for Global News"))
             else:
                 relevant.append(c)
+            if len(relevant) == kept_so_far:
+                meta["disqualified_ids"].append(c["n"])
         selected = relevant
 
     # 3b - significance floor, then deterministic consequence order
     before = len(selected)
     if gated:
+        # Judged too minor now, so an earlier copy is not kept in view either.
+        meta["disqualified_ids"] += [c["n"] for c in selected
+                                     if evidence[c["n"]]["salience"] < SALIENCE_FLOOR]
         # A quiet feed stays quiet: nothing below the floor is brought back.
         selected = [c for c in selected
                     if evidence[c["n"]]["salience"] >= SALIENCE_FLOOR][:MAX_STORIES]
@@ -1661,6 +1671,12 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
             n = evidence[c["n"]]["prior_story"]
             if n and 0 < n <= len(numbered) and now_integrity.recalls(c, numbered[n - 1]):
                 evidence[holder]["_repeat"] = True
+        # Approved again but not news now: the page may keep these in view, dated.
+        meta["context_ids"] = [] if use_fulltext or hours > WINDOW_HOURS else [
+            c["n"] for c in selected
+            if not evidence[c["n"]]["change_url"] and evidence[c["n"]]["salience"] >= SALIENCE_FLOOR
+            and (evidence[c["n"]]["_repeat"]
+                 or temporal_label(c, evidence[c["n"]], window_start, now=now) != "BROKE_IN_WINDOW")][:6]
         if hours > WINDOW_HOURS:
             meta["gate_rejections"] += [
                 _rejection(c, "previously briefed; not repeated in earlier coverage")

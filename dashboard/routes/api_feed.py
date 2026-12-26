@@ -295,7 +295,9 @@ def api_topic_previews():
         stories = []
         seen = set()
         for s in sources:
-            if not isinstance(s, dict) or not s.get("chosen") or not isinstance(s.get("title"), str):
+            # Carried stories are context, not what the topic is developing.
+            if (not isinstance(s, dict) or not s.get("chosen") or s.get("carried")
+                    or not isinstance(s.get("title"), str)):
                 continue
             title = s["title"].strip()[:240]
             cluster = s.get("cluster_id") if isinstance(s.get("cluster_id"), str) else ""

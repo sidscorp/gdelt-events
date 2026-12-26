@@ -1,0 +1,289 @@
+"""Keep earlier, still-relevant stories on the Now page between editions. Pure functions.
+
+Runs after an edition is written and checked. Carried stories are dated, marked
+ONGOING and never fed back into that edition's payload, change claims or
+publication memory. Retention is measured from a story's last coverage, so
+quiet runs cannot keep one alive.
+"""
+import re
+from datetime import datetime
+
+import now_integrity
+
+MAX_ITEMS = 6           # main stories on the page, fresh ones included
+MAX_STORED = 10
+_WINDOWS = {
+    **dict.fromkeys(("geopolitics-conflict", "cyber-attacks", "oss-vulnerabilities"), (24, 72)),
+    **dict.fromkeys(("medical-devices", "public-health"), (48, 168)),
+    **dict.fromkeys(("fda-agency", "nih-news", "cms-news", "va-news"), (72, 168)),
+}
+_GLOBAL_VIEWS = (None, "", "_all")
+_JUDGEMENT = ("relevance", "impact", "reach", "salience")
+MATTERS = "**What matters now**"
+CHANGED = "**What changed since the previous briefing**"
+FOCUS = "**Still in focus**"
+
+
+def windows(view_id):
+    """(core hours, extended hours) a story may stay in view."""
+    return _WINDOWS.get(view_id, (24, 48))
+
+
+def clean(text):
+    """Publisher text as one plain line that cannot pose as a citation, badge or heading."""
+    text = re.sub(r"\[\s*\d[\d,\s–-]*\]", " ", str(text or ""))
+    text = re.sub(r"[\[\]`]|\*+|__+", " ", text)
+    return " ".join(text.split()).lstrip("#>- ")
+
+
+def records(sources, payload):
+    """What an edition published, with a copy of each story's source record."""
+    return [{"headline": clean(r.get("headline") or r.get("title"))[:110],
+             "text": clean(r.get("text")),
+             "source": {k: v for k, v in r.items() if k not in ("headline", "text")}}
+            for r in now_integrity.published(sources, payload)]
+
+
+def _short_description(description, title):
+    text = clean(description)
+    words = lambda value: re.findall(r"\w+", value.casefold())  # noqa: E731
+    if (not text or len(text) > 300 or text[-1] not in ".!?\"”" or text.endswith(("...", "…"))
+            or words(text.rstrip(".!?")) == words(clean(title))):
+        return ""
+    return text
+
+
+def _external(url):
+    return isinstance(url, str) and url.startswith(("http://", "https://"))
+
+
+def _latest(record):
+    try:
+        return datetime.strptime(str(int(record["source"]["latest_seen"])), "%Y%m%d%H%M%S")
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _salience(record):
+    value = record["source"].get("salience")
+    return value if type(value) is int else 0
+
+
+def _eligible(record, now, view_id):
+    source = record.get("source") if isinstance(record, dict) else None
+    if not isinstance(source, dict) or not record.get("headline") or source.get("undated"):
+        return False
+    link = source.get("link")
+    if not (source.get("cluster_id") or _external(link) or str(link or "").startswith("/event/")):
+        return False
+    latest = _latest(record)
+    if latest is None or latest > now:
+        return False
+    age = (now - latest).total_seconds() / 3600
+    core, extended = windows(view_id)
+    impact = str(source.get("impact") or "").lower().strip(" .")
+    if age > extended or source.get("relevance") != "direct" or impact in ("", "none", "n/a", "null"):
+        return False
+    salience = _salience(record)
+    if view_id in _GLOBAL_VIEWS:
+        reach = source.get("reach")
+        if not (reach in ("national", "international") or reach == "sector" and salience >= 4):
+            return False
+    return salience >= (3 if age <= core else 4)
+
+
+def _match(record):
+    return dict(record["source"], headline=record["headline"])
+
+
+def _same(a, b):
+    return now_integrity.same_event(_match(a), _match(b))
+
+
+def _pool(shown, sources, meta, prior, view_id, now):
+    """Stories that may still be shown, newest first and one per event."""
+    fulltext = bool(meta.get("fulltext_mode"))
+    disqualified = [s for s in sources if s.get("n") in set(meta.get("disqualified_ids") or [])]
+    prior = [r for r in prior or [] if isinstance(r, dict) and isinstance(r.get("source"), dict)]
+    approved = []
+    wanted = set() if fulltext else set(meta.get("context_ids") or [])
+    for source in sources:
+        if source.get("n") not in wanted or source.get("undated"):
+            continue
+        record = {"headline": clean(source.get("title"))[:110],
+                  "text": _short_description(source.get("description"), source.get("title")),
+                  "source": dict(source)}
+        saved = next((r for r in prior if r.get("headline") and _same(r, record)), None)
+        if saved:
+            # The published wording and its date stand; only the judgement is refreshed.
+            record = dict(saved, source=dict(saved["source"],
+                                             **{k: source.get(k) for k in _JUDGEMENT}))
+        approved.append(record)
+
+    pool = []
+    for record, earlier in [(r, False) for r in shown] + [(r, True) for r in approved + prior]:
+        if not _eligible(record, now, view_id):
+            continue
+        if earlier and (any(_same(record, fresh) for fresh in shown)
+                        or any(now_integrity.same_event(_match(record), s) for s in disqualified)
+                        # Full-text mode shows only text that already passed its checks.
+                        or fulltext and not record["source"].get("passages")):
+            continue
+        if not any(_same(record, other) for other in pool):
+            pool.append(record)
+    pool.sort(key=_latest, reverse=True)
+    return pool
+
+
+def _carried_source(record, number, when):
+    source = dict(record["source"], n=number, chosen=True, carried=True, section="ONGOING",
+                  discovery="ONGOING", temporal_display="ONGOING", new_fact=None, change_url=None,
+                  temporal_tooltip=f"Still in focus. Last coverage {when}.")
+    if str(source.get("link") or "").startswith("/event/") or source.get("cluster_id"):
+        # Event pages can be pruned before a carried story ages out.
+        urls = [m.get("url") for m in source.get("latest_coverage") or []] + [source.get("url")]
+        article = next((u for u in [source.get("link")] + urls if _external(u)), None)
+        if article:
+            source["link"] = source["event_url"] = article
+    return source
+
+
+def _attach(carries, sources, meta):
+    """Give each carried story a citation number, in the space the page resolves them."""
+    lines = []
+    for record in carries:
+        original = record["source"]
+        index = next((i for i, s in enumerate(sources) if not s.get("chosen") and (
+            s.get("link") and s.get("link") == original.get("link")
+            or s.get("cluster_id") and s.get("cluster_id") == original.get("cluster_id"))), None)
+        number = len(sources) + 1 if index is None else index + 1
+        latest = _latest(record)
+        when = f"{latest:%b} {latest.day}, {latest:%H:%M} UTC"
+        source = _carried_source(record, number, when)
+        if index is None:
+            sources.append(source)
+        else:
+            sources[index] = source
+        # Cleaned again here: a stored copy must not be able to add its own citation.
+        said = clean(record.get("text"))
+        text = f" · {said}" if said else ""
+        lines.append(f"- **{clean(record['headline'])}** — [ONGOING] {when}{text} [{number}]")
+    if meta.get("fulltext_mode"):
+        for source in sources:
+            source.setdefault("passages", [])
+    else:
+        for source in sources:
+            if source.get("carried"):
+                source.pop("passages", None)
+    return lines
+
+
+def _sections(briefing):
+    header, _, body = briefing.strip().partition("\n")
+    parts = {"intro": [], MATTERS: [], CHANGED: []}
+    current = "intro"
+    for line in body.split("\n"):
+        if line.strip() in (MATTERS, CHANGED):
+            current = line.strip()
+        elif line.strip():
+            parts[current].append(line.strip())
+    return header, parts["intro"], parts[MATTERS], parts[CHANGED]
+
+
+def _items(lines):
+    """Bullets with their continuation lines; any other line in a section is a fallback note."""
+    items = []
+    for line in lines:
+        if line.startswith("- "):
+            items.append(line)
+        elif items:
+            items[-1] += " " + line
+    return items
+
+
+def _wording(text):
+    return re.sub(r"\[\d+\]|[\s*.]", "", text)
+
+
+def _bullets(heading, lines):
+    return ["", heading] + [part for line in lines for part in ("", line)] if lines else []
+
+
+def _layout(briefing, payload, carried):
+    """Verified changes first and listed once; an empty change section is left out."""
+    header, intro, main, changes = _sections(briefing)
+    main, changes = _items(main), _items(changes)
+    matters = [i for i in payload.get("what_matters_now") or [] if isinstance(i, dict)]
+    moved = set()
+    for item in payload.get("what_changed") or []:
+        cite = f"[{item.get('id')}]"
+        index = next((i for i, line in enumerate(changes) if cite in line), None)
+        if index is None or len(main) != len(matters):
+            continue
+        position = next((i for i, m in enumerate(matters) if m.get("id") == item.get("id")), None)
+        if position is None:
+            continue
+        moved.add(position)
+        context = " ".join((matters[position].get("what_happened") or "").split())
+        # Only wording the page already carried moves with the story.
+        if (context and cite not in " ".join(intro) and _wording(context) in _wording(main[position])
+                and _wording(context) not in _wording(changes[index])):
+            changes[index] += f" {context} {cite}"
+    main = [line for i, line in enumerate(main) if i not in moved]
+    out = [header]
+    if changes:
+        out += ["", CHANGED, ""] + changes
+    for paragraph in intro:
+        out += ["", paragraph]
+    out += _bullets(MATTERS, main)
+    out += _bullets(FOCUS if main or changes else MATTERS, carried)
+    return "\n".join(out) + "\n"
+
+
+def compose(briefing, sources, meta, prior, view_id, now):
+    """(markdown, sources, meta) for the page. ``now`` is naive UTC.
+
+    ``prior`` is the stored list from the last run, newest first. The new list
+    goes to ``meta['rolling_stories']``.
+    """
+    sources = [dict(s) for s in sources]
+    meta = dict(meta)
+    payload = meta.get("payload") or {}
+    quiet = bool(meta.get("quiet"))
+    # A quiet edition published nothing new; what a widened search listed is not kept.
+    shown = [] if quiet else records(sources, payload)
+    pool = _pool(shown, sources, meta, prior, view_id, now)
+    meta["rolling_stories"] = pool[:MAX_STORED]
+
+    core = windows(view_id)[0]
+    carries = [r for r in pool[:MAX_STORED] if not any(_same(r, fresh) for fresh in shown)]
+    carries.sort(key=lambda r: ((now - _latest(r)).total_seconds() > core * 3600,
+                                -_salience(r), -_latest(r).timestamp()))
+    fresh = 0 if quiet else len(payload.get("what_matters_now") or [])
+    carries = carries[:max(0, MAX_ITEMS - fresh)]
+
+    if quiet and not carries:
+        return briefing, sources, meta
+    if quiet:
+        for source in sources:
+            source.update(chosen=False)
+        meta["payload"] = dict(payload, what_matters_now=[])
+    lines = _attach(carries, sources, meta)
+    if quiet:
+        out = [briefing.strip().partition("\n")[0]]
+        if meta.get("widened"):
+            out += ["", "The search for new reporting was widened to 72 hours. "
+                        "These earlier stories remain in focus."]
+        briefing = "\n".join(out + _bullets(MATTERS, lines)) + "\n"
+        meta.update(quiet=False, context_only=True)
+    else:
+        briefing = _layout(briefing, payload, lines)
+
+    if carries:
+        counts = dict(meta.get("counts") or {"new": 0, "material": 0, "continuing": 0})
+        counts["continuing"] = (0 if meta.get("context_only") else counts.get("continuing", 0)) + len(carries)
+        chosen = sum(1 for s in sources if s.get("chosen"))
+        meta.update(counts=counts, carried=len(carries), n_sources=chosen)
+        if meta.get("editor_selection"):
+            meta["editor_selection"] = dict(meta["editor_selection"], n_chosen=chosen, counts=dict(counts))
+    return briefing, sources, meta

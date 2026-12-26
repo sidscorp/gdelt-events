@@ -521,9 +521,14 @@ def _generate_now(view_id, trigger):
 def meta_counts(labels):
     """Section counts for the ⓘ panel, from the server's labels."""
     out = {"new": 0, "material": 0, "continuing": 0}
+    mapping = {
+        "BROKE_IN_WINDOW": "new",
+        "MATERIAL_UPDATE": "material",
+        "PRIOR_EVENT_COVERAGE": "continuing",
+        "ONGOING": "continuing",
+    }
     for label in labels.values():
-        out[{"BROKE_IN_WINDOW": "new", "MATERIAL_UPDATE": "material",
-             "ONGOING": "continuing"}[label]] += 1
+        out[mapping.get(label, "continuing")] += 1
     return out
 
 

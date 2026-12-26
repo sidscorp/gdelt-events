@@ -167,6 +167,17 @@ def test_render_displays_prior_day_badge_instead_of_new():
     assert "[NEW]" not in out
 
 
+def test_api_briefing_meta_counts_accepts_prior_event_coverage():
+    from routes.api_briefing import meta_counts
+    counts = meta_counts({
+        1: "BROKE_IN_WINDOW",
+        2: "MATERIAL_UPDATE",
+        3: "PRIOR_EVENT_COVERAGE",
+        4: "ONGOING",
+    })
+    assert counts == {"new": 1, "material": 1, "continuing": 2}
+
+
 # ---------------------------------------------------------------------------
 # Prototype A — Derived knowledge graph + /dossier route
 # ---------------------------------------------------------------------------

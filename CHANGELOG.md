@@ -17,10 +17,10 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
-## 2026-12-26 — Dev-staged prototypes: four-timestamp temporality, upgraded /event/ page, two-tier day-by-day sequences, sticky header, and derived KG (/dossier)
+## 2026-12-26 — Four-timestamp temporality, upgraded /event/ page, two-tier day-by-day sequences, and sticky PWA header
 
-**What** — Built and staged five cohesive upgrades on the isolated dev instance (`:8016`,
-branch `kg-and-temporality-proto`; production `:8015` untouched at `6ff1069`):
+**What** — Promoted four reader-facing upgrades to production (`:8015`, keeping the `/dossier`
+KG debug page gated off behind `GDELT_ENABLE_DOSSIER=1`):
 1. **Four-timestamp event temporality (`dashboard/briefing_evidence.py`, `dashboard/routes/api_briefing.py`,
    `dashboard/routes/pages.py`, `dashboard/static/js/markdown.js`):** Anchors consolidation to
    `CURRENT TIME` UTC plus per-article crawl dates and extracts `event_date`, `event_date_evidence`,

@@ -649,6 +649,8 @@ def main():
     parser.add_argument("--radar-only", action="store_true", help="Run only the Under the Radar phase")
     parser.add_argument("--no-social", action="store_true",
                         help="Skip publishing the Under the Radar Bluesky thread after radar refresh")
+    parser.add_argument("--no-timeline", action="store_true",
+                        help="Skip generating frozen day-by-day AI event timelines after prewarm")
     args = parser.parse_args()
 
     base_url = f"http://localhost:{args.port}"
@@ -727,6 +729,20 @@ def main():
             except Exception as exc:  # noqa: BLE001
                 print(f"[{time.strftime('%H:%M:%S')}] radar bluesky failed (non-fatal): {exc}",
                       flush=True)
+    if not args.no_timeline and not args.daily_only and not args.radar_only:
+        try:
+            from _paths import DATA_DIR
+            from pipeline import event_timeline
+            et_res = event_timeline.run_batch(DATA_DIR, limit=20, min_size=5)
+            print(
+                f"[{time.strftime('%H:%M:%S')}] event timelines: "
+                f"updated={et_res.get('updated_clusters', 0)}/{et_res.get('candidates', 0)} "
+                f"new_days={et_res.get('new_days_written', 0)}",
+                flush=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"[{time.strftime('%H:%M:%S')}] event timelines failed (non-fatal): {exc}",
+                  flush=True)
     skipped = report.count("skip")
     print(f"[{time.strftime('%H:%M:%S')}] no LLM call: {skipped}/{total}", flush=True)
     if report.retried:

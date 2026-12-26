@@ -466,7 +466,17 @@ def _select_events(candidates: list[dict], view_name: str, view_desc: str,
     for i, s in enumerate(candidates):
         s["n"] = i + 1
     now = datetime.utcnow()
-    listing = "\n".join(f"{s['n']}. {_fmt_source(s, now=now)}" for s in candidates)
+    def _candidate_line(s):
+        ev_fmt = dict(s)
+        if s.get("origin_first_seen"):
+            ev_fmt["first_seen"] = s["origin_first_seen"]
+        tag = ""
+        if s.get("carryover"):
+            peak = s.get("prior_peak_label") or "an earlier day"
+            tag = f"[CARRYOVER — peaked {peak}, mostly reprints] "
+        extra = f"\n   (prior context: {s['prior_summary']})" if s.get("prior_summary") else ""
+        return f"{s['n']}. {tag}{_fmt_source(ev_fmt, now=now)}{extra}"
+    listing = "\n".join(_candidate_line(s) for s in candidates)
 
     thread_block = ""
     active = [t for t in (threads or []) if (t.get("status") or "active") == "active"]
@@ -496,15 +506,19 @@ def _select_events(candidates: list[dict], view_name: str, view_desc: str,
            if fill else
            f"Choose up to {target} for the briefing — fewer is better than filler. Judge on:\n")
         + f"- consequence: who is affected, what changes, what is at stake\n"
-        f"- newness: something happened IN THIS PERIOD, rather than a standing situation or an "
-        f"older event being recapped (check the first-seen age before crediting newness)\n"
+        f"- genuine movement IN THIS PERIOD: prefer events that actually occurred or escalated "
+        f"during this period over standing situations or prior-day carryover reprints. Pass on "
+        f"[CARRYOVER] candidates unless the day is genuinely thin and the item still matters\n"
         f"- advancing a tracked storyline listed above\n\n"
         f"Deliberately include AT LEAST ONE consequential but under-covered story — a "
         f"single-source or low-coverage item a reader would not have seen elsewhere. Do not "
         f"pad this with a second angle on the lead story.\n\n"
-        f"Reject as 'not_news' anything that is not a news article about an event: section "
-        f"index and navigation pages, job postings, listicles, evergreen explainers and buying "
-        f"guides, quote/profile/listing pages, and bot or paywall interstitials.\n\n"
+        f"Reject as 'not_news' anything that is not a real news event: section indexes, job "
+        f"postings, listicles, evergreen explainers, buying guides, sponsored/advertorial "
+        f"features (e.g. paid brand profiles), TV/sports broadcast schedules, celebrity or "
+        f"influencer boxing/entertainment gossip, routine holiday or royal photo-ops, routine "
+        f"local traffic accidents with no broader impact, quote/profile pages, and bot or "
+        f"paywall interstitials.\n\n"
         f"Output ONLY a JSON array (no prose, no code fence). Include an object ONLY for:\n"
         f"  - each story you choose, and\n"
         f"  - each story you are rejecting as not a news article.\n"
@@ -2749,24 +2763,35 @@ def _fetch_daily_events(view_id, recap_date):
                 "latest_seen": c.get("latest_seen") or c.get("sort_key"),
             })
         # _window_events day-bounds first_seen to [start_ts, end_ts], so fetch
-        # each cluster's real origin timestamp (clusters.first_seen) to tell
-        # genuinely NEW stories apart from multi-day ONGOING stories.
+        # each cluster's real origin timestamp and prior-day members (strictly
+        # <= end_ts) to separate genuinely NEW stories, active multi-day
+        # progressions, and pure prior-day syndicated CARRYOVER reprints ($0).
         cids = sorted({e["cluster_id"] for e in events if e.get("cluster_id")})
         if cids:
             try:
                 ph = ",".join("?" for _ in cids)
                 origin_rows = con.execute(
-                    f"SELECT cluster_id, first_seen FROM clusters WHERE cluster_id IN ({ph})",
+                    f"SELECT cluster_id, first_seen, members_json FROM clusters "
+                    f"WHERE cluster_id IN ({ph})",
                     cids,
                 ).fetchall()
-                origin_map = {r[0]: r[1] for r in origin_rows if r[1]}
+                origin_map = {r[0]: (r[1], r[2]) for r in origin_rows}
                 for e in events:
                     cid = e.get("cluster_id")
-                    ofs = origin_map.get(cid)
+                    row = origin_map.get(cid)
+                    if not row:
+                        continue
+                    ofs, mjson = row
                     if ofs and int(ofs) <= end_ts:
                         e["origin_first_seen"] = ofs
+                    if ofs and int(ofs) < start_ts:
+                        _annotate_daily_carryover(e, mjson, start_ts, end_ts)
             except Exception as exc:
-                req_log.debug("daily origin_first_seen lookup skipped: %s", exc)
+                req_log.debug("daily origin/carryover lookup skipped: %s", exc)
+        # Also run deterministic morning-after weekday detection on every candidate
+        # (catches e.g. Friday print editions leading with "told NBC News on Thursday").
+        for e in events:
+            _annotate_prev_weekday_carryover(e, recap_date)
     except BriefingGenerationError:
         raise
     except Exception as e:
@@ -2777,7 +2802,165 @@ def _fetch_daily_events(view_id, recap_date):
             con.close()
         except Exception:
             pass
+    _attach_daily_prior_summaries(events, recap_date)
     return events, view_name, view_desc
+
+
+_CARRYOVER_STOP = frozenset({
+    "about", "after", "against", "amid", "before", "being", "between", "could",
+    "during", "first", "from", "have", "into", "more", "most", "news", "over",
+    "report", "reports", "said", "says", "some", "that", "their", "them",
+    "there", "these", "they", "this", "through", "today", "under", "what",
+    "when", "where", "which", "while", "will", "with", "would", "christmas",
+})
+
+
+def _carryover_tokens(text):
+    return {
+        w for w in re.findall(r"[a-z0-9]{4,}", (text or "").lower())
+        if w not in _CARRYOVER_STOP
+    }
+
+
+def _annotate_daily_carryover(event, members_json, start_ts, end_ts):
+    """Flag prior-day syndicated carryover using only members with crawled_at <= end_ts.
+
+    Never inspects after-midnight coverage (> end_ts). Sets ``carryover``,
+    ``prior_peak_label``, and a fallback ``prior_summary`` from the highest-volume
+    prior day so the editor and writer never mistake syndicated reprints for a
+    new recap-day announcement.
+    """
+    try:
+        members = json.loads(members_json) if isinstance(members_json, str) else (members_json or [])
+    except Exception:
+        return
+    prior, inday = [], []
+    prior_by_day = {}
+    for m in members:
+        if not isinstance(m, dict):
+            continue
+        try:
+            ts = int(m.get("crawled_at") or 0)
+        except (TypeError, ValueError):
+            continue
+        if ts <= 0 or ts > end_ts:
+            continue
+        if ts < start_ts:
+            prior.append(m)
+            day = str(ts)[:8]
+            prior_by_day.setdefault(day, []).append(m)
+        else:
+            inday.append(m)
+    if len(prior) < 2:
+        return
+
+    prior_tokens = set()
+    for m in prior:
+        prior_tokens |= _carryover_tokens(f"{m.get('title') or ''} {m.get('desc') or ''}")
+    if not prior_tokens:
+        return
+
+    rep_tokens = _carryover_tokens(f"{event.get('title') or ''} {event.get('description') or ''}")
+    rep_novel = (len(rep_tokens - prior_tokens) / len(rep_tokens)) if rep_tokens else 0.0
+
+    inday_tokens = set()
+    for m in inday:
+        inday_tokens |= _carryover_tokens(f"{m.get('title') or ''} {m.get('desc') or ''}")
+    inday_novel = (len(inday_tokens - prior_tokens) / len(inday_tokens)) if inday_tokens else rep_novel
+
+    peak_day, peak_members = max(prior_by_day.items(), key=lambda kv: (len(kv[1]), kv[0]))
+    try:
+        peak_dt = datetime.strptime(peak_day, "%Y%m%d")
+        peak_lbl = f"{peak_dt.strftime('%b')} {peak_dt.day}"
+    except ValueError:
+        peak_lbl = peak_day
+
+    inday_count = max(len(inday), int(event.get("n_sources") or 1))
+    is_carryover = (
+        rep_novel < 0.28
+        or (len(peak_members) >= inday_count and inday_novel < 0.32)
+    )
+    event["prior_peak_label"] = f"{peak_lbl} ({len(peak_members)} articles)"
+    if is_carryover:
+        event["carryover"] = True
+
+
+def _annotate_prev_weekday_carryover(event, recap_date):
+    """Flag morning-after print/syndicated reports anchored strictly to the prior weekday.
+
+    Example: on Friday Dec 25, a lead reading "President Donald Trump told NBC News
+    on Thursday that he planned to sign..." without mentioning Friday or Dec 25 is
+    next-morning coverage of a Thursday Dec 24 event, not a new Dec 25 action.
+    """
+    try:
+        cur_dt = datetime.strptime(recap_date, "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return
+    prev_dt = cur_dt - timedelta(days=1)
+    prev_wd = prev_dt.strftime("%A")
+    cur_wd = cur_dt.strftime("%A")
+    prev_lbl = f"{prev_dt.strftime('%b')} {prev_dt.day}"
+    cur_mon_short = cur_dt.strftime("%b")
+    cur_mon_full = cur_dt.strftime("%B")
+    cur_day = cur_dt.day
+
+    blob = f"{event.get('title') or ''} {event.get('description') or ''}"
+    if not blob.strip():
+        return
+    # Match explicit prior-weekday event anchors ("on Thursday", "Thursday night",
+    # "said Thursday", "told ... on Thursday")
+    prev_anchor = re.search(
+        rf"\b(?:on\s+{prev_wd}|{prev_wd}\s+(?:morning|afternoon|evening|night)|"
+        rf"(?:said|announced|reported|confirmed|voted|signed|struck|killed|launched)\s+(?:on\s+)?{prev_wd})\b",
+        blob,
+        re.IGNORECASE,
+    )
+    if not prev_anchor:
+        return
+    # If the same snippet also anchors to today's weekday or explicit calendar date, keep it active.
+    cur_anchor = re.search(
+        rf"\b(?:{cur_wd}|(?:{cur_mon_short}\.?|{cur_mon_full})\s+{cur_day}\b|\b{cur_day}\s+(?:{cur_mon_short}\.?|{cur_mon_full}))\b",
+        blob,
+        re.IGNORECASE,
+    )
+    if cur_anchor:
+        return
+    event["carryover"] = True
+    if not event.get("prior_peak_label"):
+        event["prior_peak_label"] = f"{prev_lbl} ({prev_wd} event printed next morning)"
+    else:
+        event["prior_peak_label"] = f"{event['prior_peak_label']}; lead cites {prev_wd} ({prev_lbl})"
+
+
+def _attach_daily_prior_summaries(events, recap_date):
+    """Cross-check saved SQLite event_day_summaries without ever overriding deterministic carryover.
+
+    Never injects prior-day LLM prose into the writer prompt (which can contradict
+    a later-in-the-day development in the current source); only lets an explicit
+    ``continued_coverage`` classification reinforce ``carryover=True``.
+    """
+    cids = [e["cluster_id"] for e in events if e.get("cluster_id") and e.get("origin_first_seen")]
+    if not cids:
+        return
+    try:
+        from models import get_user_db
+        from pipeline import event_timeline as et
+        uc = get_user_db()
+        try:
+            for e in events:
+                cid = e.get("cluster_id")
+                if not cid or not e.get("origin_first_seen"):
+                    continue
+                saved = et.load_saved_day_summaries(uc, cid)
+                if not saved:
+                    continue
+                today_ai = saved.get(recap_date)
+                if today_ai and today_ai.get("kind") == "continued_coverage":
+                    e["carryover"] = True
+        finally:
+            uc.close()
+    except Exception:
+        pass
 
 
 def _daily_fulltext(selected, recap_date):
@@ -2807,43 +2990,106 @@ def _daily_fulltext(selected, recap_date):
 def _build_daily_prompt(selected, view_name, view_desc, recap_date):
     """Writer prompt for the canonical Daily Recap.
 
-    Explicit UTC boundaries, not a rolling window. Ongoing stories are welcome;
-    the ranking already brings forward stories whose coverage activity fell in
-    the day, whatever their first-seen date.
+    Pre-groups selected stories into NEW vs STILL DEVELOPING using the server's
+    archive-safe temporal classification (true cluster origin_first_seen vs
+    recap_date) so the model writes directly to the two-section layout without
+    guessing which stories are genuinely new.
     """
+    from briefing_evidence import temporal_display, temporal_label
+
     now = datetime.utcnow()
+    _, end_ts, day_start, day_end = daily_bounds(recap_date)
+    day_label = f"{day_start.strftime('%b')} {day_start.day}"
     period = daily_period_label(recap_date)
     forecast_rule = (fulltext_fetch.SPECULATION_RULE + " "
                      if any(s.get("bodies") for s in selected) else "")
-    numbered = "\n".join(
-        f"{s.get('n', i + 1)}. {_fmt_source(s, now=now)}"
-        + (f"\n   (selected: {s['editor_reason']})" if s.get("editor_reason") else "")
-        + fulltext_fetch.prompt_block(s)
-        for i, s in enumerate(selected)
-    )
+
+    new_lines, ongoing_lines = [], []
+    for i, s in enumerate(selected):
+        ev_calc = dict(s)
+        origin_fs = s.get("origin_first_seen") or s.get("first_seen")
+        if origin_fs:
+            ev_calc["first_seen"] = origin_fs
+        if ev_calc.get("latest_seen"):
+            try:
+                if int(ev_calc["latest_seen"]) > end_ts:
+                    ev_calc["latest_seen"] = end_ts
+            except (TypeError, ValueError):
+                pass
+        sec = temporal_label(ev_calc, {}, day_start, now=day_end)
+        t_disp = temporal_display(ev_calc, {}, day_start, now=day_end)
+        carry_note = ""
+        if s.get("carryover"):
+            peak = s.get("prior_peak_label") or "an earlier day"
+            carry_note = f" [CARRYOVER — {peak}; {day_label} articles are mostly next-morning reprints, NOT a new announcement]"
+        elif s.get("prior_peak_label"):
+            carry_note = f" [prior coverage peaked {s['prior_peak_label']}]"
+        line = (
+            f"{s.get('n', i + 1)}. [{t_disp}]{carry_note} {_fmt_source(ev_calc, now=day_end)}"
+            + (f"\n   (selected: {s['editor_reason']})" if s.get("editor_reason") else "")
+            + fulltext_fetch.prompt_block(s)
+        )
+        if sec == "BROKE_IN_WINDOW":
+            new_lines.append(line)
+        else:
+            ongoing_lines.append(line)
+
+    source_blocks = []
+    if new_lines:
+        source_blocks.append(f"NEW ON {day_label.upper()} (broke during this UTC day):\n" + "\n".join(new_lines))
+    if ongoing_lines:
+        source_blocks.append("STILL DEVELOPING (running before this UTC day, updated during it):\n" + "\n".join(ongoing_lines))
+    numbered = "\n\n".join(source_blocks)
+
     topic = (f'This feed monitors "{view_name}" — {view_desc}. ' if view_name and view_name != "Global News"
              else "")
     return (
-        f"You are a senior news intelligence analyst writing a Daily Recap for a decision-maker. "
-        f"The recap covers the completed UTC day {period}. It answers: what mattered during this "
-        f"UTC day?\n"
+        f"You are a sharp, dry-witted news intelligence editor writing a Daily Recap for a "
+        f"decision-maker (think The Economist's Espresso desk meets an intelligence brief). "
+        f"The recap covers the completed UTC day {period}. It answers: what actually broke on "
+        f"{day_label}, what genuinely moved on stories already underway, and why it matters.\n"
         f"CURRENT TIME: {now:%A, %B %d, %Y, %H:%M} UTC. The day is closed; do not describe events "
         f"after 23:59 UTC as part of it.\n"
         f"WORLD ANCHOR: as of the date above, the sitting U.S. president is Donald Trump. Never "
         f"attribute a story to an administration, president, or officeholder the source text does "
         f"not name.\n"
-        f"{topic}"
-        f"Cover important stories that were already running before this day and continued during "
-        f"it, as well as stories that broke during it. Say what moved for an ongoing story; do not "
-        f"re-explain its whole background.\n\n"
+        f"{topic}\n"
+        f"VOICE, TEMPORAL HONESTY & GROUNDING:\n"
+        f"- Facts stay bone-dry, concrete, and strictly grounded in the numbered sources. Never "
+        f"invent motives, reactions, or unstated facts.\n"
+        f"- CARRYOVER RULE: if a source is tagged [CARRYOVER] or carries a '(already happened "
+        f"earlier)' note with no new {day_label} event, NEVER lead the executive summary with it "
+        f"and NEVER invent a 'reiteration' or 'confirmed again'. State plainly that coverage "
+        f"continued on the earlier day's development (or skip it if stronger stories exist).\n"
+        f"- Put your dry wit in the framing and 'why it matters' — sharp, understated contrast "
+        f"grounded in facts. Example of the right register: instead of 'highlighting ongoing "
+        f"market tensions despite the rate cut', write 'the central bank cut rates on the same "
+        f"afternoon long-term bond yields climbed anyway'; instead of 'raising concerns over "
+        f"commuter disruption', write 'the transit strike emptied rail platforms while surge "
+        f"fares tripled across town'. Never copy these examples — apply the same understated "
+        f"sharpness to today's actual stories. No exclamation marks, no puns.\n"
+        f"- Hard ban on AI filler: never use 'underscoring', 'underscores', 'highlighting', "
+        f"'signaling', 'raising concerns', 'stark reminder', 'could reshape', or 'broader "
+        f"implications'. Name specifically who loses leverage, money, time, or safety.\n\n"
         f"Write exactly this shape:\n"
         f"## {view_name} — Daily Recap, {recap_date}\n\n"
-        f"A 3-5 sentence executive summary of the day, leading with the single most consequential "
-        f"development. Cite every factual sentence with [n].\n\n"
-        f"Then 8-12 key highlights as '- ' bullets (fewer if the day genuinely produced fewer; "
-        f"never pad). Open each with a short bolded label, then one or two sentences: what "
-        f"happened, naming concrete actors and figures, and why it matters.\n\n"
-        f"Then '**What to watch:**' — 2-4 sentences on what would confirm or break these "
+        f"A 3-4 sentence executive summary leading with the single most consequential geopolitical, "
+        f"economic, security, policy, infrastructure, or public-safety story that actually "
+        f"happened or escalated on {day_label} (never a [CARRYOVER] reprint, and never sports, "
+        f"celebrity, or entertainment even if listed first). Cite every factual sentence with [n].\n\n"
+        f"**Desk note:** (Optional — include ONLY if two stories form a real contrast, irony, or "
+        f"throughline worth noting in 1-2 crisp, understated sentences, cited with [n]. Skip if forced.)\n\n"
+        f"### New on {day_label}\n"
+        f"'- ' bullets for stories from the NEW ON {day_label.upper()} group (omit this section "
+        f"if that group is empty). Format each EXACTLY as: `- **Short bold label** — 1-2 crisp "
+        f"sentences [n].` Keep the ' — ' OUTSIDE the bold markers. Do NOT write [NEW] or "
+        f"[ONGOING] tags yourself — the server stamps badges automatically.\n\n"
+        f"### Still developing\n"
+        f"'- ' bullets for stories from the STILL DEVELOPING group (omit this section if that "
+        f"group is empty). Format each EXACTLY as: `- **Short bold label** — 1-2 crisp sentences "
+        f"[n].` Lead with what moved on {day_label} (or note honestly if coverage is continuing "
+        f"from an earlier date's event).\n\n"
+        f"**What to watch:** 2-3 sentences on concrete signals that would confirm or break these "
         f"developments next.\n\n"
         f"CITATIONS: cite every factual sentence with ASCII square brackets matching the numbered "
         f"list below ('[3]' or '[3][7]'). Use only numbers from the list; never write URLs.\n"
@@ -2868,6 +3114,9 @@ def _normalize_daily(text, view_name, recap_date):
             continue
         if stripped.startswith("- - "):
             stripped = "- " + stripped[4:]
+        if stripped.startswith("- "):
+            # Move a trailing dash out of bold labels: "- **Foo —** Bar" -> "- **Foo** — Bar"
+            stripped = re.sub(r"^(-\s+)\*\*([^*\n]+?)\s*[—–\-]\*\*\s*", r"\1**\2** — ", stripped)
         out.append(stripped)
     if not saw:
         out.insert(0, "")

@@ -21,6 +21,7 @@ import briefing_entailment
 import briefing_evidence
 import fulltext_fetch
 from briefing_evidence import (
+    organize_daily_sections,
     stamp_daily_temporal_badges,
     temporal_display,
     temporal_label,
@@ -775,6 +776,7 @@ def _daily_sources_payload(events, selected, recap_date, *, user_db=None):
             "n_sources": s.get("n_sources", 1),
             "report_label": s.get("report_label"),
             "chosen": is_chosen,
+            "carryover": bool(s.get("carryover")),
             "section": label,
             "temporal_display": display,
             "temporal_tooltip": tooltip,
@@ -851,6 +853,7 @@ def _generate_daily(view_id, recap_date):
             briefing, selected, sources_payload, _chat,
             daily_header=f"## {view_name} — Daily Recap, {recap_date}")
     briefing = stamp_daily_temporal_badges(briefing, sources_payload)
+    briefing = organize_daily_sections(briefing, sources_payload, recap_date)
     meta["briefing_chars"] = len(briefing)
     from models import get_user_db
     uc = get_user_db()

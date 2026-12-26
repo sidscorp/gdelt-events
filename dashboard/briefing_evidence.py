@@ -872,6 +872,96 @@ def stamp_daily_temporal_badges(briefing_md, sources):
     return "\n".join(out)
 
 
+_DAILY_SECTION_HEADING_RE = re.compile(
+    r"^(?:#{2,4}\s+|\*\*)(?:New on [A-Z][a-z]{2}\s+\d{1,2}|New developments?|Still developing|Continuing coverage|Ongoing stories?):?(?:\*\*)?\s*$",
+    re.IGNORECASE,
+)
+_DAILY_WATCH_RE = re.compile(r"^(?:#{2,4}\s+)?\*\*What to watch:?\*\*", re.IGNORECASE)
+
+
+def organize_daily_sections(briefing_md, sources, recap_date):
+    """Deterministically bucket Daily Recap bullets into 'New on <MMM DD>' and 'Still developing'.
+
+    Preserves the canonical heading, executive summary (and optional Desk note) at
+    the top, and 'What to watch' at the bottom. Uses each bullet's primary ``[N]``
+    citation's server-computed ``section`` (``BROKE_IN_WINDOW`` -> New, anything
+    else -> Still developing) so a multi-day ongoing story can never be misfiled
+    under New. Omits either subsection heading when empty. Idempotent.
+    """
+    if not briefing_md or not isinstance(sources, list) or not sources:
+        return briefing_md
+    try:
+        dt = datetime.strptime(recap_date, "%Y-%m-%d")
+        new_heading = f"### New on {_fmt_human_date(dt.date(), dt)}"
+    except (TypeError, ValueError):
+        new_heading = "### New developments"
+    ongoing_heading = "### Still developing"
+
+    pre_lines = []
+    post_lines = []
+    new_bullets = []
+    ongoing_bullets = []
+    saw_bullet = False
+    in_post = False
+
+    for line in briefing_md.splitlines():
+        stripped = line.strip()
+        if not in_post and _DAILY_SECTION_HEADING_RE.match(stripped):
+            continue
+        if _DAILY_WATCH_RE.match(stripped):
+            in_post = True
+            post_lines.append(line)
+            continue
+        if in_post:
+            post_lines.append(line)
+            continue
+        m_li = _DAILY_BULLET_RE.match(line)
+        if m_li:
+            saw_bullet = True
+            m_cite = _DAILY_CITE_RE.search(line)
+            src = None
+            if m_cite:
+                idx = int(m_cite.group(1)) - 1
+                if 0 <= idx < len(sources) and isinstance(sources[idx], dict):
+                    src = sources[idx]
+            sec = (src or {}).get("section")
+            if sec == "BROKE_IN_WINDOW":
+                new_bullets.append(line)
+            elif sec in ("ONGOING", "MATERIAL_UPDATE", "PRIOR_EVENT_COVERAGE"):
+                ongoing_bullets.append(line)
+            elif "[ONGOING" in line or "[REPORTED " in line or "[MATERIAL UPDATE" in line:
+                ongoing_bullets.append(line)
+            else:
+                new_bullets.append(line)
+            continue
+        if not saw_bullet:
+            pre_lines.append(line)
+        else:
+            # Any stray prose line after bullets (e.g. unbolded watch line)
+            if stripped:
+                in_post = True
+                post_lines.append(line)
+
+    if not new_bullets and not ongoing_bullets:
+        return briefing_md
+
+    while pre_lines and not pre_lines[-1].strip():
+        pre_lines.pop()
+    while post_lines and not post_lines[0].strip():
+        post_lines.pop(0)
+
+    parts = []
+    if pre_lines:
+        parts.append("\n".join(pre_lines))
+    if new_bullets:
+        parts.append(new_heading + "\n\n" + "\n".join(new_bullets))
+    if ongoing_bullets:
+        parts.append(ongoing_heading + "\n\n" + "\n".join(ongoing_bullets))
+    if post_lines:
+        parts.append("\n".join(post_lines))
+    return "\n\n".join(parts).strip()
+
+
 # ---------------------------------------------------------------------------
 # Stage 5 - the writer
 # ---------------------------------------------------------------------------

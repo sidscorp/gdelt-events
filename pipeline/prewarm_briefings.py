@@ -48,9 +48,11 @@ PRODUCT_RADAR = "radar"
 
 # Under the Radar views (all curated views, sourced from dashboard/views.py).
 # Refreshed on the 6h cadence (4 runs/day x 20 views ≈ $0.016/day on Venice Private).
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 _DASH_DIR = str(Path(__file__).resolve().parent.parent / "dashboard")
-if _DASH_DIR not in sys.path:
-    sys.path.insert(0, _DASH_DIR)
+for _p in (_REPO_ROOT, _DASH_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 from views import UNDER_THE_RADAR_VIEWS as RADAR_VIEWS  # noqa: E402
 RADAR_CADENCE_HOURS = 6
 RADAR_FRESH_S = RADAR_CADENCE_HOURS * 3600

@@ -617,3 +617,103 @@ def test_daily_recap_temporality_badges_archive_safe_and_event_links():
     assert 'class="temporal-badge tb-new" href="/event/cl-new"' in rendered
     assert 'class="temporal-badge tb-prior" href="https://local.test/report"' in rendered
     assert "House passed the AI chip bill 331-0." in rendered
+
+    # organize_daily_sections deterministically buckets into New on <MMM DD> + Still developing
+    md_with_desk = (
+        "## Global News — Daily Recap, 2026-12-24\n\n"
+        "Executive summary of the day [1][2].\n\n"
+        "**Desk note:** Two stories collided quietly on Dec 24 [1][2].\n\n"
+        "- **House passes AI chip export controls** — [ONGOING · SINCE DEC 21] Lawmakers voted 331-0 [1].\n"
+        "- **Northeast winter storm:** [NEW] Snow snarled holiday flights [2].\n"
+        "- [REPORTED DEC 22] Single static grid report published earlier [3].\n\n"
+        "**What to watch:** Follow-up votes next week.\n"
+    )
+    grouped = be.organize_daily_sections(md_with_desk, sources, "2026-12-24")
+    assert "**Desk note:** Two stories collided quietly on Dec 24 [1][2]." in grouped
+    assert "### New on Dec 24" in grouped
+    assert "### Still developing" in grouped
+    pos_desk = grouped.index("**Desk note:**")
+    pos_new_hdr = grouped.index("### New on Dec 24")
+    pos_new_item = grouped.index("Northeast winter storm")
+    pos_ong_hdr = grouped.index("### Still developing")
+    pos_ong_item = grouped.index("House passes AI chip export controls")
+    pos_watch = grouped.index("**What to watch:**")
+    assert pos_desk < pos_new_hdr < pos_new_item < pos_ong_hdr < pos_ong_item < pos_watch
+    # Idempotent
+    assert be.organize_daily_sections(grouped, sources, "2026-12-24") == grouped
+
+    # _annotate_daily_carryover flags Dec 25 syndicated reprints of a Dec 24 announcement,
+    # leaves genuinely new Dec 25 developments unflagged, and ignores after-midnight rows.
+    import briefing
+    reprint_ev = {
+        "title": "Trump to sign bill on export controls | Arkansas Democrat Gazette",
+        "description": "President Donald Trump plans to sign bipartisan export control bill.",
+        "n_sources": 13,
+    }
+    reprint_members = [
+        {"url": f"https://radio{i}.test/a", "crawled_at": 20261224140000 + i,
+         "title": "Trump to sign bipartisan bill on AI chip export controls",
+         "desc": "President Donald Trump plans to sign bipartisan export control bill."}
+        for i in range(19)
+    ] + [
+        {"url": f"https://reprint{i}.test/b", "crawled_at": 20261225090000 + i,
+         "title": "Trump to sign bill on export controls",
+         "desc": "President Donald Trump plans to sign bipartisan export control bill."}
+        for i in range(13)
+    ] + [
+        {"url": "https://future.test/c", "crawled_at": 20261226020000,
+         "title": "FUTURE_AFTER_MIDNIGHT_TOKEN_MUST_NOT_LEAK",
+         "desc": "After midnight text."}
+    ]
+    briefing._annotate_daily_carryover(reprint_ev, reprint_members, 20261225000000, 20261225235959)
+    assert reprint_ev.get("carryover") is True
+    assert "Dec 24 (19 articles)" in (reprint_ev.get("prior_peak_label") or "")
+    assert "FUTURE_AFTER_MIDNIGHT" not in (reprint_ev.get("prior_summary") or "")
+
+    # Genuine new Day-2 development (e.g. ceasefire broken by strikes) is NOT carryover
+    escalation_ev = {
+        "title": "Drones and artillery shatter holiday truce across frontline neighborhoods",
+        "description": "Overnight missile barrages damaged apartment blocks and knocked out substations.",
+        "n_sources": 9,
+    }
+    escalation_members = [
+        {"url": f"https://day1-{i}.test/a", "crawled_at": 20261224120000 + i,
+         "title": "Diplomats announce 48-hour holiday ceasefire framework in Geneva",
+         "desc": "Envoys agreed to pause hostilities starting at midnight."}
+        for i in range(4)
+    ] + [
+        {"url": f"https://day2-{i}.test/b", "crawled_at": 20261225100000 + i,
+         "title": "Drones and artillery shatter holiday truce across frontline neighborhoods",
+         "desc": "Overnight missile barrages damaged apartment blocks and knocked out substations."}
+        for i in range(9)
+    ]
+    briefing._annotate_daily_carryover(escalation_ev, escalation_members, 20261225000000, 20261225235959)
+    assert not escalation_ev.get("carryover")
+
+    # _normalize_daily moves bolded trailing dashes cleanly outside **...**
+    norm = briefing._normalize_daily(
+        "## Global News — Daily Recap, 2026-12-25\n\n- **Export-Control Bill —** Text [1].",
+        "Global News", "2026-12-25",
+    )
+    assert "- **Export-Control Bill** — Text[1]." in norm
+
+    # Morning-after previous-weekday carryover detector catches Thursday news printed Friday
+    thu_reprint = {
+        "title": "Trump to sign bill on export controls | Arkansas Democrat Gazette",
+        "description": "WASHINGTON -- President Donald Trump told NBC News on Thursday that he planned to sign a bipartisan bill.",
+    }
+    briefing._annotate_prev_weekday_carryover(thu_reprint, "2026-12-25")
+    assert thu_reprint.get("carryover") is True
+    assert "Dec 24" in (thu_reprint.get("prior_peak_label") or "")
+
+    # Story mentioning BOTH Thursday and Friday stays active (not carryover)
+    fri_active = {
+        "title": "Ceasefire breaks on Friday after Thursday truce deal",
+        "description": "Following the truce announced on Thursday, strikes resumed Friday morning.",
+    }
+    briefing._annotate_prev_weekday_carryover(fri_active, "2026-12-25")
+    assert not fri_active.get("carryover")
+
+    # prewarm_briefings adds repo root to sys.path so `from pipeline import radar_social` works
+    from pipeline import prewarm_briefings
+    assert prewarm_briefings._REPO_ROOT in sys.path

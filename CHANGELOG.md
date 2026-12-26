@@ -17,6 +17,42 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Daily Recap New vs Still developing sections, carryover detection, and Radar Bluesky sys.path fix
+
+**What** — Three reliability and editorial upgrades across Daily Recap and scheduled prewarm:
+1. **Two-section Daily Recap layout (`dashboard/briefing_evidence.py::organize_daily_sections`,
+   `dashboard/briefing.py::_build_daily_prompt`, `dashboard/routes/api_briefing.py`):**
+   Pre-groups selected stories by server-owned temporality and deterministically organizes
+   Daily Recaps into executive summary (+ optional grounded `**Desk note:**`),
+   `### New on <MMM DD>`, `### Still developing`, and `**What to watch:**`, with a sharper
+   dry-witted editorial register, anti-AI-filler bans, bold em-dash normalization
+   (`- **Label** —`), and strengthened `not_news` filtering in `_select_events`.
+2. **Zero-LLM prior-day carryover detection (`dashboard/briefing.py::_annotate_daily_carryover`,
+   `_annotate_prev_weekday_carryover`):** Flags syndicated next-morning reprints using
+   token novelty vs prior-day cluster members (strictly `<= end_ts`) plus a morning-after
+   previous-weekday anchor check (e.g., catching Friday print editions leading with
+   `"told NBC News on Thursday"`), preventing prior-day announcements from leading the next
+   day's recap or fabricating fake "reiterations".
+3. **Under the Radar Bluesky Task Scheduler fix (`pipeline/prewarm_briefings.py`):** Adds
+   `_REPO_ROOT` to `sys.path` at import time alongside `_DASH_DIR` so scheduled runs no
+   longer hit `No module named 'pipeline'` when importing `pipeline.radar_social`.
+
+**Why** — Scheduled `03:17 EST` prewarm refreshed all 20 Radar views then silently skipped
+Bluesky publishing due to missing repo root on `sys.path`; live Dec 25 Daily Recap testing
+showed flat bullet walls were harder to scan and syndicated Dec 24 reprints could lead the
+Dec 25 recap.
+
+**How it was verified** — Full offline pytest suite (`144 passed`, including unit tests for
+`organize_daily_sections`, `_annotate_daily_carryover`, `_annotate_prev_weekday_carryover`,
+`_normalize_daily`, and `prewarm_briefings._REPO_ROOT`); verified real Dec 25 generation on
+dev `:8016` (both Dec 24 export-control reprints flagged `carryover=True` and dropped);
+deployed to prod `:8015` + dev `:8016`, backfilled recent cached Daily Recaps into two
+sections at $0, and confirmed live Under the Radar Bluesky thread publication.
+
+**Files** — `pipeline/prewarm_briefings.py`, `dashboard/briefing.py`,
+`dashboard/briefing_evidence.py`, `dashboard/routes/api_briefing.py`,
+`tests/test_temporality_and_graph.py`, `CHANGELOG.md`.
+
 ## 2026-12-26 — Archive-safe temporality badges and clickable /event/ links in Daily Recap
 
 **What** — Add the same server-owned temporal terminology (`NEW`, `ONGOING`,

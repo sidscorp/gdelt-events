@@ -427,6 +427,69 @@ def test_a_company_name_that_is_also_its_ticker_still_casts_doubt(client, tmp_pa
         ("Pine Valley", "Unverified name")]
 
 
+def short_name_fixture(client, tmp_path):
+    make_data(tmp_path, [gal("https://m.test/1", "River Light opens a harvest office", minute=1)])
+    make_registry(tmp_path)
+    live = "2026-12-20 04:00:00"
+    with duckdb.connect(str(tmp_path / "entities.duckdb")) as con:
+        con.executemany("INSERT INTO entity_registry VALUES (?,?,?,?,?,?,?,?)", [
+            (f"sec:{cik}", name, norm, cik, tickers, "NYSE", True, live) for cik, name, norm, tickers in [
+                (40, "River Light Inc", "RIVER LIGHT", ["RLT"]),
+                (41, "Harvest Foods Co", "HARVEST FOODS", ["HVF"]),
+                (42, "Harvest Energy Corp", "HARVEST ENERGY", ["HVE"]),
+                (43, "Harvest Capital Trust", "HARVEST CAPITAL", ["HVC"]),
+                (44, "Harvest Logistics Group", "HARVEST LOGISTICS", ["HVL"]),
+                (45, "Orchard Software", "ORCHARD SOFTWARE", ["ORSW"]),
+                (46, "Sun Power Works", "SUN POWER", ["SPWX"]),
+                (47, "Lumen Stone Holdings", "LUMEN STONE", ["LMS"]),
+            ]])
+        con.execute("INSERT INTO entity_alias VALUES "
+                    "('sec:47','River-Light','RIVER-LIGHT','T2_SUCCESSOR',TRUE)")
+    people = "Harvest Engine,1;Orchard Keeper,2;Sun Ra,3;River Light Jones,4"
+    add_source_rows(tmp_path, [("INSERT INTO gkg VALUES (?,?,?,?)", [
+        ("v1", "Harvest,1;Sun,2;Orchard,3;Claude,4", people, ""),
+        ("v2", "Harvest,1;Sun,2;Claude,4", "Harvest Engine,1", ""),
+    ])])
+    return rebuild(client, tmp_path)
+
+
+def companies(search, query):
+    return [(c["id"], c["via"]) for c in search(query)["companies"]]
+
+
+def test_punctuation_matches_names_without_creating_tickers_or_changing_articles(client, tmp_path):
+    search = short_name_fixture(client, tmp_path)
+    # The exact alias comes first; the same words without the hyphen follow.
+    assert companies(search, "River-Light") == [
+        ("sec:47", "Registry alias"), ("sec:40", "Normalized name")]
+    assert companies(search, "River, Light!") == [("sec:40", "Normalized name")]
+    assert companies(search, "river light") == [("sec:40", "Company name")]
+    assert companies(search, "rlt") == [("sec:40", "Ticker")]
+    assert companies(search, "$RLT") == [] and companies(search, "(r)") == []
+    assert titles(search("River-Light")) == titles(search("river light")) != []
+
+
+def test_possible_companies_need_a_whole_word_and_organization_evidence(client, tmp_path):
+    search = short_name_fixture(client, tmp_path)
+    possible = "Possible name · starts with"
+    assert companies(search, "Harvest") == [
+        ("sec:41", possible), ("sec:42", possible), ("sec:43", possible)]
+    assert search("harvest")["matched"] == 1
+    assert companies(search, "harvest foods") == [("sec:41", "Company name")]
+    # One document, three letters, part of a word, or no organization at all.
+    for query in ("orchard", "sun", "harv", "harvest fo", "lumen"):
+        assert companies(search, query) == [], query
+
+
+def test_short_forms_cast_doubt_on_people_only_with_both_kinds_of_evidence(client, tmp_path):
+    search = short_name_fixture(client, tmp_path)
+    for name, kind, documents in [
+            ("harvest engine", "Unverified name", 2), ("river light jones", "Unverified name", 1),
+            ("orchard keeper", "Person", 1), ("sun ra", "Person", 1), ("claude monet", "Person", 2)]:
+        assert [(e["kind"], e["documents"]) for e in search(name)["entities"]] == [(kind, documents)], name
+    assert companies(search, "claude") == []
+
+
 def test_copies_and_unknown_outlets_are_not_co_mention_evidence(client, tmp_path):
     base = "Medtronic recalls insulin pumps after reports of battery faults in hospitals across the country"
     make_data(tmp_path, [

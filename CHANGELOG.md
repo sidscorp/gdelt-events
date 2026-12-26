@@ -22,7 +22,9 @@ Format for each entry:
 **What** — Discovery suggests a registry company for an exact ticker, name or alias, without changing
 the search. Reporting ranks ahead of listings, quote pages and roundups; near-identical headlines show
 once; an "Also mentioned" list shows names found at two or more outlets. A "person" that is or begins
-with a registry company name is kept and labelled "Unverified name". The index now covers 72 hours,
+with a registry company name is kept and labelled "Unverified name". Names differing only in
+punctuation now match, short forms that GDELT also uses for an organization offer possible companies
+and cast the same doubt, and "Person" is shown as an automated label. The index now covers 72 hours,
 is replaced atomically, and is refreshed by ingest and the dev snapshot rebuild once a data directory
 has one.
 **Why** — A ticker or company name gave no company, product listings outranked reporting, a product was
@@ -35,7 +37,7 @@ Not yet run on real data: build time, index size, ingest-cycle cost and query la
 `dashboard/discovery.py`, `dashboard/static/js/dashboard.js`, `dashboard/static/sw.js`,
 `dashboard/templates/index.html`, `dashboard/templates/methodology.html`, `tests/test_discovery.py`,
 `tests/topics_viewport.mjs`, `docs/discovery-dev.md`, `README.md`
-**Notes** — JS v56, shell v81, index format 3. No new service or schedule, and the live database is only read. Ingest
+**Notes** — JS v57, shell v82, index format 4. No new service or schedule, and the live database is only read. Ingest
 refreshes only a directory that already has an index: do not build one in the production data directory.
 The interpreter-selection code that lets a timeout stop a Windows worker is now shared with the FDA
 events step. See `docs/discovery-dev.md`.

@@ -2753,7 +2753,11 @@ function discoveryButton(parent, label, detail, action) {
 function noteUnverified(block, entries) {
   if (!entries.some(entry => entry.kind === 'Unverified name')) return;
   block.appendChild(el('p', 'discovery-note',
-    'Unverified name: GDELT classified it as a person, but the name also matches or starts with a company name.'));
+    'GDELT tagged this as a person, but the name overlaps a company or organization.'));
+}
+
+function nameKind(kind) {
+  return kind === 'Person' ? 'Person (automated label)' : kind;
 }
 
 function searchFor(name) {
@@ -2799,8 +2803,10 @@ function renderDiscovery(query, data) {
   }
 
   if (companies.length) {
-    const block = discoveryBlock('Company matches',
-      `Registry suggestions only. Article counts still match “${query}”.`);
+    const possible = companies.some(company => company.via === 'Possible name · starts with');
+    const block = possible
+      ? discoveryBlock('Possible companies', `These registry names start with “${query}”. They may be unrelated.`)
+      : discoveryBlock('Company matches', `Registry suggestions only. Article counts still match “${query}”.`);
     for (const company of companies) {
       discoveryButton(block, company.name, [
         company.symbol, company.exchange, company.via, company.as_of && `Registry ${company.as_of}`,
@@ -2836,7 +2842,7 @@ function renderDiscovery(query, data) {
       'GDELT name mentions · document counts are independent of article matches.');
     for (const entity of data.entities) {
       discoveryButton(block, entity.name,
-        `${entity.kind} · ${entity.documents.toLocaleString()} ${entity.documents === 1 ? 'document' : 'documents'}`,
+        `${nameKind(entity.kind)} · ${entity.documents.toLocaleString()} ${entity.documents === 1 ? 'document' : 'documents'}`,
         // Already searched, or longer than a query may be.
         entity.name.toLowerCase() === needle || entity.name.length > 80 ? null : () => searchFor(entity.name));
     }
@@ -2847,7 +2853,7 @@ function renderDiscovery(query, data) {
     const block = discoveryBlock('Also mentioned',
       'GDELT names in matching coverage from multiple outlets. Not verified relationships.');
     for (const entry of related) {
-      discoveryButton(block, entry.name, `${entry.kind} · ${entry.stories} matching reports`,
+      discoveryButton(block, entry.name, `${nameKind(entry.kind)} · ${entry.stories} matching reports`,
         entry.name.length > 80 ? null : () => searchFor(entry.name));
     }
     noteUnverified(block, related);

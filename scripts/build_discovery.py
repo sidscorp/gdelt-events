@@ -25,7 +25,7 @@ from views import VIEWS  # noqa: E402
 
 WINDOW_HOURS = 72
 # Part of the change signature: bump when the index layout changes.
-BUILD_FORMAT = 3
+BUILD_FORMAT = 4
 COVERAGE_SQL = "SELECT min(crawled_at), max(crawled_at) FROM discovery_gal"
 DOCS_SQL = """
 WITH latest AS (
@@ -159,6 +159,9 @@ def _write(source, target, entities):
             target.executemany("INSERT OR IGNORE INTO mentions VALUES (?,?,?)",
                                [(url, entity, _kind(kind, entity, company_keys))
                                 for url, entity in batch])
+        if kind == "Organization":
+            # Runs before people: a short form counts when GDELT uses it for an organization too.
+            company_keys |= _short_company_names(company_keys, target)
     _copy(source.execute(REGISTRY_SQL), target, "INSERT INTO registry VALUES (?,?)")
     target.commit()
 
@@ -168,6 +171,15 @@ def _write(source, target, entities):
 
 def _key(text):
     return " ".join((text or "").split()).lower()
+
+
+def _short_company_names(company_keys, target):
+    """Leading words of registry names that GDELT also names as organizations."""
+    leading = {" ".join(words[:end]) for words in map(str.split, company_keys)
+               for end in range(1, len(words))}
+    organizations = target.execute(
+        "SELECT key FROM names WHERE kind='Organization' AND n>=2 AND length(key)>=4")
+    return leading & {_key(key) for (key,) in organizations}
 
 
 def _kind(kind, name, company_keys):

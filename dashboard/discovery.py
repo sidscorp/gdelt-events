@@ -18,6 +18,8 @@ from views import VIEWS
 MATCH_CAP = 500
 DEADLINE_S = 0.7
 _EVENT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_COMPANY_COLUMNS = "SELECT entity_id AS id,name,symbol,exchange,lookup,via,as_of FROM companies "
+_POSSIBLE_VIA = "Possible name · starts with"
 # Listing and quote pages: still counted, just ranked after reporting.
 _LISTING_PATH = re.compile(r"/(?:products?|shop|catalog|quotes?|stocks?|market-data)/", re.I)
 _LISTING_TITLE = re.compile(
@@ -162,6 +164,41 @@ def _related(mentions, rows, needle):
     return sorted(related, key=lambda r: (-r["stories"], r["name"].casefold(), r["kind"]))[:4]
 
 
+def _exact_companies(con, needle):
+    """The query as typed, then without punctuation. Stripping never creates a ticker match."""
+    typed = " ".join(needle.split())
+    keys = list(dict.fromkeys([typed, " ".join(re.findall(r"[^\W_]+", needle))]))
+    found = {}
+    for key in keys:
+        if key != typed and len(key) < 3:
+            continue
+        for row in con.execute(
+                _COMPANY_COLUMNS + "WHERE key=? ORDER BY name,entity_id LIMIT 5", (key,)):
+            company = dict(row)
+            if key != typed:
+                if company["via"] == "Ticker":
+                    continue
+                company["via"] = "Normalized name"
+            found.setdefault(company["id"], company)
+    return list(found.values())[:5]
+
+
+def _possible_companies(con, needle, names):
+    """Registry names beginning with a word GDELT also uses alone for an organization."""
+    typed = " ".join(needle.split())
+    if (sum(c.isalpha() for c in typed) < 4
+            or not any(r["key"] == typed and r["kind"] == "Organization" and r["n"] >= 2
+                       for r in names)):
+        return []
+    found = {}
+    for row in con.execute(
+            _COMPANY_COLUMNS + "WHERE key>=? AND key<? AND via='Company name' "
+            "ORDER BY length(key),key,entity_id LIMIT 20",
+            (typed + " ", typed + " " + chr(0x10ffff))):
+        found.setdefault(row["id"], dict(row, via=_POSSIBLE_VIA))
+    return list(found.values())[:3]
+
+
 def search(data_dir, query):
     needle = query.lower()
     bounds = (needle, needle + chr(0x10ffff))
@@ -173,15 +210,13 @@ def search(data_dir, query):
         coverage = con.execute("SELECT first_stamp,last_stamp FROM coverage").fetchone()
         # Indexes built before these tables existed still answer.
         tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        companies = []
-        if "companies" in tables:
-            companies = [dict(r) for r in con.execute(
-                "SELECT entity_id AS id,name,symbol,exchange,lookup,via,as_of FROM companies "
-                "WHERE key=? ORDER BY name,entity_id LIMIT 5", (" ".join(needle.split()),))]
         names = con.execute(
             "SELECT key,name,kind,n FROM names WHERE key>=? AND key<? "
             "ORDER BY (key=?) DESC,n DESC,key,kind LIMIT 12",
             (*bounds, needle)).fetchall()
+        companies = []
+        if "companies" in tables:
+            companies = _exact_companies(con, needle) or _possible_companies(con, needle, names)
         registry = con.execute(
             "SELECT key,name FROM registry WHERE key>=? AND key<? ORDER BY key LIMIT 6",
             bounds).fetchall()

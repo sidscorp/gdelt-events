@@ -10,12 +10,18 @@ From the All tab of the Topics panel, three or more characters search:
 - **Articles** from the 72 hours ending at the newest indexed article, titles and summaries, all
   languages. Matching is on ordered word tokens (`GLP-1` also matches `GLP 1`). The query is never
   rewritten or expanded.
-- **Company matches** from the entity registry: an exact ticker, company name or registry alias.
-  A suggestion with its registry date and an explicit button to search that name.
+- **Company matches** from the entity registry: an exact ticker, company name or registry alias,
+  or a name that differs only in punctuation (never a ticker). Each shows its registry date and has
+  an explicit button to search that name.
+- **Possible companies**, only when nothing matched exactly: up to three registry names starting
+  with the whole query, for a query of four or more letters that GDELT uses as an organization in at
+  least two documents.
 - **Names** GDELT extracted, the FDA device registry, related topics and **Also mentioned**: names
   in matching reports from at least two outlets. A "person" whose name is, or begins with, a registry
-  company name of four or more characters is kept and labelled **Unverified name**. The label is set
-  when the index is built, so it is the same for every query.
+  company name of four or more characters is kept and labelled **Unverified name**. So are names
+  beginning with the leading words of a registry name, when GDELT uses those words for an
+  organization in at least two documents. The label is set when the index is built, so it is the same
+  for every query.
 
 ## Build and refresh
 
@@ -73,10 +79,12 @@ These are examples, not special cases: try companies from other sectors and expe
 - No stemming, fuzzy match or alias expansion for articles.
 - Topic counts and truncation apply to the newest 500 matching articles.
 - Name suggestions are prefix matches. Extracted labels are not verified identities.
-- "Unverified name" only compares full registry company names. A product named after a brand, alias
+- "Unverified name" compares registry company names and their corroborated leading words. A product named after a brand, alias
   or ticker, or with no company name in it, can still show as a person. A real person whose name
   begins with a company's name (a one-word company that is also a first name) is labelled too.
-- Company suggestions need an exact key and show at most five. A missing registry file means none.
+  A leading word counts only with organization evidence, which a common first name can also have.
+- Company matches show at most five and possible companies three. A missing registry file means
+  none. A company whose name is also its ticker is not offered as a possible company.
 - "Also mentioned" counts matching reports, not distinct events, and states no relationship. Reports
   with no known outlet and copies of a report are left out.
 - Listings, quote pages and roundups are recognised by address path, a few English headline phrases

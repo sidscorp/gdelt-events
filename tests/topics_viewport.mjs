@@ -70,6 +70,14 @@ const SEARCHES = {
       hitStory('Traversal event', '/event/x', { cluster: '../admin' }),
     ],
   }),
+  harvest: found({
+    matched: 1, stories: [hitStory('Harvest season opens', 'https://news.test/harvest')],
+    companies: ['Foods', 'Energy'].map((word, i) => ({
+      ...MEDTRONIC, id: `sec:${40 + i}`, name: `Harvest ${word} Co`, lookup: `HARVEST ${word.toUpperCase()}`,
+      symbol: `HV${i}`, via: 'Possible name · starts with',
+    })),
+    entities: [{ name: 'Jane Harvest', kind: 'Person', documents: 3 }],
+  }),
   slow: found({ matched: 1, stories: [hitStory('Slow stale result', 'https://news.test/slow')] }),
 };
 const story = (title, cluster, section = '') => ({ title, cluster, section });
@@ -514,7 +522,8 @@ async function discovery(width, height) {
   const mentioned = block('Also mentioned');
   assert.deepEqual(await mentioned.locator('button').allTextContents(),
     ['Acme ClinicOrganization · 2 matching reports', 'Acme SprintUnverified name · 2 matching reports'], at);
-  assert.match(await mentioned.locator('.discovery-note').last().textContent(), /^Unverified name: GDELT classified/, at);
+  assert.equal(await mentioned.locator('.discovery-note').last().textContent(),
+    'GDELT tagged this as a person, but the name overlaps a company or organization.', at);
   assert.equal(await block('Companies, people & places').count(), 0, at);
   assert.ok(await page.locator('#topics').evaluate(el => el.scrollWidth <= el.clientWidth), `${at} company width`);
   await company.getByRole('button', { name: 'Search “Medtronic”', exact: true }).click();
@@ -523,6 +532,18 @@ async function discovery(width, height) {
   await page.getByRole('link', { name: 'Pump event' }).waitFor();
   assert.equal(await page.getByText('Unrelated MDT timetable').count(), 0, `${at} old results replaced`);
   assert.equal(stub.searches.at(-1), 'Medtronic', at);
+  await search.fill('Harvest');
+  const possible = block('Possible companies');
+  await possible.waitFor();
+  assert.equal(await block('Company matches').count(), 0, `${at} a prefix is not a match`);
+  assert.equal(await possible.locator('.discovery-note').textContent(),
+    'These registry names start with “Harvest”. They may be unrelated.', at);
+  assert.equal(await search.inputValue(), 'Harvest', `${at} nothing selected for the reader`);
+  assert.match(await block('Companies, people & places').locator('button').textContent(),
+    /Person \(automated label\) · 3 documents$/, at);
+  assert.ok(await page.locator('#topics').evaluate(el => el.scrollWidth <= el.clientWidth), `${at} possible width`);
+  await possible.getByRole('button', { name: 'Search “Harvest Foods”', exact: true }).click();
+  assert.equal(await search.inputValue(), 'Harvest Foods', `${at} explicit possible search`);
   await search.fill('medtronic');
   await block('Recent coverage').waitFor();
 

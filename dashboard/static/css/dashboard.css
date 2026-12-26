@@ -203,7 +203,11 @@ header h1 span { color: var(--accent-brand); }
   body:has(.dashboard-layout.topics-collapsed) { max-width: none; }
   .dashboard-layout.topics-collapsed { grid-template-columns: minmax(0, 1fr); }
   .dashboard-layout.topics-collapsed .coverage-nav { padding-right: 2.4rem; }
-  .dashboard-layout.topics-collapsed .briefing-body { max-width: none; }
+  .dashboard-layout.topics-collapsed .briefing-body,
+  .dashboard-layout.topics-collapsed .radar-list,
+  .dashboard-layout.topics-collapsed .radar-sub,
+  .dashboard-layout.topics-collapsed .radar-foot,
+  .dashboard-layout.topics-collapsed .radar-teaser { max-width: none; }
   .dashboard-layout.topics-collapsed .topics-resizer,
   .dashboard-layout.topics-collapsed #topics { display: none; }
   .dashboard-layout.topics-collapsed .topics-reveal {

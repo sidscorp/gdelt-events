@@ -170,15 +170,23 @@ def story_corpus(event, members=6):
 # ---------------------------------------------------------------------------
 # Stage 2 - editorial selection
 # ---------------------------------------------------------------------------
+def _is_global(view_name):
+    return not view_name or view_name == "Global News"
+
+
 def _editorial_scope(view_name, view_desc):
     """What belongs in this feed. Shared by the editor and the fact stage."""
-    if not view_name or view_name == "Global News":
+    if _is_global(view_name):
         return (
             "SCOPE: general world news. Prioritise time-sensitive developments with broad public "
             "consequences: safety, conflict, the economy, law, public services, public health and "
             "the like. Major science or culture belongs only when the reporting shows a real-world "
             "effect, not because it is curious. Anniversaries, promotion and retrospectives do "
-            "not belong. A major development reported by a single source still belongs.\n\n")
+            "not belong. Reject isolated crimes, individual arrests, routine local weather, seasonal "
+            "shopping statistics, sports fixtures and corporate announcements unless the reporting "
+            "documents concrete wider consequences. Scale is who is affected, not how many outlets "
+            "carry the story, and restating the incident is not a consequence. A major development "
+            "reported by a single source still belongs.\n\n")
     return (
         f'SCOPE: the feed "{view_name}"' + (f" — {view_desc}" if view_desc else "") + ". The topic "
         "must be central to the story, not incidental. Test: swap the object, employer, location "
@@ -340,7 +348,14 @@ def consolidation_prompt(selected, previous, previous_at, now=None, *, view_name
         "selected. \"direct\" = it belongs; \"incidental\" = the link to the feed is only in "
         "passing; \"background\" = curiosity, anniversary, promotion, retrospective or explainer.\n"
         "- impact: one brief explicit consequence taken from the reporting, or \"\" if the "
-        "reporting states none. Never guess an effect.\n"
+        "reporting states none. Never guess an effect, and restating the incident is not a "
+        "consequence.\n"
+        "- reach: \"individual\" | \"local\" | \"sector\" | \"national\" | \"international\", "
+        "by WHO is directly affected according to the reporting, not by the dateline, who takes "
+        "part or how many countries are mentioned. \"sector\" means a material industry-wide "
+        "effect. Routine crime and seasonal statistics with no documented wider effect are "
+        "\"local\"; science and national policy with demonstrated consequences still qualify as "
+        "wider.\n"
         "- EVERY story has facts. A report carried by one outlet still states things; record "
         "those with \"basis\": \"single source\". Never return a story with an empty facts list.\n"
         "- A fact is something the text reports as established.\n"
@@ -389,6 +404,7 @@ def consolidation_prompt(selected, previous, previous_at, now=None, *, view_name
         '"coverage_role": "new_event|reaction_followup|ongoing_process", '
         '"relevance": "direct|incidental|background", '
         '"impact": "<explicit consequence from the reporting, or empty>", '
+        '"reach": "individual|local|sector|national|international", '
         '"material_change": "<specific new thing>"|null, "salience": <1-5>, '
         '"same_event_as": <earlier id>|null, "prior_story": <previous item number>|null, '
         '"related": [{"id": <int>, "basis": "<explicit link>"}]}\n\n'
@@ -411,6 +427,8 @@ def _clean_event_date(raw):
 
 
 RELEVANCE = ("direct", "incidental", "background")
+REACH = ("individual", "local", "sector", "national", "international")
+GLOBAL_SECTOR_SALIENCE = 4
 
 
 VALID_COVERAGE_ROLES = frozenset({"new_event", "reaction_followup", "ongoing_process"})
@@ -448,7 +466,9 @@ def parse_evidence(raw, selected):
         coverage_role = raw_role if raw_role in VALID_COVERAGE_ROLES else None
         relevance = str(item.get("relevance") or "").strip().lower()
         impact = item.get("impact", False)
+        reach = str(item.get("reach") or "").strip().lower()
         evidence[n] = {
+            "reach": reach if reach in REACH else None,
             # None marks a missing or malformed field; a null impact means there is none.
             "relevance": relevance if relevance in RELEVANCE else None,
             "impact": "" if impact is None else impact.strip() if isinstance(impact, str) else None,
@@ -1565,17 +1585,25 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
 
     if gated:
         # An omitted judgement is a broken reply, not a quiet feed.
+        world = _is_global(view_name)
         unjudged = [c["n"] for c in selected
-                    if evidence[c["n"]]["relevance"] is None or evidence[c["n"]]["impact"] is None]
+                    if evidence[c["n"]]["relevance"] is None or evidence[c["n"]]["impact"] is None
+                    or world and evidence[c["n"]]["reach"] is None]
         if unjudged:
             raise PipelineError(f"no usable relevance judgement for stories {unjudged}")
         relevant = []
         for c in selected:
             relevance, impact = evidence[c["n"]]["relevance"], evidence[c["n"]]["impact"]
+            reach = evidence[c["n"]]["reach"]
             if relevance != "direct":
                 meta["gate_rejections"].append(_rejection(c, f"{relevance} to this feed"))
             elif impact.lower().strip(" .") in ("", "none", "n/a", "null"):
                 meta["gate_rejections"].append(_rejection(c, "no consequence stated in the reporting"))
+            elif world and reach in ("individual", "local"):
+                meta["gate_rejections"].append(_rejection(c, f"{reach} reach, too narrow for Global News"))
+            elif world and reach == "sector" and evidence[c["n"]]["salience"] < GLOBAL_SECTOR_SALIENCE:
+                meta["gate_rejections"].append(
+                    _rejection(c, "sector reach without high salience, too narrow for Global News"))
             else:
                 relevant.append(c)
         selected = relevant

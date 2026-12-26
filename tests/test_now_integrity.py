@@ -479,8 +479,9 @@ def story(key, title, hours=1, first=2, members=(), **extra):
             "new_coverage": list(members), "latest_coverage": [], **extra}
 
 
-def fact(n, salience=4, change=None, relevance="direct", impact="Residents are affected."):
-    return {"id": n, "relevance": relevance, "impact": impact, "summary": "s", "facts": [{"text": "A fact.", "basis": "corroborated"}],
+def fact(n, salience=4, change=None, relevance="direct", impact="Residents are affected.",
+         reach="national"):
+    return {"id": n, "relevance": relevance, "impact": impact, "reach": reach, "summary": "s", "facts": [{"text": "A fact.", "basis": "corroborated"}],
             "claims": [], "numbers": [], "uncertainty": "corroborated", "material_change": change,
             "salience": salience, "related": []}
 
@@ -897,3 +898,53 @@ def test_the_opening_paragraph_must_cite_the_top_story(run):
                                               {"text": "Then ferry.", "cites": [1]}])
     _, calls, _ = run(events, picks(1, 2), facts, [wrong, writer(*items)])
     assert len(calls) == 4 and "must cite [1]" in calls[3]
+
+
+@pytest.mark.parametrize(("title", "judged", "why"), [
+    ("Police arrest man over break-in at corner shop",
+     fact(1, salience=5, impact="Suspect arrested.", reach="local"), "local reach"),
+    ("Neighbour arrested after garden dispute",
+     fact(1, salience=5, impact="Suspect arrested.", reach="individual"), "individual reach"),
+    ("Holiday footfall falls at high street shops",
+     fact(1, salience=5, impact="Decline in retail footfall.", reach="local"), "local reach"),
+    ("Chain announces new loyalty scheme",
+     fact(1, salience=3, reach="sector"), "sector reach without high salience"),
+], ids=["arrest", "one person", "seasonal footfall", "minor sector"])
+def test_narrow_stories_are_left_out_of_global_news_whatever_their_salience(run, title, judged, why):
+    _, calls, (_, meta, sources, _) = run([story("a", title)], picks(1), [judged])
+    assert len(calls) == 2 and meta["quiet"] and not any(s["chosen"] for s in sources)
+    assert [r["why"] for r in meta["gate_rejections"]] == [f"{why}, too narrow for Global News"]
+
+
+@pytest.mark.parametrize(("reach", "salience"), [("national", 3), ("international", 3), ("sector", 4)])
+def test_wide_disruption_stays_in_global_news(run, reach, salience):
+    _, calls, (_, _, sources, _) = run(
+        [story("a", "Software failure halts admissions at hospitals nationwide", n_sources=1)], picks(1),
+        [fact(1, salience=salience, reach=reach)], writer(item(1, "Hospital admissions halted")))
+    assert [s["n"] for s in sources if s["chosen"]] == [1]
+    assert "WHO is directly affected" in calls[1] and "individual arrests" in calls[0]
+
+
+@pytest.mark.parametrize("reach", [None, "regional", "missing"])
+def test_global_news_needs_a_usable_reach(run, reach):
+    judged = fact(1, reach=reach)
+    if reach == "missing":
+        del judged["reach"]
+    run.previous([OLD])
+    response, _, (briefing, _, _, _) = run(
+        [story("a", "Ferry service resumes across the eastern strait")], picks(1), [judged])
+    assert response.json["last_attempt_outcome"] == "failed:now_pipeline"
+    assert briefing == "## Old\n\nold text"
+
+
+def test_a_topic_feed_has_no_reach_requirement(run):
+    events = [story("a", "Device makers face new battery testing rule"),
+              story("b", "Hospital trust recalls infusion pumps")]
+    second = fact(2, salience=3, reach="local")
+    first = fact(1, salience=3, reach="sector")
+    del first["reach"]
+    _, calls, (_, _, sources, _) = run(
+        events, picks(1, 2), [first, second],
+        writer(item(1, "Battery testing rule"), item(2, "Infusion pumps recalled")), view="Medical Devices")
+    assert [s["n"] for s in sources if s["chosen"]] == [1, 2]
+    assert "individual arrests" not in calls[0]

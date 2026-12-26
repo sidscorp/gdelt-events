@@ -46,6 +46,12 @@ the editor was asked to include some under-covered items.
 **How it was verified** — Pre-deployment checks: `tests/test_now_integrity.py` and the Now pipeline
 tests with a scripted model. No new live model generation; how a real model judges relevance has not
 been checked.
+**Second iteration** — The first live development run (`91b67bf`) put a routine local arrest and a
+holiday retail footfall report in Global News, with "suspect arrested" and "decline in retail
+footfall" accepted as consequences. The Global scope now rejects these kinds of story, and the fact
+stage returns who is directly affected: individual and local are dropped, sector needs salience 4.
+A missing value fails the run. Topic feeds have no such requirement. This iteration has scripted
+tests only; it has not been run live.
 **Files** — `dashboard/briefing_evidence.py`, `dashboard/templates/methodology.html`,
 `tests/test_now_integrity.py`, `tests/test_briefing_now_routes.py`
 **Notes** — No new model stage. Expect shorter and more often quiet briefings. A reply that omits the

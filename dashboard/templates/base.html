@@ -15,7 +15,7 @@
 <link rel="apple-touch-icon" href="/static/icon-192.png?v=2">
 <title>{% block title %}GDELT Monitor{% endblock %}</title>
 {% block meta %}{% endblock %}
-<link rel="stylesheet" href="/static/css/base.css?v=2">
+<link rel="stylesheet" href="/static/css/base.css?v=3">
 {% block page_css %}{% endblock %}
 </head>
 <body>
@@ -27,6 +27,105 @@
   })();
 </script>
 {% block content %}{% endblock %}
+<div id="globalLoader" class="global-loader" role="status" aria-live="polite" hidden>
+  <div class="global-loader-pill">
+    <progress class="loading-spinner" aria-label="Loading"></progress>
+    <span id="globalLoaderLabel">Loading…</span>
+  </div>
+</div>
+<script>
+  (function () {
+    var el = document.getElementById('globalLoader');
+    var labelEl = document.getElementById('globalLoaderLabel');
+    if (!el) return;
+    var activeCount = 0;
+    var showTimer = null;
+    var safetyTimer = null;
+
+    function clearTimers() {
+      if (showTimer) { clearTimeout(showTimer); showTimer = null; }
+      if (safetyTimer) { clearTimeout(safetyTimer); safetyTimer = null; }
+    }
+    function hideNow() {
+      clearTimers();
+      el.hidden = true;
+    }
+    function showWithDelay(label, delayMs) {
+      if (labelEl) labelEl.textContent = label || 'Loading…';
+      if (showTimer) { clearTimeout(showTimer); showTimer = null; }
+      if (!el.hidden) return;
+      var ms = typeof delayMs === 'number' ? delayMs : 160;
+      if (ms <= 0) {
+        el.hidden = false;
+      } else {
+        showTimer = setTimeout(function () {
+          showTimer = null;
+          if (activeCount > 0) el.hidden = false;
+        }, ms);
+      }
+      if (safetyTimer) clearTimeout(safetyTimer);
+      safetyTimer = setTimeout(function () { activeCount = 0; hideNow(); }, 25000);
+    }
+
+    window.gdeltLoading = {
+      start: function (label, opts) {
+        activeCount++;
+        showWithDelay(label, opts && opts.delayMs);
+        var released = false;
+        return function done() {
+          if (released) return;
+          released = true;
+          activeCount = Math.max(0, activeCount - 1);
+          if (activeCount === 0) hideNow();
+        };
+      },
+      reset: function () {
+        activeCount = 0;
+        hideNow();
+      },
+    };
+
+    function labelForPath(pathname) {
+      if (pathname.indexOf('/event/') === 0) return 'Opening event…';
+      if (pathname.indexOf('/daily') === 0) return 'Opening recap…';
+      if (pathname.indexOf('/sec-analysis') === 0) return 'Loading financials…';
+      if (pathname.indexOf('/search') === 0) return 'Opening search…';
+      return 'Loading…';
+    }
+
+    // Show viewport-centered feedback on same-origin cross-page navigations
+    // (e.g. clicking a temporal badge -> /event/<id>, /daily/<date>, or Back to Dashboard).
+    document.addEventListener('click', function (e) {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if (!a) return;
+      if (a.hasAttribute('download')) return;
+      var target = (a.getAttribute('target') || '').toLowerCase();
+      if (target && target !== '_self') return;
+      var raw = a.getAttribute('href') || '';
+      if (!raw || raw.charAt(0) === '#' || /^(?:mailto:|tel:|javascript:)/i.test(raw)) return;
+      var dest;
+      try { dest = new URL(a.href, location.href); } catch (_) { return; }
+      if (dest.origin !== location.origin) return;
+      if (dest.pathname === location.pathname && dest.search === location.search) return;
+      window.gdeltLoading.start(labelForPath(dest.pathname), { delayMs: 120 });
+    });
+
+    document.addEventListener('submit', function (e) {
+      if (e.defaultPrevented) return;
+      var form = e.target;
+      if (!form || !form.tagName || form.tagName !== 'FORM') return;
+      var action = form.getAttribute('action') || location.href;
+      var dest;
+      try { dest = new URL(action, location.href); } catch (_) { return; }
+      if (dest.origin !== location.origin) return;
+      window.gdeltLoading.start(labelForPath(dest.pathname), { delayMs: 120 });
+    });
+
+    // Clear cleanly when returning via browser Back/Forward cache (bfcache).
+    window.addEventListener('pageshow', function () { window.gdeltLoading.reset(); });
+  })();
+</script>
 {% block theme_toggle %}
 {#- A theme control on every page. base.css already defines :root as light with
     body.dark overriding, and the script above restores the choice - but the only

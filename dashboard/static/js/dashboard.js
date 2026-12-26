@@ -994,6 +994,7 @@ async function _loadDailyRecap(view) {
   const generation = _dailyRecapGeneration;
   const controller = new AbortController();
   _dailyRecapRequest = { key, controller };
+  const stopRecapLoad = window.gdeltLoading ? window.gdeltLoading.start('Loading recap…', { delayMs: 180 }) : null;
   const current = () => generation === _dailyRecapGeneration &&
     _dailyViewKey(((typeof state !== 'undefined' && state.view) || '')) === key;
   const full = document.getElementById('dailyRecapFullPage');
@@ -1050,6 +1051,7 @@ async function _loadDailyRecap(view) {
       esc(err.message || 'A read-only request failed.') +
       ' Select Daily Recap again to retry or browse the archive below.</p>';
   } finally {
+    if (stopRecapLoad) stopRecapLoad();
     if (_dailyRecapRequest && _dailyRecapRequest.controller === controller) {
       _dailyRecapRequest = null;
     }
@@ -1503,6 +1505,11 @@ async function fetchArticles() {
   const fetchStart = performance.now();
   document.body.classList.add('fetching');
   document.getElementById('topProgress').classList.add('active');
+  // Show viewport-centered spinner only on user-initiated fetches (myGen > 1)
+  // that take >220ms — never during silent initial SSR hydration.
+  const stopArticleLoad = (myGen > 1 && window.gdeltLoading)
+    ? window.gdeltLoading.start('Loading stories…', { delayMs: 220 })
+    : null;
   // Elapsed feedback lives in the results-meta line (works alongside skeletons
   // and kept-visible content alike).
   const resultsMetaEl = document.getElementById('resultsMeta');
@@ -1512,6 +1519,7 @@ async function fetchArticles() {
     if (resultsMetaEl) resultsMetaEl.textContent = `Loading… ${s}s${s > 5 ? ' — still working' : ''}`;
   }, 100);
   const finishLoading = () => {
+    if (stopArticleLoad) stopArticleLoad();
     if (myGen !== currentFetchGen) return; // superseded, leave UI alone
     if (currentFetchTimer) { clearInterval(currentFetchTimer); currentFetchTimer = null; }
     clearTimeout(hardTimeout);

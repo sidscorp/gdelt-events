@@ -17,6 +17,30 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Viewport-centered site-wide loading indicator
+
+**What** — Add a viewport-centered translucent Tufte loading pill (`#globalLoader` in
+`dashboard/templates/base.html` and `dashboard/static/css/base.css?v=3`, `dashboard.js?v=46`,
+`sw.js` `v70`) using a semantic native indeterminate `<progress class="loading-spinner">`
+with a conic-gradient brand trail, `background-clip: border-area` + Firefox `mask-image`
+fallback, `forced-colors` support, and `prefers-reduced-motion` pacing. Automatically
+triggers after a short delay (120–220ms, avoiding flickers on instant loads) on same-origin
+page navigations (e.g. clicking temporal badges to `/event/<id>`, `/daily/<date>`, or
+`/sec-analysis`), form submits, and user-initiated dashboard article/Daily Recap fetches,
+staying dead-center in the user's current viewport regardless of scroll position and
+clearing cleanly on `pageshow` (bfcache).
+
+**Why** — When DuckDB or server responses took 1–4 seconds after clicking a link or topic,
+readers had no clear mid-viewport confirmation that their click registered.
+
+**How it was verified** — Full offline pytest suite (`144 passed`), `node --check` on
+`dashboard.js`/`markdown.js`/`sw.js`, `tests/js/radar_pane.mjs`, and live HTTPS check on
+`/`, `/daily/2026-12-25`, `/static/css/base.css?v=3`, and `/sw.js`.
+
+**Files** — `dashboard/static/css/base.css`, `dashboard/templates/base.html`,
+`dashboard/static/js/dashboard.js`, `dashboard/templates/index.html`,
+`dashboard/static/sw.js`, `CHANGELOG.md`.
+
 ## 2026-12-26 — Daily Recap New vs Still developing sections, carryover detection, and Radar Bluesky sys.path fix
 
 **What** — Three reliability and editorial upgrades across Daily Recap and scheduled prewarm:

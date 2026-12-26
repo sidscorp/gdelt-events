@@ -192,3 +192,174 @@ body.dark .temporal-badge.tb-prior { color: #fbbf24; background: rgba(251, 191, 
   opacity: 1;
   transform: translateY(0);
 }
+
+/* Viewport-centered loading indicator (site-wide via base.html).
+   Stays centered in the reader's current viewport regardless of scroll position
+   and uses native indeterminate <progress> + conic-gradient trail with
+   mask-image fallback, forced-colors support, and reduced-motion pacing. */
+@property --arc-start {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+@property --arc-end {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+@property --progress-dash-animation {
+  syntax: "*";
+  inherits: false;
+  initial-value: , gdelt-progress-dash 2.6s ease-in-out infinite;
+}
+
+.global-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 0.16s ease-out, display 0.16s ease-out;
+  transition-behavior: allow-discrete;
+}
+.global-loader[hidden] {
+  display: none;
+  opacity: 0;
+}
+@starting-style {
+  .global-loader:not([hidden]) {
+    opacity: 0;
+  }
+}
+
+.global-loader-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.62rem 1.12rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  box-shadow: var(--shadow-hover);
+  font-family: var(--font-ui, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  font-size: 0.85rem;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  color: var(--text);
+  transform: translateY(0) scale(1);
+  transition: transform 0.16s ease-out;
+}
+@starting-style {
+  .global-loader:not([hidden]) .global-loader-pill {
+    transform: translateY(4px) scale(0.97);
+  }
+}
+
+progress.loading-spinner:indeterminate::-webkit-progress-bar,
+progress.loading-spinner:indeterminate::-webkit-progress-value,
+progress.loading-spinner:indeterminate::-moz-progress-bar,
+progress.loading-spinner:indeterminate::slider-fill {
+  display: none;
+  background: none;
+}
+
+progress.loading-spinner:indeterminate {
+  --_from: calc(90deg + var(--arc-start, 0deg));
+  --_to: calc(90deg + var(--arc-end, 158deg));
+  --size: 20px;
+  --thickness: 2.5px;
+  --spinner-color: var(--accent-brand);
+  --track-color: var(--border);
+  --spinner-duration: 1.25s;
+  --_used-spinner-duration: var(--spinner-duration);
+
+  position: relative;
+  flex: 0 0 auto;
+  display: block;
+  width: var(--size);
+  height: var(--size);
+  border-radius: 50%;
+  appearance: none;
+  -webkit-appearance: none;
+  background: conic-gradient(
+      from var(--_from),
+      var(--spinner-color) calc(var(--_to) - var(--_from)),
+      transparent 0
+    )
+    var(--track-color);
+  animation:
+    gdelt-progress-spin var(--_used-spinner-duration) linear infinite
+    var(--progress-dash-animation, );
+}
+
+@supports (background-clip: border-area) {
+  progress.loading-spinner:indeterminate {
+    background-clip: border-area;
+    border: var(--thickness) solid transparent;
+    background-origin: border-box;
+  }
+}
+
+@supports not (background-clip: border-area) {
+  progress.loading-spinner:indeterminate {
+    --clip-boundary: calc(100% - var(--thickness));
+    -webkit-mask-image: radial-gradient(
+      farthest-side,
+      transparent var(--clip-boundary),
+      black var(--clip-boundary)
+    );
+    mask-image: radial-gradient(
+      farthest-side,
+      transparent var(--clip-boundary),
+      black var(--clip-boundary)
+    );
+    border: 0;
+  }
+}
+
+@media (forced-colors: active) {
+  progress.loading-spinner:indeterminate {
+    forced-color-adjust: none;
+    --spinner-color: CanvasText;
+    --track-color: Canvas;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.loading-spinner:indeterminate {
+    --_used-spinner-duration: 6s;
+    --progress-dash-animation: ;
+    --arc-end: 158deg;
+  }
+  .global-loader,
+  .global-loader-pill {
+    transition: none;
+  }
+}
+
+@keyframes gdelt-progress-spin {
+  to { rotate: 1turn; }
+}
+
+@keyframes gdelt-progress-dash {
+  from {
+    --arc-start: 0deg;
+    --arc-end: 12deg;
+  }
+  50% {
+    --arc-start: 96deg;
+    --arc-end: 352deg;
+  }
+  to {
+    --arc-start: 360deg;
+    --arc-end: 372deg;
+  }
+}
+
+@media print { .global-loader { display: none !important; } }

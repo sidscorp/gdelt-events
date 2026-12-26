@@ -17,6 +17,18 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Candidate: keep the tagger's key in the development slice
+
+**What** — `build_dev_snapshot.py` restores the `(category, source_type)` primary key on `tag_state`
+after copying the table.
+**Why** — A real staged replay of fresh GAL files on an isolated slice failed: `CREATE TABLE AS`
+drops constraints, so `tag_new_rows` raised a Binder Error on `ON CONFLICT` after inserting.
+Production already has the key; only slices built by this script lack it.
+**How it was verified** — `tests/test_dev_snapshot.py` on a synthetic database: the key accepts
+`INSERT OR REPLACE`, discovery runs registry then index whether or not the registry step fails, and
+the source database is unchanged.
+**Files** — `scripts/build_dev_snapshot.py`, `tests/test_dev_snapshot.py`, `docs/discovery-dev.md`
+
 ## 2026-12-26 — Candidate: read recent GAL files from the bucket, wait for a held database
 
 **What** — The recent-slot scan reads slots under an hour old from
@@ -34,14 +46,16 @@ file-in-use errors at the topic snapshot step after tagging.
 contacted by the tests.
 **Files** — `pipeline/gal_downloader.py`, `pipeline/topic_activity.py`,
 `tests/test_gal_downloader.py`, `tests/test_topic_activity.py`
-**Notes** — One request per slot per cycle, as before:
+**Notes** — The usual address is a second route, not a guarantee: it can itself answer with a cached
+404 or be unavailable, and a slot is not retried once it is past the two-hour window, so a file can
+still need a backfill. One request per slot per cycle, as before:
 
     slot age   0 ..... 5 min ................ 60 min ................ 120 min
                not asked |  storage bucket        |  data.gdeltproject.org   |
 
 Reading the bucket assumes GDELT keeps it publicly readable, which is not a documented interface. If
-it stops, files still arrive from the usual address once their slot is an hour old, so news is late
-by about that much rather than lost. The five-minute wait is a margin, not a publication guarantee. Only the first record is checked.
+it stops, slots are tried at the usual address once they are an hour old, so expect news to be at
+least that late. The five-minute wait is a margin, not a publication guarantee. Only the first record is checked.
 The retry covers opening the database; a file-in-use error while replacing the snapshot file itself
 is not retried.
 
@@ -96,7 +110,8 @@ has not run it. Details in `docs/discovery-dev.md`.
 `dashboard/templates/index.html`, `dashboard/templates/methodology.html`, `tests/test_discovery.py`,
 `tests/topics_viewport.mjs`, `docs/discovery-dev.md`, `README.md`
 **Notes** — JS v57, shell v82, index format 4. No new service or schedule, and the live database is only read. Ingest
-refreshes only a directory that already has an index: do not build one in the production data directory.
+refreshes only a directory that already has an index: build one in the production data directory only
+with explicit release approval.
 The interpreter-selection code that lets a timeout stop a Windows worker is now shared with the FDA
 events step. See `docs/discovery-dev.md`.
 

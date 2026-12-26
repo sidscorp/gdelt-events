@@ -1,7 +1,7 @@
 # Discovery search: development preview
 
-A development preview, not a production feature. Do not build an index in the production data
-directory: building one is what opts a directory into automatic refresh.
+A gated preview, off by default. Building an index is what opts a data directory into automatic
+refresh, so build one in the production data directory only with explicit release approval.
 
 ## What it shows
 
@@ -84,6 +84,12 @@ data behind it is.
 
 To go back to the shared registry, move `discovery-companies.duckdb` aside and rebuild the index. To
 stop all automatic refresh, move both `discovery-companies.duckdb` and `discovery.sqlite3` aside.
+
+## Rebuilding the development slice
+
+A real staged replay found that the slice builder copied `tag_state` without its primary key, so the
+next tagging run on the slice inserted rows and then failed (Binder Error on `ON CONFLICT`). The
+builder now restores the key. A slice made before this change needs rebuilding.
 
 ## Measured at full scale, isolated
 

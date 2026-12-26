@@ -151,6 +151,9 @@ def build(days, dry_run=False):
             counts[t] = con.execute("SELECT count(*) FROM %s" % t).fetchone()[0]
             log.info("  %-14s %10d rows (whole)", t, counts[t])
 
+        # CREATE TABLE AS drops constraints, and the tagger's INSERT OR REPLACE needs this key.
+        con.execute("ALTER TABLE tag_state ADD PRIMARY KEY (category, source_type)")
+
         con.execute("DETACH prod")
     finally:
         con.close()

@@ -664,7 +664,8 @@ def index_edition(
     prose_by_cite = _extract_prose_sentences_by_cite(briefing_text)
     payload_by_id = _extract_payload_items_by_id(meta or {})
     # Carried stories were indexed with the edition that first published them.
-    src_list = [s for s in (sources or []) if isinstance(s, dict) and not s.get("carried")]
+    src_list = [s for s in (sources or []) if isinstance(s, dict)
+                and not s.get("carried") and not s.get("supporting")]
     now_str = utc_now_iso()
 
     claims_rows = []

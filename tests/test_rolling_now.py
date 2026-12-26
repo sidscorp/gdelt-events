@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "dashboard"))
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT))
 
+import briefing_evidence as be  # noqa: E402
 import rolling_now as rn  # noqa: E402
 from routes import api_briefing as route  # noqa: E402
 from test_briefing_now_routes import client, users_db  # noqa: E402, F401
@@ -115,15 +116,17 @@ def test_quiet_runs_never_refresh_a_story():
     assert not compose(prior, quiet=True, now=NOW + timedelta(hours=47))[1]
 
 
-def test_six_on_the_page_ten_in_store_core_first():
+def test_the_page_fills_to_capacity_and_stores_more_core_first():
     prior = [record(n, hours=30 if n <= 2 else n / 10, salience=5 if n <= 2 else 3 + (n == 7))
              for n in range(1, 13)]
-    _, sources, meta = compose(prior, quiet=True)
-    shown = [s["title"] for s in sources]
-    assert len(shown) == 6 and shown[0] == record(7)["headline"]
-    assert record(1)["headline"] not in shown and len(meta["rolling_stories"]) == 10
+    _, sources, meta = compose(prior, quiet=True, view="fda-agency")
+    shown = [s["title"] for s in sources if s["chosen"]]
+    # Within this feed's core window, significance orders them.
+    assert len(shown) == 6 and shown[:3] == [record(n)["headline"] for n in (1, 2, 7)]
+    assert len(meta["rolling_stories"]) == 12
     fresh = [item(n, f"Fresh story number {n}") for n in range(1, 8)]
-    _, sources, _ = compose(prior, *fresh, sources=[source(n, chosen=True) for n in range(1, 8)])
+    _, sources, _ = compose(prior, *fresh, sources=[source(n, chosen=True) for n in range(1, 8)],
+                            view="fda-agency")
     assert not any(s.get("carried") for s in sources)
 
 
@@ -314,10 +317,10 @@ def test_global_candidates_reach_every_topic_and_survive_without_tags(tmp_path, 
                     "crawled_at BIGINT)")
         con.execute("INSERT INTO article_tags VALUES ('https://g.test/topic','medical_devices','gal',?)", [recent])
         urls = [c["url"] for c in articles.global_now_candidates(con, cutoff)]
-        assert "https://g.test/topic" in urls and len(urls) == len(set(urls)) <= 40
+        assert "https://g.test/topic" in urls and len(urls) == len(set(urls)) == 100
         con.execute("DROP TABLE article_tags")
         broader = [c["url"] for c in articles.global_now_candidates(con, cutoff)]
-        assert len(broader) == 40 and "https://g.test/topic" not in broader
+        assert len(broader) == 100 and "https://g.test/topic" not in broader
 
 
 def test_a_story_already_on_the_page_does_not_come_back_as_new(run):
@@ -339,5 +342,226 @@ def test_only_a_fresh_rejection_takes_a_story_off_the_page(run, judged, stays):
     ferry = story("ferry", FERRY)
     run([ferry], picks(1), [fact(1)], writer(item(1, "Ferry resumes")))
     selection = [{"id": 1, "include": False}] if judged is None else picks(1)
+    # Changed evidence, so it is judged again.
+    ferry = dict(ferry, description="Officials revised the account of the ferry service.")
     _, _, (briefing, meta, _, _) = run([ferry], selection, [] if judged is None else [judged])
     assert bool(meta["rolling_stories"]) is stays and ("Ferry resumes" in briefing) is stays
+
+
+# --- stable decisions --------------------------------------------------------
+
+def harbor_events(count=3):
+    words = ["ferry", "mill", "bus", "museum", "dam", "library", "bridge", "market", "school", "airport",
+             "utility", "quarry", "harbor", "tunnel", "stadium", "clinic", "orchard", "foundry", "depot",
+             "reservoir", "theatre", "brewery"]
+    return [story(w, f"The {w} authority issues notice number {n}") for n, w in enumerate(words[:count], 1)]
+
+
+def test_unchanged_evidence_keeps_its_answers_and_is_not_asked_again(run):
+    events = harbor_events(2)
+    written = writer(item(1, "Ferry notice"))
+    _, calls, (_, meta, _, _) = run(events, picks(1), [fact(1)], written)
+    first = meta["editorial_memory"]
+    assert len(calls) == 3 and sorted(d["include"] for d in first.values()) == [False, True]
+    assert meta["stage"]["selection"]["cached_in"] is None
+
+    # The model now disagrees both ways; unchanged evidence keeps the earlier answers.
+    _, calls, (briefing, meta, sources, _) = run(
+        list(reversed(events)), picks(2), [fact(2, relevance="background")], written)
+    assert "editor of a news briefing" not in calls[0] and meta["editorial_memory"] == first
+    assert "[NEW]" not in briefing
+    assert [s["link"] for s in sources if s["chosen"]] == ["https://site.test/ferry"]
+
+
+def test_a_new_report_is_judged_and_old_rejections_hold(run):
+    events = harbor_events(2)
+    run(events[:1], picks(1), [fact(1, relevance="background")])
+    _, calls, (_, meta, sources, _) = run(events, picks(1, 2), [fact(2)], writer(item(2, "Mill notice")))
+    assert "editor of a news briefing" in calls[0]
+    assert [s["n"] for s in sources if s["chosen"]] == [2]
+    assert [r["why"] for r in meta["gate_rejections"]] == []
+    # A new address for the same headline is new evidence.
+    changed = dict(events[0], url="https://site.test/ferry-2", link="https://site.test/ferry-2")
+    assert be.decision_key(changed, "Global News", "", 24) != be.decision_key(events[0], "Global News", "", 24)
+    again = dict(events[0], n=9)
+    assert be.decision_key(again, "Global News", "", 24) == be.decision_key(events[0], "Global News", "", 24)
+
+
+def test_a_judgement_expires_six_hours_after_it_was_first_made(run):
+    events = harbor_events(1)
+    _, _, (_, meta, _, _) = run(events, picks(1), [fact(1, relevance="background")])
+    stale = {k: dict(v, checked_at=(datetime.utcnow() - timedelta(hours=7)).strftime("%Y-%m-%d %H:%M:%S"))
+             for k, v in meta["editorial_memory"].items()}
+    with sqlite3.connect(run.path) as con:
+        con.execute("UPDATE briefing_cache SET meta_json=?", (json.dumps(dict(meta, editorial_memory=stale)),))
+    _, calls, (_, meta, sources, _) = run(events, picks(1), [fact(1)], writer(item(1, "Ferry notice")))
+    assert len(calls) == 3 and [s["n"] for s in sources if s["chosen"]] == [1]
+    assert route._continuity_context("", 24, with_decisions=True)[5] == meta["editorial_memory"]
+    assert len(route._continuity_context("", 24)) == 5
+
+
+def test_a_sparse_first_pass_over_a_large_pool_gets_one_second_look(run):
+    events = harbor_events(22)
+    review = [{"id": 2, "include": True, "priority": 1}]
+    _, calls, (_, meta, sources, _) = run(
+        events, [picks(1), review], [fact(1), fact(2)], writer(item(1, "Ferry notice"), item(2, "Mill notice")))
+    assert len(calls) == 4 and "SECOND LOOK" in calls[1] and "\n1. [" not in calls[1]
+    assert sorted(s["n"] for s in sources if s["chosen"]) == [1, 2]
+
+
+def test_the_second_look_adds_no_filler_and_a_broken_one_is_not_a_quiet_page(run):
+    none = [{"id": 2, "include": False}]
+    _, calls, (_, meta, sources, _) = run(harbor_events(22), [[{"id": 1, "include": False}], none])
+    assert len(calls) == 2 and meta["quiet"] and not any(s["chosen"] for s in sources)
+
+    run.previous([OLD])
+    events = harbor_events(23)
+    response, _, (briefing, _, _, _) = run(events, [[{"id": 1, "include": False}], "not json"])
+    assert response.json["last_attempt_outcome"] == "failed:now_pipeline" and briefing == "## Old\n\nold text"
+
+
+def test_a_small_pool_gets_no_second_look(run):
+    _, calls, _ = run(harbor_events(5), [{"id": 1, "include": False}])
+    assert len(calls) == 1
+    assert "Return ONLY the stories you recommend, up to 12" in calls[0] and "for every candidate" not in calls[0]
+
+
+# --- formal actions and undated reports --------------------------------------
+
+ACTION = "The regulator approves a new pump for home use"
+
+
+@pytest.mark.parametrize("quote", [ACTION, "regulator approves a new pump"])
+def test_a_literal_formal_action_is_recognised(quote):
+    assert be.supported_action({"title": ACTION + " this week", "description": ""}, quote)
+
+
+@pytest.mark.parametrize(("source_text", "quote"), [
+    (ACTION, "The regulator approves a new device"),
+    ("The regulator may approve a new pump for home use", "regulator may approve a new pump"),
+    ("The regulator may soon say it approves a new pump", "it approves a new pump"),
+    ("The regulator has not approves a new pump today", "approves a new pump today"),
+    ("Does the regulator approves a new pump for home use?", "regulator approves a new pump for"),
+    ("Experts discuss the new pump for home use today", "Experts discuss the new pump"),
+    ("approves a new pump for home use today", "approves a new pump for"),
+    (ACTION, "approves a"),
+])
+def test_guesses_negations_and_commentary_are_not(source_text, quote):
+    assert not be.supported_action({"title": source_text, "description": ""}, quote)
+
+
+@pytest.mark.parametrize(("view", "kept"), [("Medical Devices", True), ("Global News", False)])
+def test_a_formal_action_stands_in_for_a_missing_consequence_on_specialist_feeds(run, view, kept):
+    judged = dict(fact(1, impact=""), action_quote=ACTION)
+    _, _, (_, meta, sources, _) = run([story("a", ACTION)], picks(1), [judged],
+                                      writer(item(1, "Pump approved")), view=view)
+    assert any(s["chosen"] for s in sources) is kept
+
+
+def test_an_undated_report_is_supporting_reading_and_a_stale_one_is_nothing(run, monkeypatch):
+    events = [story("a", "Ferry service resumes across the eastern strait", n_sources=1),
+              story("b", "Paper mill announces closure of its second line", n_sources=1),
+              story("c", "Council approves a new night bus route downtown", n_sources=1),
+              story("d", "Museum returns artefacts to the island community", n_sources=1)]
+    reasons = {"a": "current", "b": "no_publication_date", "c": "stale_publication", "d": "fetch_failed:URLError"}
+    monkeypatch.setattr(route, "_source_freshness",
+                        lambda url: {"fresh": url.endswith("/a"), "reason": reasons[url.rsplit("/", 1)[1]]})
+    response, _, (briefing, meta, sources, _) = run(
+        events, picks(1, 2, 3, 4), [fact(1), fact(2)], writer(item(1, "Ferry resumes")))
+    main, also = briefing.split("**Also worth reading**")
+    assert "Ferry resumes" in main and "Paper mill" not in main
+    assert "- Paper mill announces closure of its second line — Wire · Publication date unverified [2]" in also
+    assert "night bus" not in briefing and "Museum" not in briefing
+    assert [s["n"] for s in sources if s["chosen"]] == [1] and sources[1]["supporting"]
+    assert response.json["article_count"] == 1 and "[NEW]" not in also
+    assert all("Paper mill" not in str(e) for e in meta["recent_publications"])
+
+
+def test_only_supporting_reading_has_a_plain_introduction(run, monkeypatch):
+    monkeypatch.setattr(route, "_source_freshness", lambda url: {"fresh": False, "reason": "no_publication_date"})
+    _, _, (briefing, meta, sources, _) = run(
+        [story("b", "Paper mill announces closure of its second line", n_sources=1)], picks(1), [fact(1)])
+    assert "These reviewed reports may still be useful." in briefing and "**What matters now**" not in briefing
+    assert "No significant" not in briefing and meta["context_only"] and not any(s["chosen"] for s in sources)
+
+
+def test_overflow_becomes_links_and_full_text_shows_none():
+    prior = [record(n, hours=n / 10) for n in range(1, 13)]
+    briefing, sources, meta = compose(prior, quiet=True, view="fda-agency")
+    listed = [x for x in briefing.split("**Also worth reading**")[1].splitlines() if x.startswith("- ")]
+    assert len(listed) == 4 == meta["supporting"] and all("Last coverage Dec 26" in line for line in listed)
+    assert sum(s["chosen"] for s in sources) == 6 and sum(bool(s.get("supporting")) for s in sources) == 4
+    assert meta["counts"]["continuing"] == 6
+    for n, line in enumerate(listed, 7):
+        assert line.endswith(f"[{n}]") and sources[n - 1]["link"].startswith("https://")
+    checked = [record(n, passages=[{"url": "u"}]) for n in range(1, 13)]
+    assert "Also worth reading" not in compose(checked, quiet=True, view="fda-agency", fulltext_mode=True)[0]
+
+
+def test_each_feed_has_its_own_capacity():
+    assert [rn.capacity(v) for v in ("", "us", "geopolitics-conflict", "semiconductors",
+                                     "medical-devices", "public-health", "va-news")] == [15, 12, 12, 10, 8, 8, 6]
+
+
+# --- damaged replies, failed checks, call limits -----------------------------
+
+@pytest.mark.parametrize("reply", [
+    '[{"id": 1, "include": true}, "junk"]',
+    '[{"id": 1, "include": true}, {"id": 2}]',
+    '[{"id": 1, "include": true}, {"id": "2", "include": false}]',
+    '[{"id": 1, "include": true}, {"id": 2, "inclu',
+    '{"id": 1, "include": true}',
+], ids=["junk", "no include", "string id", "cut off", "not an array"])
+def test_a_damaged_selection_reply_is_refused_and_nothing_is_remembered(run, reply):
+    run.previous([OLD])
+    response, calls, (briefing, meta, _, _) = run(harbor_events(3), reply)
+    assert response.json["last_attempt_outcome"] == "failed:now_pipeline" and len(calls) == 1
+    assert briefing == "## Old\n\nold text" and "editorial_memory" not in meta
+
+
+def test_a_broken_second_look_does_not_reject_what_it_never_judged(run):
+    events = harbor_events(22)
+    _, _, (_, meta, _, _) = run(events, [picks(1), "not json"], [fact(1)], writer(item(1, "Ferry notice")))
+    assert meta["selection_review"] == "unusable" and not meta["selection_reused"]
+    assert [d["include"] for d in meta["editorial_memory"].values()] == [True]
+
+
+def test_a_story_that_got_no_facts_is_not_remembered(run):
+    _, _, (_, meta, _, _) = run(harbor_events(2), picks(1, 2), [fact(1)], writer(item(1, "Ferry notice")))
+    assert len(meta["editorial_memory"]) == 1
+    _, calls, (_, meta, _, _) = run(harbor_events(1), picks(1), [fact(1)], writer(item(1, "Ferry notice")))
+    assert meta["selection_reused"] and "editor of a news briefing" not in calls[0]
+
+
+def test_a_freshness_check_that_raises_rejects_only_on_the_gated_path(run, monkeypatch):
+    def broken(url):
+        raise RuntimeError("resolver down")
+
+    kept, rejected = be.filter_stale_sources([{"n": 1, "n_sources": 1, "link": "u"}], broken)
+    assert len(kept) == 1 and not rejected
+    monkeypatch.setattr(route, "_source_freshness",
+                        lambda url: broken(url) if url.endswith("/a") else {"fresh": True})
+    events = [story("a", "Ferry service resumes across the eastern strait", n_sources=1),
+              story("b", "Paper mill announces closure of its second line", n_sources=1)]
+    _, _, (briefing, meta, _, _) = run(events, picks(1, 2), [fact(2)], writer(item(2, "Mill line closes")))
+    assert "Ferry" not in briefing
+    assert any("fetch_failed" in r["why"] for r in meta["editor_selection"]["rejected"])
+
+
+def test_supporting_links_do_not_repeat_a_widened_earlier_list():
+    listed = source(1, chosen=True, title="Ferry service resumes across the eastern strait")
+    copy = source(2, title=listed["title"], link="https://site.test/copy", undated=True)
+    briefing = ("## Global News — Now\n\nNo significant new reporting was selected in the last 24 hours.\n\n"
+                "**Earlier coverage · last 72 hours**\n\n- Ferry [1]\n")
+    meta = {"quiet": True, "widened": True, "supporting_ids": [2],
+            "payload": {"what_matters_now": [{"id": 1, "headline": listed["title"]}]}}
+    page, _, _ = rn.compose(briefing, [listed, copy], meta, [], "", NOW)
+    assert page == briefing
+
+
+@pytest.mark.parametrize(("tokens", "timeout"), [(3000, 180), (4000, 180), (9000, 300)])
+def test_large_calls_get_longer_to_answer(monkeypatch, tokens, timeout):
+    seen = {}
+    monkeypatch.setattr(route, "_chat", lambda prompt, **kw: seen.update(kw) or ("", {}))
+    route._evidence_chat("p", tokens, 0.1)
+    assert seen["timeout"] == timeout and seen["max_tokens"] == tokens

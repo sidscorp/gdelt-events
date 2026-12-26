@@ -10,8 +10,13 @@ from datetime import datetime
 
 import now_integrity
 
-MAX_ITEMS = 6           # main stories on the page, fresh ones included
-MAX_STORED = 10
+MAX_STORED = 18
+MAX_SUPPORTING = 4
+_CAPACITY = {
+    **dict.fromkeys(("us", "geopolitics-conflict"), 12),
+    **dict.fromkeys(("public-health", "medical-devices"), 8),
+    **dict.fromkeys(("fda-agency", "nih-news", "cms-news", "va-news"), 6),
+}
 _WINDOWS = {
     **dict.fromkeys(("geopolitics-conflict", "cyber-attacks", "oss-vulnerabilities"), (24, 72)),
     **dict.fromkeys(("medical-devices", "public-health"), (48, 168)),
@@ -22,11 +27,17 @@ _JUDGEMENT = ("relevance", "impact", "reach", "salience")
 MATTERS = "**What matters now**"
 CHANGED = "**What changed since the previous briefing**"
 FOCUS = "**Still in focus**"
+ALSO = "**Also worth reading**"
 
 
 def windows(view_id):
     """(core hours, extended hours) a story may stay in view."""
     return _WINDOWS.get(view_id, (24, 48))
+
+
+def capacity(view_id):
+    """Main stories a page holds before earlier ones stop being added. New ones are never cut."""
+    return 15 if view_id in _GLOBAL_VIEWS else _CAPACITY.get(view_id, 10)
 
 
 def clean(text):
@@ -240,6 +251,43 @@ def _layout(briefing, payload, carried):
     return "\n".join(out) + "\n"
 
 
+def _supporting(sources, meta, overflow, listed):
+    """Reviewed stories left off only for want of a date or of room, as plain links."""
+    if meta.get("fulltext_mode"):
+        return []
+    wanted = set(meta.get("supporting_ids") or [])
+    offers = [(s, None) for s in sources if s.get("n") in wanted and not s.get("chosen")]
+    offers += [(r["source"], r) for r in overflow]
+    lines, listed = [], list(listed)
+    for source, record in offers:
+        link = source.get("link")
+        headline = clean(source.get("title"))
+        if len(lines) == MAX_SUPPORTING:
+            break
+        if (not headline or not (_external(link) or str(link or "").startswith("/event/"))
+                or any(now_integrity.same_event(source, other) for other in listed)):
+            continue
+        listed.append(source)
+        if record is None:
+            index = next(i for i, s in enumerate(sources) if s is source)
+            note = "Publication date unverified"
+        else:
+            index = next((i for i, s in enumerate(sources) if not s.get("chosen") and not s.get("supporting")
+                          and s.get("link") == link), None)
+            latest = _latest(record)
+            note = f"Last coverage {latest:%b} {latest.day}, {latest:%H:%M} UTC"
+            if index is None:
+                sources.append(dict(source, n=len(sources) + 1))
+                index = len(sources) - 1
+        sources[index] = dict(sources[index], chosen=False, supporting=True, carried=False,
+                              section=None, temporal_display=None, temporal_tooltip=None,
+                              new_fact=None, change_url=None)
+        outlet = clean(source.get("outlet"))
+        said = " · ".join(x for x in (outlet, note) if x)
+        lines.append(f"- {headline} — {said} [{index + 1}]")
+    return lines
+
+
 def compose(briefing, sources, meta, prior, view_id, now):
     """(markdown, sources, meta) for the page. ``now`` is naive UTC.
 
@@ -260,24 +308,34 @@ def compose(briefing, sources, meta, prior, view_id, now):
     carries.sort(key=lambda r: ((now - _latest(r)).total_seconds() > core * 3600,
                                 -_salience(r), -_latest(r).timestamp()))
     fresh = 0 if quiet else len(payload.get("what_matters_now") or [])
-    carries = carries[:max(0, MAX_ITEMS - fresh)]
+    room = max(0, capacity(view_id) - fresh)
+    carries, overflow = carries[:room], carries[room:]
+    listed = payload.get("what_matters_now") or [] if quiet else []
 
-    if quiet and not carries:
-        return briefing, sources, meta
-    if quiet:
+    if quiet and carries:
         for source in sources:
             source.update(chosen=False)
         meta["payload"] = dict(payload, what_matters_now=[])
+        listed = []
     lines = _attach(carries, sources, meta)
-    if quiet:
+    # A widened search's earlier picks are on the page too.
+    on_page = shown + carries + records(sources, {"what_matters_now": listed})
+    also = _supporting(sources, meta, overflow,
+                       [dict(r["source"], headline=r["headline"]) for r in on_page])
+    if quiet and (carries or also and not listed):
         out = [briefing.strip().partition("\n")[0]]
         if meta.get("widened"):
-            out += ["", "The search for new reporting was widened to 72 hours. "
-                        "These earlier stories remain in focus."]
+            out += ["", "The search for new reporting was widened to 72 hours."]
+        if not carries:
+            out += ["", "No new or continuing story qualified this time. "
+                        "These reviewed reports may still be useful."]
         briefing = "\n".join(out + _bullets(MATTERS, lines)) + "\n"
         meta.update(quiet=False, context_only=True)
-    else:
+    elif not quiet:
         briefing = _layout(briefing, payload, lines)
+    if also:
+        briefing = briefing.rstrip("\n") + "\n" + "\n".join(_bullets(ALSO, also)) + "\n"
+        meta["supporting"] = len(also)
 
     if carries:
         counts = dict(meta.get("counts") or {"new": 0, "material": 0, "continuing": 0})

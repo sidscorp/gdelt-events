@@ -31,6 +31,7 @@ callable so tests can drive it without a model.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -59,6 +60,8 @@ _TIME_PHRASE = re.compile(
     r"\b\d+\s*(?:hours?|hrs?|days?|weeks?|months?|years?|minutes?|mins?)\b", re.I)
 MAX_BIG_PICTURE_PARAS = 3
 MAX_CANDIDATES = 40
+SPARSE_POOL = 20             # a pool this size with so few picks gets one second look
+SPARSE_PICKS = 2
 
 # How much of each story's own coverage the consolidation stage sees. This is
 # the evidence budget: the writer can only be as specific as the facts extracted
@@ -231,13 +234,92 @@ def selection_prompt(candidates, view_name, view_desc, hours):
         "milestone with no actual new development.\n\n"
         "A consequential development that is still running can clear the bar without a new fact; "
         "judge it by the same test. Never include one to fill space.\n\n"
-        "There is NO quota and no minimum. Include only stories that clear the bar. Give a verdict "
-        "for every candidate; if none clears the bar, mark every one include false.\n\n"
+        "Look across the whole list for breadth. An official action or announcement, a vote, an "
+        "enacted measure or a response from a different actor is a distinct development, not just "
+        "another take, and a decision counts even before its effects are known. Speculation, "
+        "promotion, passing mentions and local noise still do not.\n\n"
+        f"There is NO quota and no minimum. Return ONLY the stories you recommend, up to "
+        f"{MAX_STORIES} distinct events in priority order, each with include true. If none clears "
+        "the bar, return exactly one verdict with include false.\n\n"
         "Return ONLY a JSON array:\n"
         '[{"id": <int>, "include": true|false, "priority": <1 = lead>, '
         '"reason": "<10 words max>"}]\n\n'
         "CANDIDATES:\n" + "\n".join(rows)
     )
+
+
+def _review_prompt(remaining, view_name, view_desc, hours, chosen):
+    return (selection_prompt(remaining, view_name, view_desc, hours)
+            + f"\n\nSECOND LOOK: a first pass over the full list chose only {chosen}, not repeated "
+              "here. Check these remaining candidates for distinct formal actions, decisions, public "
+              "advisories and named responses that pass the same test. One include false verdict is "
+              "the right answer if none does.")
+
+
+def _usable(raw, verdicts):
+    """A whole array of plain verdicts. Anything else may be a damaged or cut-off reply."""
+    items = _json_payload(raw)
+    return bool(verdicts) and isinstance(items, list) and all(
+        isinstance(i, dict) and type(i.get("id")) is int and isinstance(i.get("include"), bool)
+        for i in items)
+
+
+DECISION_TTL_H = 6
+_DECISION_FIELDS = ("relevance", "impact", "reach", "salience", "action_quote")
+
+
+def decision_key(event, view_name, view_desc, hours):
+    """Identity of everything an editorial judgement was made from. Order does not matter."""
+    coverage = {(m.get("url"), m.get("title"), m.get("description"), m.get("outlet"), m.get("crawled_at"))
+                for m in (event.get("new_coverage") or []) + (event.get("latest_coverage") or [])}
+    evidence = {k: event.get(k) for k in ("title", "description", "link", "url", "cluster_id", "outlet",
+                                          "n_sources", "first_seen", "latest_seen")}
+    payload = json.dumps([1, view_name, view_desc, hours, evidence, sorted(map(list, coverage), key=repr)],
+                         sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _still_valid(decision, now):
+    """Six hours from the first judgement; reuse never extends it."""
+    try:
+        age = now - datetime.strptime(decision["checked_at"], "%Y-%m-%d %H:%M:%S")
+    except (KeyError, TypeError, ValueError):
+        return False
+    return timedelta(0) <= age <= timedelta(hours=DECISION_TTL_H) and isinstance(decision.get("include"), bool)
+
+
+_ACTIONS = frozenset("""
+approve approves approved announce announces announced warn warns warned reject rejects rejected
+sign signs signed challenge challenges challenged ban bans banned order orders ordered file files
+filed propose proposes proposed threaten threatens threatened impose imposes imposed clear clears
+cleared
+""".split())
+_UNSETTLED = frozenset("""
+may might could would should will shall can if whether expected expects likely unlikely possible
+possibly reportedly allegedly plans plan planning considering considers weighs seeks not no never
+denies denied deny refuses without rumor rumour
+""".split())
+
+
+def supported_action(event, quote):
+    """Whether ``quote`` is the source's own flat statement that someone formally did something."""
+    def words(text):
+        return re.findall(r"\w+", re.sub(r"n[’']t\b", " not", str(text or "").casefold()))
+
+    wanted = words(quote) if isinstance(quote, str) else []
+    if len(wanted) < 5 or not any(w in _ACTIONS for w in wanted[1:]) or wanted[0] in _ACTIONS:
+        return False
+    for text in (event.get("title"), event.get("description")):
+        for sentence in re.split(r"(?<=[.!?])\s+", str(text or "")):
+            said = words(sentence)
+            if (any(said[i:i + len(wanted)] == wanted for i in range(len(said) - len(wanted) + 1))
+                    and not set(said) & _UNSETTLED and not sentence.rstrip().endswith("?")):
+                return True
+    return False
+
+
+def _no_impact(impact):
+    return impact is None or impact.lower().strip(" .") in ("", "none", "n/a", "null")
 
 
 def parse_selection(raw, candidates, *, strict=False):
@@ -356,6 +438,10 @@ def consolidation_prompt(selected, previous, previous_at, now=None, *, view_name
         "even if no later outcome or dollar amount is known. Do not speculate about downstream "
         "effects. A routine arrest, curiosity or passing mention is not an impact. Use an empty "
         "string if no direct effect is supported.\n"
+        "- action_quote: when a source reports a formal action (an approval, order, ban, filing, "
+        "challenge, warning or enacted change, including a named response), copy the exact words "
+        "from a headline or summary that say so; otherwise \"\". Such an action is itself an "
+        "impact.\n"
         "- reach: \"individual\" | \"local\" | \"sector\" | \"national\" | \"international\", "
         "by WHO is directly affected according to the reporting, not by the dateline, who takes "
         "part or how many countries are mentioned. \"sector\" means a material industry-wide "
@@ -415,6 +501,7 @@ def consolidation_prompt(selected, previous, previous_at, now=None, *, view_name
         '"relevance": "direct|incidental|background", '
         '"impact": "<explicit consequence from the reporting, or empty>", '
         '"reach": "individual|local|sector|national|international", '
+        '"action_quote": "<exact source words, or empty>", '
         '"material_change": "<specific new thing>"|null, "salience": <1-5>, '
         '"same_event_as": <earlier id>|null, "prior_story": <previous item number>|null, '
         '"related": [{"id": <int>, "basis": "<explicit link>"}]}\n\n'
@@ -479,6 +566,7 @@ def parse_evidence(raw, selected):
         reach = str(item.get("reach") or "").strip().lower()
         evidence[n] = {
             "reach": reach if reach in REACH else None,
+            "action_quote": item["action_quote"] if isinstance(item.get("action_quote"), str) else "",
             # None marks a missing or malformed field; a null impact means there is none.
             "relevance": relevance if relevance in RELEVANCE else None,
             "impact": "" if impact is None else impact.strip() if isinstance(impact, str) else None,
@@ -535,15 +623,15 @@ def apply_salience_floor(selected, evidence):
 # ---------------------------------------------------------------------------
 # Source freshness (policy, not I/O)
 # ---------------------------------------------------------------------------
-def filter_stale_sources(selected, evaluate):
+def filter_stale_sources(selected, evaluate, *, strict=False):
     """Drop one-source stories whose own page declares an old publication date.
 
     GDELT cannot tell a current report from a 2024 article a scraper
     republished today — that was the 25 Nov outage, where an April 2024 bridge
-    collapse was served as current. A stale declaration is rejected outright. A
+    collapse was served as current. A stale declaration or a failed fetch is rejected. A
     page with no verifiable date is kept but marked, and the temporal classifier
     then refuses to label it NEW, so it cannot claim recency it cannot support.
-    A fetch failure keeps the story rather than losing it.
+    If the check itself raises, the story is kept, or rejected when ``strict``.
 
     ``evaluate(url) -> {"fresh": bool, "reason": str, "published_at": str}``.
     """
@@ -555,11 +643,13 @@ def filter_stale_sources(selected, evaluate):
         try:
             verdict = evaluate(story.get("link") or "") or {}
         except Exception:
-            kept.append(story)
-            continue
+            if not strict:
+                kept.append(story)
+                continue
+            verdict = {"reason": "fetch_failed"}
         if verdict.get("fresh"):
             kept.append(story)
-        elif verdict.get("reason") == "no_date":
+        elif verdict.get("reason") in ("no_date", "no_publication_date"):
             story["_undated"] = True
             kept.append(story)
         else:
@@ -1081,6 +1171,7 @@ def _story_block(event, evidence, now, window_start, lead=False):
 
 
 def writer_prompt(selected, evidence, view_name, hours, previous, previous_at, now=None):
+    # Substance comes from the supplied facts; nothing here licenses new ones.
     now = now or datetime.utcnow()
     window_start = now - timedelta(hours=hours)
     grounded = any(c.get("bodies") for c in selected)
@@ -1150,7 +1241,8 @@ def writer_prompt(selected, evidence, view_name, hours, previous, previous_at, n
         f"separate items inside one paragraph without implying a connection. A briefing of six "
         f"unrelated stories is two paragraphs, not six.\n"
         "what_matters_now: every selected story, ordered by priority. Build each entry from the "
-        "supplied facts and claims, not from the headline alone.\n"
+        "supplied facts and claims, not from the headline alone: say who did what, with the names "
+        "and figures the facts give, and state the reported consequence without stock phrases.\n"
         "what_changed: only stories whose supplied material change is non-null. A story that "
         f"merely broke inside the window is not a change. {compared}\n"
         "cites: always the story's own id. Never cite a story that is not selected.\n"
@@ -1484,11 +1576,12 @@ def _quiet_result(view_name, hours, window_start, meta, prompts, *, repeats=Fals
 
 
 def generate(events, view_name, view_desc, hours, previous, previous_at, chat, now=None,
-             log=None, freshness=None, prior_items=None):
+             log=None, freshness=None, prior_items=None, decisions=None):
     """Run stages 2-6. ``chat(prompt, max_tokens, temperature) -> (text, usage)``.
 
     ``prior_items`` (a list, even empty) turns on the Now editorial gates: repeats
     are recognised, changes need a new report, and a thin feed stays quiet.
+    ``decisions`` are recent judgements by ``decision_key``, reused for unchanged evidence.
     """
     now = now or datetime.utcnow()
     gated = prior_items is not None
@@ -1501,6 +1594,7 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         text, usage = chat(prompt, max_tokens=max_tokens, temperature=temperature)
         meta["stage"][name] = {
             "elapsed_s": round(time.monotonic() - started, 2),
+            "cached_in": ((usage or {}).get("prompt_tokens_details") or {}).get("cached_tokens"),
             "tokens_in": (usage or {}).get("prompt_tokens"),
             "tokens_out": (usage or {}).get("completion_tokens"),
         }
@@ -1513,16 +1607,67 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
             return _quiet_result(view_name, hours, window_start, meta, {})
 
     # 2 - editorial selection
-    prompt_sel = selection_prompt(events, view_name, view_desc, hours)
     use_fulltext = fulltext_fetch.enabled()
-    raw_selection = _call("selection", prompt_sel, 3000, 0.1)
-    selected, verdicts = parse_selection(raw_selection, events, strict=use_fulltext)
-    if gated:
+    keys, known, unreviewed = {}, {}, set()
+    if gated and not use_fulltext:
+        keys = {c["n"]: decision_key(c, view_name, view_desc, hours) for c in events}
+        known = {n: (decisions or {})[k] for n, k in keys.items()
+                 if k in (decisions or {}) and _still_valid((decisions or {})[k], now)}
+    if known and len(known) == len(events):
+        # The same evidence, recently judged: no editor call.
+        prompt_sel, meta["selection_reused"] = "", True
+        verdicts = [{"n": c["n"], "include": True, "priority": known[c["n"]].get("priority", 99),
+                     "reason": "unchanged since last run", "title": (c.get("title") or "")[:110]}
+                    for c in events if known[c["n"]]["include"]]
+        by_n = {c["n"]: c for c in events}
+        selected = [by_n[v["n"]] for v in sorted(verdicts, key=lambda v: (v["priority"], v["n"]))][:MAX_STORIES]
+    else:
+        prompt_sel = selection_prompt(events, view_name, view_desc, hours)
+        raw_selection = _call("selection", prompt_sel, 4000 if len(events) > 40 else 3000, 0.1)
+        selected, verdicts = parse_selection(raw_selection, events, strict=use_fulltext)
+    if gated and not meta.get("selection_reused"):
         # "Nothing to cover" must be said plainly; a garbled verdict is a failure.
-        if not verdicts or any(
-                isinstance(i, dict) and not isinstance(i.get("include"), bool)
-                for i in _json_payload(raw_selection)):
+        if not _usable(raw_selection, verdicts):
             raise PipelineError("editor returned no usable verdicts")
+        selected = list({c["n"]: c for c in selected}.values())
+        remaining = [c for c in events if c not in selected and c["n"] not in known][:MAX_CANDIDATES]
+        if len(events) >= SPARSE_POOL and len(selected) <= SPARSE_PICKS and remaining:
+            # One bounded second look; it can add picks, never remove them.
+            raw = _call("selection_review",
+                        _review_prompt(remaining, view_name, view_desc, hours, len(selected)), 3000, 0.1)
+            try:
+                extra, seconds = parse_selection(raw, remaining, strict=use_fulltext)
+                usable = _usable(raw, seconds)
+            except PipelineError:
+                usable = False
+            if usable:
+                selected = list({c["n"]: c for c in selected + extra}.values())[:MAX_STORIES]
+                verdicts += [dict(v, priority=len(events) + v["priority"]) for v in seconds if v["include"]]
+            elif not selected:
+                raise PipelineError("editor review returned no usable verdicts")
+            else:
+                unreviewed = {c["n"] for c in remaining}
+            meta["selection_review"] = "used" if usable else "unusable"
+        # An unchanged candidate keeps the answer it had.
+        picked = {c["n"] for c in selected}
+        picked = (picked | {n for n, d in known.items() if d["include"]}) - {
+            n for n, d in known.items() if not d["include"]}
+        order = {c["n"]: i for i, c in enumerate(selected)}
+        by_n = {c["n"]: c for c in events}
+        selected = [by_n[n] for n in sorted(picked, key=lambda n: (order.get(n, len(order)), n))][:MAX_STORIES]
+        verdicts = [dict(v, include=v["n"] in picked) for v in verdicts]
+    memory = {}
+    if gated and keys:
+        picked = {c["n"]: i for i, c in enumerate(selected, 1)}
+        stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+        for n, key in keys.items():
+            if n in known:
+                memory[key] = dict(known[n])
+            # A full list leaves the others unjudged rather than rejected.
+            elif n in picked or len(picked) < MAX_STORIES and n not in unreviewed:
+                memory[key] = {"include": n in picked, "priority": picked.get(n, 99), "checked_at": stamp}
+        meta["editorial_memory"] = memory
+    if gated:
         if not selected:
             meta.update(n_candidates=len(events), verdicts=verdicts)
             return _quiet_result(view_name, hours, window_start, meta, {"selection": prompt_sel})
@@ -1549,7 +1694,7 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
     if gated:
         # Source checks, then one story per event, before paying to read them.
         if freshness is not None:
-            selected, meta["freshness_rejected"] = filter_stale_sources(selected, freshness)
+            selected, meta["freshness_rejected"] = filter_stale_sources(selected, freshness, strict=True)
             freshness = None
             if not selected:
                 raise PipelineError("every selected story failed the source-freshness check")
@@ -1583,6 +1728,9 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         if still_missing:
             dropped = [c for c in selected if c["n"] in set(still_missing)]
             selected = [c for c in selected if c["n"] not in set(still_missing)]
+            # Never judged, so nothing to reuse.
+            for c in dropped:
+                memory.pop(keys.get(c["n"]), None)
             meta["stories_without_facts"] = [
                 {"n": c["n"], "title": (c.get("title") or "")[:120]} for c in dropped]
             if not selected:
@@ -1598,6 +1746,17 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
     if gated:
         # An omitted judgement is a broken reply, not a quiet feed.
         world = _is_global(view_name)
+        for c in selected:
+            judged, entry = evidence[c["n"]], memory.get(keys.get(c["n"]))
+            if c["n"] in known and "relevance" in known[c["n"]]:
+                judged.update({k: known[c["n"]].get(k) for k in _DECISION_FIELDS})
+            # A specialist feed may stand on the source's own statement of a formal action.
+            if (not world and not use_fulltext and judged["relevance"] == "direct"
+                    and _no_impact(judged["impact"]) and supported_action(c, judged["action_quote"])):
+                judged["impact"] = judged["action_quote"].strip()
+            if (entry is not None and judged["relevance"] is not None and judged["impact"] is not None
+                    and (not world or judged["reach"] is not None)):
+                entry.update({k: judged[k] for k in _DECISION_FIELDS})
         # Judged off this feed; earlier editions' copies of these are not to be carried either.
         meta["disqualified_ids"] = []
         unjudged = [c["n"] for c in selected
@@ -1612,7 +1771,7 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
             reach = evidence[c["n"]]["reach"]
             if relevance != "direct":
                 meta["gate_rejections"].append(_rejection(c, f"{relevance} to this feed"))
-            elif impact.lower().strip(" .") in ("", "none", "n/a", "null"):
+            elif _no_impact(impact):
                 meta["gate_rejections"].append(_rejection(c, "no consequence stated in the reporting"))
             elif world and reach in ("individual", "local"):
                 meta["gate_rejections"].append(_rejection(c, f"{reach} reach, too narrow for Global News"))
@@ -1674,15 +1833,20 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         # Approved again but not news now: the page may keep these in view, dated.
         meta["context_ids"] = [] if use_fulltext or hours > WINDOW_HOURS else [
             c["n"] for c in selected
-            if not evidence[c["n"]]["change_url"] and evidence[c["n"]]["salience"] >= SALIENCE_FLOOR
+            if not evidence[c["n"]]["change_url"] and not c.get("_undated")
+            and evidence[c["n"]]["salience"] >= SALIENCE_FLOOR
             and (evidence[c["n"]]["_repeat"]
-                 or temporal_label(c, evidence[c["n"]], window_start, now=now) != "BROKE_IN_WINDOW")][:6]
+                 or temporal_label(c, evidence[c["n"]], window_start, now=now) != "BROKE_IN_WINDOW")][:12]
+        # Approved, but the page cannot date them: offered only as supporting reading.
+        meta["supporting_ids"] = [c["n"] for c in selected
+                                  if c.get("_undated") and not evidence[c["n"]]["_repeat"]]
         if hours > WINDOW_HOURS:
             meta["gate_rejections"] += [
                 _rejection(c, "previously briefed; not repeated in earlier coverage")
                 for c in selected if evidence[c["n"]]["_repeat"]]
             earlier = [c for c in selected
-                       if not evidence[c["n"]]["_repeat"] and (c.get("link") or c.get("url"))][:3]
+                       if not evidence[c["n"]]["_repeat"] and not c.get("_undated")
+                       and (c.get("link") or c.get("url"))][:3]
             for c in earlier:
                 evidence[c["n"]].update(material_change=None, change_url=None)
             return _quiet_result(view_name, hours, window_start, meta, prompts,
@@ -1693,10 +1857,12 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
                                     for c in repeats]
         selected = [c for c in selected if c not in repeats]
         # The main briefing is what is new in the window; older stories need a supported update.
-        current = [c for c in selected if evidence[c["n"]]["change_url"]
-                   or temporal_label(c, evidence[c["n"]], window_start, now=now) == "BROKE_IN_WINDOW"]
+        current = [c for c in selected if not c.get("_undated") and (
+            evidence[c["n"]]["change_url"]
+            or temporal_label(c, evidence[c["n"]], window_start, now=now) == "BROKE_IN_WINDOW")]
         meta["gate_rejections"] += [
-            _rejection(c, "not classified as new and no supported update")
+            _rejection(c, "publication date unverified" if c.get("_undated")
+                       else "not classified as new and no supported update")
             for c in selected if c not in current]
         selected = sorted(current, key=lambda c: (
             -evidence[c["n"]]["salience"], not evidence[c["n"]]["change_url"],

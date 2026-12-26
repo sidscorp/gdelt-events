@@ -851,7 +851,8 @@ def event_detail(cluster_id):
 def _doc_facts():
     facts = {}
     try:
-        from briefing import BRIEFING_MODEL, BRIEFING_CANDIDATE_LIMIT, DAILY_MAX_ITEMS, NOW_LOOKBACK_H
+        from briefing import BRIEFING_MODEL, DAILY_MAX_ITEMS, NOW_LOOKBACK_H
+        from briefing import NOW_GLOBAL_LIMIT, NOW_TOPIC_LIMIT
         from briefing_evidence import MAX_STORIES
         from pipeline.prewarm_briefings import (
             CADENCE_HOURS, DAILY_LAG_S, PRIORITY_VIEWS, SECONDARY_CADENCE_HOURS,
@@ -859,7 +860,6 @@ def _doc_facts():
         from routes.api_briefing import NOW_WINDOW_H, NOW_WIDENED_H
 
         facts["model"] = BRIEFING_MODEL.rsplit("/", 1)[-1]
-        facts["candidate_limit"] = BRIEFING_CANDIDATE_LIMIT
         facts["priority_views"] = [_view_label(v) for v in PRIORITY_VIEWS]
         facts["now_cadence_h"] = CADENCE_HOURS
         facts["secondary_cadence_h"] = SECONDARY_CADENCE_HOURS
@@ -867,6 +867,8 @@ def _doc_facts():
         facts["now_window_h"] = NOW_WINDOW_H
         facts["now_widened_h"] = NOW_WIDENED_H
         facts["now_max_items"] = MAX_STORIES
+        facts["now_global_candidates"] = NOW_GLOBAL_LIMIT
+        facts["now_topic_candidates"] = NOW_TOPIC_LIMIT
         facts["daily_max_items"] = DAILY_MAX_ITEMS
         facts["daily_lag_min"] = DAILY_LAG_S // 60
     except Exception:

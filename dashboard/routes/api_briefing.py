@@ -434,7 +434,7 @@ def _publications(history, shown, at):
     return entries[-PUBLICATION_MEMORY_MAX:]
 
 
-def _continuity_context(view_id, hours):
+def _continuity_context(view_id, hours, with_decisions=False):
     """(headline list, generated_at, published records, recent fingerprints, rolling stories).
 
     The first three describe the briefing this one continues. A quiet edition
@@ -447,13 +447,16 @@ def _continuity_context(view_id, hours):
     worse than admitting there is nothing to compare against. Returns
     ``(None, generated_at, [], ...)`` so the meta can still show what it declined to use.
     Fingerprints only recognise repeats; they are never a comparison baseline.
+    ``with_decisions`` appends the last run's editorial judgements.
     """
     try:
         prev = previous_now(view_id)
     except BriefingGenerationError:
         raise
+    extra = ((prev or {}).get("meta") or {}).get("editorial_memory") or {}
+    extra = (extra,) if with_decisions else ()
     if not prev or not prev.get("generated_at"):
-        return None, None, [], [], []
+        return (None, None, [], [], [], *extra)
     history = _recent_publications(prev)
     meta = prev.get("meta") or {}
     rolling = meta.get("rolling_stories") or []
@@ -465,11 +468,11 @@ def _continuity_context(view_id, hours):
         records = now_integrity.published(prev.get("sources"), meta.get("payload"))
     age_h = _stamp_age_h(generated)
     if age_h is None or not 0 <= age_h <= max(2 * hours, 6):
-        return None, generated, [], history, rolling
+        return (None, generated, [], history, rolling, *extra)
     # Kept in step: the model refers to these records by their number in the list.
     records = [r for r in records if _told(r)]
     told = [_told(r) for r in records]
-    return (told or None), generated, records, history, rolling
+    return ((told or None), generated, records, history, rolling, *extra)
 
 
 NOW_WINDOW_H = briefing_evidence.WINDOW_HOURS
@@ -481,7 +484,9 @@ NOW_WIDENED_H = 72
 
 def _evidence_chat(prompt, max_tokens, temperature):
     """The pipeline's only path to a model, kept thin so tests can replace it."""
-    return _chat(prompt, max_tokens=max_tokens, temperature=temperature)
+    # The fact and writer calls over a full pool can outlast the default.
+    return _chat(prompt, max_tokens=max_tokens, temperature=temperature,
+                 timeout=300 if max_tokens >= 9000 else 180)
 
 
 def _source_freshness(url):
@@ -498,7 +503,8 @@ def _generate_now(view_id, trigger):
     last call. See dashboard/briefing_evidence.py for the stage contracts.
     """
     hours = NOW_WINDOW_H
-    previous_titles, previous_at, prior_items, history, rolling = _continuity_context(view_id, hours)
+    previous_titles, previous_at, prior_items, history, rolling, decisions = _continuity_context(
+        view_id, hours, with_decisions=True)
     candidate_observed_at = datetime.utcnow()
     events, view_name, view_desc = _fetch_now_events(view_id)
 
@@ -527,7 +533,8 @@ def _generate_now(view_id, trigger):
         result = briefing_evidence.generate(
             windowed, view_name, view_desc, hours, previous_titles, previous_at,
             chat=_evidence_chat, freshness=_source_freshness,
-            now=candidate_observed_at, prior_items=prior_items + history + on_page)
+            now=candidate_observed_at, prior_items=prior_items + history + on_page,
+            decisions=decisions)
     except briefing_evidence.PipelineError as exc:
         raise BriefingGenerationError("now_pipeline", str(exc)) from exc
     except BriefingGenerationError:
@@ -601,6 +608,8 @@ def _generate_now(view_id, trigger):
         "delta_comprehensive": bool(previous_titles),
         "quiet": bool(pmeta.get("quiet")),
         "change_rejections": pmeta.get("change_rejections") or [],
+        "selection_reused": bool(pmeta.get("selection_reused")),
+        "selection_review": pmeta.get("selection_review"),
         "gate_rejections": pmeta.get("gate_rejections") or [],
         # Legacy keys the template/freshness line still reads, mapped onto the
         # server's labels so nothing in the UI has to change yet.
@@ -654,6 +663,8 @@ def _generate_now(view_id, trigger):
     meta["recent_publications"] = _publications(history, shown, generated_at)
     # Presentation only, after every check and memory above: keep earlier stories in view.
     meta["context_ids"] = pmeta.get("context_ids") or []
+    meta["supporting_ids"] = pmeta.get("supporting_ids") or []
+    meta["editorial_memory"] = pmeta.get("editorial_memory") or {}
     meta["disqualified_ids"] = (list(pmeta.get("disqualified_ids") or [])
                                 + [r.get("n") for r in pmeta.get("freshness_rejected") or []])
     meta["fulltext_mode"] = fulltext_fetch.enabled()
@@ -1244,7 +1255,7 @@ def api_briefing_meta():
     if "fulltext" in meta or meta.get("fulltext_mode"):
         sources = [{k: v for k, v in source.items() if k != "passages"} for source in sources]
     # Stored story copies are working memory, not edition metadata.
-    meta = {k: v for k, v in meta.items() if k != "rolling_stories"}
+    meta = {k: v for k, v in meta.items() if k not in ("rolling_stories", "editorial_memory")}
     return jsonify({
         "product": product,
         "view": view_id or None,

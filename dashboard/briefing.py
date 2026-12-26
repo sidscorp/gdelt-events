@@ -175,6 +175,8 @@ BRIEFING_EVENT_BUFFER = 400   # articles pulled before dedup (pills/filtered)
 # tokens, so 12->40 costs about $0.24/month. The saving was never the point of
 # that commit — leaving Cerebras and fixing prewarm were.
 BRIEFING_CANDIDATE_LIMIT = 40
+NOW_GLOBAL_LIMIT = 100        # Now only: candidates offered to its editor
+NOW_TOPIC_LIMIT = 70
 BRIEFING_SELECT_TARGET = 12
 # Kept: imported by routes/api_briefing.py and surfaced on /methodology via
 # _doc_facts(). Now means "how many the editor aims to select".
@@ -1632,7 +1634,7 @@ def _fetch_now_events(view_id):
     genuine development in a three-day-old story can be found. Nothing here
     decides recency; that is the deterministic classification's job.
     """
-    from articles import _window_events, global_now_candidates
+    from articles import _window_events, global_now_candidates, shortlist
 
     con = get_db()
     if con is None:
@@ -1648,8 +1650,11 @@ def _fetch_now_events(view_id):
             view_desc = view.get("description", "") or view_desc
 
         seen = set()
-        for c in (_window_events(con, view, cutoff) if view_id else global_now_candidates(con, cutoff)):
-            if len(events) >= BRIEFING_CANDIDATE_LIMIT:
+        limit = NOW_TOPIC_LIMIT if view_id else NOW_GLOBAL_LIMIT
+        pool = (shortlist(_window_events(con, view, cutoff), [], datetime.utcnow(), limit=limit)
+                if view_id else global_now_candidates(con, cutoff))
+        for c in pool:
+            if len(events) >= limit:
                 break
             title = (c.get("title") or "").strip()
             if not usable_title(title):

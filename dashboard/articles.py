@@ -1304,9 +1304,10 @@ def _global_window_events(con, cutoff, en_only=True, end=None,
     return cards
 
 
-NOW_CLUSTER_SEEDS = 240
-NOW_SINGLE_SEEDS = 80
-NOW_PER_TOPIC = 6
+NOW_CLUSTER_SEEDS = 640
+NOW_SINGLE_SEEDS = 180
+NOW_PER_TOPIC = 12
+NOW_GLOBAL_SHORTLIST = 100
 
 
 def _topic_cards(con, cutoff):
@@ -1336,8 +1337,12 @@ def shortlist(ranked, topical, now, limit=40):
     """Up to ``limit`` candidates: importance leaders, topic breadth, then recent remainder.
 
     ``ranked`` is in importance order; ``topical`` are the members of it that a
-    public topic brought in. Older running stories get a bounded share.
+    public topic brought in. Older running stories get a bounded share. A pool
+    over 40 takes 40% leaders, 30% topic breadth and at most a quarter older.
     """
+    wide = limit > 40
+    leaders, leader_older = (limit * 2 // 5, limit // 4) if wide else (min(20, limit), 6)
+    breadth, older_cap, per_outlet = (limit * 3 // 10, limit // 4, 5) if wide else (10, 10, 3)
     def seen_at(card, field):
         try:
             return datetime.strptime(str(int(card.get(field) or card.get("sort_key"))), "%Y%m%d%H%M%S")
@@ -1364,7 +1369,7 @@ def shortlist(ranked, topical, now, limit=40):
             mine = {("title", title), ("url", card.get("url")), ("cluster", card.get("cluster_id"))}
             mine = {k for k in mine if k[1]}
             outlet = (card.get("outlet_name") or card.get("source") or "").lower()
-            if (not usable_title(card.get("title")) or keys & mine or outlet and outlets.get(outlet, 0) >= 3
+            if (not usable_title(card.get("title")) or keys & mine or outlet and outlets.get(outlet, 0) >= per_outlet
                     or older(card) and old_count >= max_older):
                 continue
             chosen.append(card)
@@ -1374,10 +1379,10 @@ def shortlist(ranked, topical, now, limit=40):
 
     # Coverage that stopped more than a day ago would fall outside the briefing window.
     recent = [c for c in ranked if covered(c)]
-    fill(recent, min(20, limit), 6)
-    fill([c for c in topical if covered(c)], min(len(chosen) + 10, limit), 10)
-    fill(sorted(recent, key=older), limit, 10)
-    fill(ranked, limit, 10)
+    fill(recent, leaders, leader_older)
+    fill([c for c in topical if covered(c)], min(len(chosen) + breadth, limit), older_cap)
+    fill(sorted(recent, key=older), limit, older_cap)
+    fill(ranked, limit, older_cap)
     return chosen
 
 
@@ -1399,7 +1404,7 @@ def global_now_candidates(con, cutoff):
         topical.add(key)
     ranked = compute_importance(list(pool.values()))
     return shortlist(ranked, [c for c in ranked if (c.get("cluster_id") or c.get("url")) in topical],
-                     datetime.utcnow())
+                     datetime.utcnow(), limit=NOW_GLOBAL_SHORTLIST)
 
 
 def _window_events(con, view, cutoff, en_only=True, end=None):

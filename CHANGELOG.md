@@ -35,6 +35,26 @@ of the 25 runtime paths on a separate copy. See `docs/discovery-dev.md` for the 
 **Notes** — JS v57, dashboard CSS v53, service worker v82. No production scheduler run or release
 is implied. No account migrations. Keep the last known good registry and index together on rollback.
 
+## 2026-12-26 — Candidate: fuller Now feeds with stable editorial decisions
+
+**What** — Larger candidate pools (100 Global, 70 per topic), an editor asked only for its
+recommendations with one second look when a large pool yields two or fewer, formal actions counted as
+consequences (and, on topic feeds, a literal source statement can supply one), per-feed page capacity
+with 18 stored stories, up to four "Also worth reading" links, and reuse of judgements on unchanged
+reporting for six hours. Token use records cached input per stage.
+**Why** — Feeds, Semiconductors especially, were too thin, and the same reporting could be kept by one
+run and dropped by the next.
+**How it was verified** — Pre-deployment checks: the offline suite with synthetic data and a scripted
+model. No new live model generation; larger prompts, their cost and query time are not measured.
+**Files** — `dashboard/articles.py`, `dashboard/briefing.py`, `dashboard/briefing_evidence.py`,
+`dashboard/rolling_now.py`, `dashboard/routes/api_briefing.py`, `dashboard/routes/pages.py`,
+`pipeline/story_memory.py`, `dashboard/templates/methodology.html`, tests
+**Notes** — Pages with no verifiable date were previously rejected (the date check reports
+`no_publication_date`, which the filter did not match); they are now kept for supporting links only.
+Failed fetches and old dates are still rejected. An unchanged rejection now holds for six hours even if
+the model would have changed its mind. Full-text mode gets no reuse, supporting links or action
+fallback. Only a sparse first pass gets a second look; an edition emptied by later checks does not.
+
 ## 2026-12-26 — Candidate: keep relevant stories in view between Now editions
 
 **What** — Global Now draws a wider candidate pool (240 clusters, 80 newest singles, up to 6 recent

@@ -515,7 +515,10 @@ def run(users_db, client, monkeypatch):  # noqa: F811
             key = next(k for k in replies if k in prompt)
             calls.append(prompt)
             reply = replies[key]
+            sequence = isinstance(reply, list) and reply and isinstance(reply[0], (list, str))
             if key == "You are writing a briefing" and isinstance(reply, list):
+                reply = reply.pop(0)
+            elif key == "editor of a news briefing" and sequence:
                 reply = reply.pop(0)
             return reply if isinstance(reply, str) else json.dumps(reply), {}
 
@@ -855,7 +858,8 @@ def test_an_older_story_without_a_supported_change_is_left_out_whatever_its_sali
     assert [r["why"] for r in meta["gate_rejections"]] == ["not classified as new and no supported update"]
 
     _, calls, (briefing, meta, _, _) = run(events[:1], picks(1), [fact(1, salience=5)])
-    assert len(calls) == 2 and meta["context_only"] and not meta["widened"]
+    # The editor is not asked again about unchanged evidence.
+    assert len(calls) == 1 and meta["context_only"] and not meta["widened"]
 
 
 def two_stories():

@@ -6,17 +6,21 @@ A global news monitor built on the GDELT Project's news feed. It loads new data 
 
 Live at [gdeltmonitor.com](https://gdeltmonitor.com)
 
-*Screenshots are illustrative. They were taken in November 2026 and show an earlier interface.*
+*Screenshots were taken on Dec 26, 2026 from the development build, with the data it held then. Parts of this interface are not yet on the live site.*
 
-![GDELT Monitor home page: curated topic pills over the Now briefing](docs/assets/home.png)
+![GDELT Monitor home page: the global Now briefing beside the Topics explorer with hourly sparklines](docs/assets/home.png)
 
-Curated views filter the feed to one topic. Each article card shows why it matched, and near-duplicate stories roll up into a single event:
+A curated topic has its own briefing and source articles:
 
-![Semiconductors curated view with AI-judged article cards, source outlets, and event rollups](docs/assets/curated-view.png)
+![Semiconductors topic: its Now briefing with the topic selected in the Topics explorer](docs/assets/curated-view.png)
 
-An event has a shareable permalink that gathers the outlets covering it. Some events also carry an AI-assisted explanation checked against those sources:
+An event has a shareable permalink that gathers its reporting. This one, about a community center offering a sober space over the holidays, has four articles from four distinct outlets:
 
-![Event permalink page for one story covered by 40 sources, with a source-grounded explanation](docs/assets/event.png)
+![Event page for a story about a community center and a sober holiday season: coverage summary, daily count and outlets](docs/assets/event.png)
+
+Search in the Topics panel (development preview) matches consecutive words in recent headlines and summaries. Related topics, company suggestions and names are offered beside the results as explicit choices; your search is never rewritten.
+
+![Searching the Topics panel for Hormuz: matching article count, related topics and recent coverage beside the briefing](docs/assets/discovery.png)
 
 ## Features
 

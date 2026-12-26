@@ -47,16 +47,35 @@ was built. An index whose newest article is more than 90 minutes old is labelled
 successful build from stale data is still stale. The registry date on a company match is when the
 registry was built.
 
-## Measured so far
+## Measured on the development data
 
-The first full-slice index (before the 72-hour window) on the dev data: 335,047 URLs, 253,526,016
-bytes, built in 40.6 seconds including SSH, with single requests from the Mac taking 59–99 ms
-excluding the 250 ms typing delay. The 72-hour build, its size, the refresh inside an ingest cycle
-and query latency with the newer tables have not been measured. Record them on the first refresh.
+Dec 26, 2026, candidate `eb4c059`, Windows development machine. These are one snapshot's figures.
+
+| Check | Result |
+|---|---|
+| Indexed reporting | Dec 23 19:16 to Dec 26 19:02 UTC |
+| Indexed URLs | 322,365 |
+| Distinct company ids | 8,648 |
+| URL, name and kind rows | 578,302 |
+| Index size | 339,836,928 bytes |
+| Ingest refresh helper, changed input | 67.53 s |
+| Ingest refresh helper, unchanged input (previous format 3) | 0.35 s |
+| 20 sequential single requests from a Mac, excluding the typing delay | 52 to 133 ms, median 84 ms |
+
+The refresh helper was run directly, not from scheduled production ingest. The request timings are
+not a load test. The company registry is dated Aug 29, 2026 and nothing refreshes it automatically.
+The development instance is not a live ingestion service: its index changes only when it is rebuilt.
+
+Examples from this snapshot:
+
+- `NVDA` matches 14 articles literally and `NVIDIA` 431.
+- `Toyota` matches 272 and offers 3 possible companies; searching `Toyota Motor` from there matches 15.
+- `Coca-Cola` matches 47 and suggests KO through a normalized name.
+- `Hormuz` matches 146, with Iran also mentioned in 53 matching reports.
 
 ## Check in the Topics panel
 
-[Open the development dashboard](http://rainbow-boi:8016/?hours=3) and press Cmd/Ctrl+K. Judge
+Open the development dashboard and press Cmd/Ctrl+K. Judge
 labels and claims, not particular counts.
 
 These are examples, not special cases: try companies from other sectors and expect the same rules.

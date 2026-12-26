@@ -30,9 +30,13 @@ has one.
 **Why** — A ticker or company name gave no company, product listings outranked reporting, a product was
 listed as a person, and the index only changed when someone rebuilt it by hand. The rules apply to
 every company and query; none names a particular one.
-**How it was verified** — Candidate only, not deployed. `tests/test_discovery.py`,
-`test_loader_lock_retry.py`, `test_methodology_numbers.py` and `test_fda_events.py` (isolated fixtures), `CHANNEL=chrome node tests/topics_viewport.mjs`, `node --check` and `git diff --check`.
-Not yet run on real data: build time, index size, ingest-cycle cost and query latency are unmeasured.
+**How it was verified** — Candidate on the development instance only; production is unchanged.
+`tests/test_discovery.py`, `test_loader_lock_retry.py`, `test_methodology_numbers.py` and
+`test_fda_events.py` (isolated fixtures), `CHANNEL=chrome node tests/topics_viewport.mjs`,
+`node --check` and `git diff --check`. On real development data (Dec 26, `eb4c059`): 322,365 URLs and
+8,648 company ids in a 339,836,928-byte index; the refresh helper, run directly, rebuilt a changed
+input in 67.53 s; 20 sequential requests took 52–133 ms, median 84 ms. Scheduled production ingest
+has not run it. Details in `docs/discovery-dev.md`.
 **Files** — `scripts/build_discovery.py`, `scripts/build_dev_snapshot.py`, `pipeline/gdelt_ingest.py`,
 `dashboard/discovery.py`, `dashboard/static/js/dashboard.js`, `dashboard/static/sw.js`,
 `dashboard/templates/index.html`, `dashboard/templates/methodology.html`, `tests/test_discovery.py`,

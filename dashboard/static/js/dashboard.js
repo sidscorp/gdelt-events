@@ -1622,7 +1622,7 @@ function syncFeedControls() {
 }
 
 async function fetchArticles() {
-  if (onlyStarred && state.view && !starredTopics.has(state.view)) showTopics(false);
+  if (topicTab === 'following' && state.view && !starredTopics.has(state.view)) showTopics('all');
   refreshTopicActivity();
   syncFeedControls();
   syncFeedMode();
@@ -1874,8 +1874,8 @@ window.addEventListener('resize', syncStickyHeaderOffset, { passive: true });
 const compactTopics = window.matchMedia('(max-width: 60rem)');
 const topicSearch = document.getElementById('topicSearch');
 topicSearch.addEventListener('input', () => {
-  showTopics(onlyStarred);
-  (compactTopics.matches ? topicsAside : document.getElementById('viewsBar')).scrollTop = 0;
+  showTopics(topicTab);
+  (compactTopics.matches ? topicsAside : document.getElementById('topicScroll')).scrollTop = 0;
 });
 document.getElementById('topicClose').addEventListener('click', () => {
   setTopicMenu(false);
@@ -1887,12 +1887,22 @@ function setTopicMenu(open) {
     syncStickyHeaderOffset();
   } else if (compactTopics.matches && topicSearch.value) {
     topicSearch.value = '';
-    showTopics(onlyStarred);
+    showTopics(topicTab);
   }
   topicMenu.setAttribute('aria-expanded', String(open));
   if (open && compactTopics.matches) topicsAside.scrollTop = 0;
 }
 compactTopics.addEventListener('change', () => setTopicMenu(false));
+document.addEventListener('keydown', event => {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') return;
+  if (event.target.closest('input, textarea, select, [contenteditable]')) return;
+  if (document.querySelector('dialog[open], .pill-modal, .pill-info-modal')) return;
+  event.preventDefault();
+  if (compactTopics.matches) setTopicMenu(true);
+  else setTopicsCollapsed(false, false);
+  topicSearch.focus();
+  topicSearch.select();
+});
 topicMenu.addEventListener('click', () => {
   const open = topicMenu.getAttribute('aria-expanded') !== 'true';
   setTopicMenu(open);
@@ -2044,6 +2054,7 @@ chartToggle.addEventListener('click', () => {
   chartToggle.setAttribute('aria-pressed', String(showCharts));
   document.getElementById('viewsBar').classList.toggle('show-charts', showCharts);
   document.getElementById('chartHelp').hidden = !showCharts;
+  renderActivity();
   refreshTopicActivity();
 });
 
@@ -2056,30 +2067,249 @@ function readStars() {
   return new Set();
 }
 const starredTopics = readStars();
-let onlyStarred = starredTopics.size > 0;
+let topicTab = starredTopics.size > 0 ? 'following' : 'all';
 
-function showTopics(starred) {
+const RISING_RATIO = 1.5;
+const RISING_MIN_RECENT = 10;
+const ACTIVITY_STALE_MS = 90 * 60000;
+const isRising = item => Number.isFinite(item?.trend) && item.trend >= RISING_RATIO && item.recent >= RISING_MIN_RECENT;
+// Rows in their grouped order, each remembering the list it returns to.
+let topicRows = [];
+let activity = { topics: {}, generated_at: '', stale: false, failed: false };
+let previews = {};
+let previewsAt = 0;
+const collapsedGroups = new Set();
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function topicName(id) {
+  return viewsById[id]?.name || id;
+}
+
+function liveItem(id) {
+  return activity.stale ? undefined : activity.topics[id];
+}
+
+function risingTopics() {
+  return topicRows.map(row => row.choice.dataset.topic).filter(id => isRising(liveItem(id)))
+    .sort((a, b) => liveItem(b).trend - liveItem(a).trend ||
+      liveItem(b).recent - liveItem(a).recent || topicName(a).localeCompare(topicName(b)));
+}
+
+function matchingHeadline(id, query) {
+  return previews[id]?.stories.find(story => story.title.toLowerCase().includes(query))?.title || '';
+}
+
+function placeRows(order) {
+  const list = document.getElementById('trendingList');
+  if (!list) return;
+  const focused = document.activeElement;
+  const move = (parent, choices) => {
+    const current = Array.from(parent.children);
+    if (current.length === choices.length && choices.every((choice, i) => current[i] === choice)) return;
+    for (const choice of choices) parent.appendChild(choice);
+  };
+  if (order) {
+    move(list, order.map(id => topicRows.find(row => row.choice.dataset.topic === id).choice));
+  }
+  for (const home of new Set(topicRows.map(row => row.home))) {
+    move(home, topicRows.filter(row => row.home === home &&
+      !order?.includes(row.choice.dataset.topic)).map(row => row.choice));
+  }
+  if (focused && focused !== document.activeElement && focused.isConnected) {
+    focused.focus({ preventScroll: true });
+  }
+}
+
+function showTopics(tab) {
+  topicTab = tab;
   const choices = Array.from(document.querySelectorAll('.topic-choice'));
-  const hasStars = choices.some(el => starredTopics.has(el.dataset.topic));
-  onlyStarred = starred && hasStars;
-  document.getElementById('myTopics').disabled = !hasStars;
-  document.getElementById('myTopics').title = hasStars ? 'Show starred topics' : 'Star a topic to save it here';
-  document.getElementById('myTopics').setAttribute('aria-pressed', String(onlyStarred));
-  document.getElementById('allTopics').setAttribute('aria-pressed', String(!onlyStarred));
+  const hasStars = choices.some(choice => starredTopics.has(choice.dataset.topic));
+  for (const [id, name] of [['allTopics', 'all'], ['myTopics', 'following'], ['trendingTopics', 'trending']]) {
+    document.getElementById(id).setAttribute('aria-pressed', String(tab === name));
+  }
   const query = topicSearch.value.trim().toLowerCase();
-  for (const el of choices) {
-    const saved = starredTopics.has(el.dataset.topic);
-    el.hidden = (onlyStarred && !saved) ||
-      !el.querySelector('.view-pill-name').textContent.toLowerCase().includes(query);
-    const star = el.querySelector('.topic-star');
+  const rising = tab === 'trending' ? risingTopics() : null;
+  placeRows(rising);
+  let visible = 0;
+  for (const choice of choices) {
+    const id = choice.dataset.topic;
+    const saved = starredTopics.has(id);
+    const named = choice.querySelector('.view-pill-name').textContent.toLowerCase().includes(query);
+    const headline = query && !named ? matchingHeadline(id, query) : '';
+    choice.hidden = (tab === 'following' && !saved) || (rising && !rising.includes(id)) ||
+      !(named || headline);
+    if (!choice.hidden) visible++;
+    const match = choice.querySelector('.topic-match');
+    match.textContent = headline;
+    match.hidden = !headline;
+    const star = choice.querySelector('.topic-star');
     star.textContent = saved ? '★' : '☆';
     star.setAttribute('aria-pressed', String(saved));
   }
   for (const row of document.querySelectorAll('#viewsBar .topic-row')) {
-    row.hidden = !row.querySelector('.topic-choice:not([hidden])');
+    const list = row.querySelector('.pill-row-pills');
+    const count = Array.from(list.children).filter(choice => !choice.hidden).length;
+    row.hidden = !count;
+    const collapsed = !query && collapsedGroups.has(row.dataset.group);
+    list.hidden = collapsed;
+    row.querySelector('.topic-group-toggle').setAttribute('aria-expanded', String(!collapsed));
+    row.querySelector('.topic-group-count').textContent = String(count);
   }
-  document.getElementById('topicEmpty').hidden =
-    !query || !choices.length || choices.some(el => !el.hidden);
+  let message = '';
+  if (choices.length && !visible) {
+    if (tab === 'following' && !hasStars) message = 'Star a topic to follow it.';
+    else if (tab !== 'trending' || query) message = 'No matching topics.';
+    else if (activity.failed || !activity.generated_at) message = 'Trending needs current activity data.';
+    else if (activity.stale) message = 'Trending is paused while the activity snapshot is stale.';
+    else message = 'Nothing is breaking out right now.';
+  }
+  const empty = document.getElementById('topicEmpty');
+  empty.textContent = message;
+  empty.hidden = !message;
+  renderBreakout();
+}
+
+function sparkline(hourly, rising) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const values = hourly.slice(-24);
+  const peak = Math.max(1, ...values);
+  const points = values.map((value, i) =>
+    `${(i * 96 / Math.max(1, values.length - 1)).toFixed(1)},${(23 - value / peak * 21).toFixed(1)}`);
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'topic-spark' + (rising ? ' is-rising' : ''));
+  svg.setAttribute('viewBox', '0 0 96 24');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const [tag, className, d] of [
+    ['path', 'spark-area', `M0,23 L${points.join(' L')} L96,23 Z`],
+    ['path', 'spark-line', `M${points.join(' L')}`],
+  ]) {
+    const path = document.createElementNS(ns, tag);
+    path.setAttribute('class', className);
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+  }
+  return svg;
+}
+
+function ratioLabel(item) {
+  if (item.trend === null) return item.recent ? 'new' : '—';
+  return (item.trend > 1 ? '↑' : item.trend < 1 ? '↓' : '→') + item.trend + '×';
+}
+
+function renderActivity() {
+  for (const { choice } of topicRows) {
+    const item = liveItem(choice.dataset.topic);
+    const button = choice.querySelector('.view-pill');
+    const signal = choice.querySelector('.topic-signal');
+    button.querySelector('.topic-spark')?.remove();
+    signal.textContent = '';
+    // Dated 7-day charts stay honest even when the snapshot is stale.
+    const hourly = activity.topics[choice.dataset.topic]?.hourly;
+    if (showCharts && hourly) drawTopicVolume(choice, activity.hourly_start, hourly);
+    if (!item) continue;
+    signal.textContent = item.count.toLocaleString();
+    const change = el('span', isRising(item) ? 'is-rising' : '', ratioLabel(item));
+    signal.appendChild(change);
+    signal.title = 'Tagged articles in this window · Last 3h vs previous 24h average';
+    if (item.hourly) {
+      button.appendChild(sparkline(item.hourly, isRising(item)));
+    }
+  }
+}
+
+function agoLabel(minutes) {
+  return minutes < 60 ? `${Math.max(0, Math.floor(minutes))}m` : `${Math.floor(minutes / 60)}h`;
+}
+
+function briefingAgeLabel(preview) {
+  return `Now briefing ${agoLabel(preview.age_minutes + (Date.now() - previewsAt) / 60000)} old`;
+}
+
+function renderBreakout() {
+  const section = document.getElementById('topicBreakout');
+  const list = document.getElementById('breakoutList');
+  const top = topicTab === 'all' && !topicSearch.value.trim() ? risingTopics().slice(0, 2) : [];
+  section.hidden = !top.length;
+  const signature = JSON.stringify(top.map(id => [id, liveItem(id), previews[id], previewsAt]));
+  if (list.dataset.signature === signature) return;
+  list.dataset.signature = signature;
+  const focused = document.activeElement?.dataset?.breakout;
+  list.textContent = '';
+  for (const id of top) {
+    const item = liveItem(id);
+    const preview = previews[id];
+    const card = el('button', 'breakout-item');
+    card.type = 'button';
+    card.dataset.breakout = id;
+    const head = el('span', 'breakout-head');
+    head.appendChild(el('span', 'breakout-name', topicName(id)));
+    head.appendChild(el('span', 'breakout-ratio', ratioLabel(item)));
+    card.appendChild(head);
+    if (item.hourly) card.appendChild(sparkline(item.hourly, true));
+    if (preview) {
+      card.appendChild(el('span', 'breakout-headline', preview.stories[0].title));
+      const counts = [['NEW', 'New'], ['ONGOING', 'Developing']].map(([section, label]) => {
+        const count = preview.stories.filter(story => story.section === section).length;
+        return count ? `${count} ${label}` : '';
+      }).filter(Boolean);
+      card.appendChild(el('span', 'breakout-meta', [...counts, briefingAgeLabel(preview)].join(' · ')));
+    }
+    card.addEventListener('click', () => selectTopic(viewsById[id]));
+    list.appendChild(card);
+    if (focused === id) card.focus({ preventScroll: true });
+  }
+}
+
+function relatedTopics(id) {
+  const clusters = new Set(previews[id]?.stories.map(story => story.cluster).filter(Boolean));
+  return topicRows.map(row => row.choice.dataset.topic)
+    .filter(other => other !== id && previews[other])
+    .map(other => ({ id: other, shared: new Set(previews[other].stories
+      .map(story => story.cluster).filter(cluster => clusters.has(cluster))).size }))
+    .filter(entry => entry.shared)
+    .sort((a, b) => b.shared - a.shared || topicName(a.id).localeCompare(topicName(b.id)))
+    .slice(0, 3);
+}
+
+function renderPreview(choice) {
+  const box = choice.querySelector('.topic-preview');
+  if (box.hidden) return;
+  const id = choice.dataset.topic;
+  const preview = previews[id];
+  box.textContent = '';
+  if (!preview) {
+    box.appendChild(el('p', 'preview-description',
+      viewsById[id]?.description || 'No current briefing headlines for this topic.'));
+    return;
+  }
+  box.appendChild(el('p', 'preview-age', briefingAgeLabel(preview)));
+  const list = el('ul');
+  for (const story of preview.stories.slice(0, 3)) {
+    const row = el('li');
+    const status = { NEW: 'New', ONGOING: 'Developing' }[story.section];
+    if (status) row.appendChild(el('span', 'preview-status', status));
+    row.appendChild(el('span', 'preview-title', story.title));
+    list.appendChild(row);
+  }
+  box.appendChild(list);
+  const related = relatedTopics(id);
+  if (!related.length) return;
+  const links = el('div', 'preview-related');
+  links.appendChild(el('span', '', 'Shares stories with'));
+  for (const entry of related) {
+    const link = el('button', '', topicName(entry.id));
+    link.type = 'button';
+    link.addEventListener('click', () => selectTopic(viewsById[entry.id]));
+    links.appendChild(link);
+  }
+  box.appendChild(links);
 }
 
 function topicChoice(view, button) {
@@ -2094,18 +2324,78 @@ function topicChoice(view, button) {
     if (starredTopics.has(view.id)) starredTopics.delete(view.id);
     else starredTopics.add(view.id);
     try { localStorage.setItem(STAR_KEY, JSON.stringify([...starredTopics])); } catch (_) {}
-    showTopics(onlyStarred);
+    showTopics(topicTab);
   });
   const signal = document.createElement('span');
   signal.className = 'topic-signal';
   button.appendChild(signal);
+  const preview = document.createElement('div');
+  preview.className = 'topic-preview';
+  preview.id = 'preview-' + view.id;
+  preview.hidden = true;
+  const expand = document.createElement('button');
+  expand.className = 'topic-expand';
+  expand.textContent = '⌄';
+  expand.setAttribute('aria-label', 'Preview ' + view.name);
+  expand.setAttribute('aria-expanded', 'false');
+  expand.setAttribute('aria-controls', preview.id);
+  expand.addEventListener('click', () => {
+    preview.hidden = !preview.hidden;
+    expand.setAttribute('aria-expanded', String(!preview.hidden));
+    renderPreview(choice);
+  });
+  const match = document.createElement('span');
+  match.className = 'topic-match';
+  match.hidden = true;
   choice.appendChild(button);
   choice.appendChild(star);
+  choice.appendChild(expand);
+  choice.appendChild(match);
+  choice.appendChild(preview);
   return choice;
 }
 
-document.getElementById('myTopics').addEventListener('click', () => showTopics(true));
-document.getElementById('allTopics').addEventListener('click', () => showTopics(false));
+function topicGroup(group, index) {
+  const row = document.createElement('div');
+  row.className = 'pill-row topic-row';
+  row.dataset.group = group;
+  const list = document.createElement('div');
+  list.className = 'pill-row-pills';
+  list.id = 'topicGroup' + index;
+  const label = el('h2', 'pill-row-label');
+  const toggle = el('button', 'topic-group-toggle');
+  toggle.type = 'button';
+  toggle.setAttribute('aria-controls', list.id);
+  toggle.appendChild(el('span', '', group));
+  toggle.appendChild(el('span', 'topic-group-count'));
+  toggle.addEventListener('click', () => {
+    if (collapsedGroups.has(group)) collapsedGroups.delete(group);
+    else collapsedGroups.add(group);
+    showTopics(topicTab);
+  });
+  label.appendChild(toggle);
+  row.appendChild(label);
+  row.appendChild(list);
+  return { row, list };
+}
+
+async function refreshTopicPreviews() {
+  try {
+    const resp = await fetch('/api/topic_previews');
+    if (!resp.ok) throw new Error('Previews unavailable');
+    previews = (await resp.json()).topics;
+    previewsAt = Date.now();
+  } catch (_) {
+    previews = {};
+  }
+  showTopics(topicTab);
+  for (const { choice } of topicRows) renderPreview(choice);
+}
+
+document.getElementById('myTopics').addEventListener('click', () => showTopics('following'));
+document.getElementById('allTopics').addEventListener('click', () => showTopics('all'));
+document.getElementById('trendingTopics').addEventListener('click', () => showTopics('trending'));
+document.getElementById('activityRetry').addEventListener('click', () => refreshTopicActivity(true));
 
 function setTopic(view) {
   state.view = view ? view.id : '';
@@ -2226,6 +2516,24 @@ function drawTopicVolume(choice, start, hourly) {
 }
 
 let activityWindow = '';
+function showActivityNotice(message) {
+  document.getElementById('activityErrorText').textContent = message;
+  document.getElementById('activityError').hidden = !message;
+}
+
+function activityTimeLabel(stamp, frozen) {
+  const date = new Date(stamp);
+  if (frozen) {
+    return ' · Preview snapshot · ' + date.toLocaleString([], {
+      year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+    });
+  }
+  const today = date.toDateString() === new Date().toDateString();
+  return ' · as of ' + date.toLocaleString([], {
+    ...(today ? {} : { month: 'short', day: 'numeric' }), hour: 'numeric', minute: '2-digit',
+  });
+}
+
 async function refreshTopicActivity(force = false) {
   const choices = document.querySelectorAll('.topic-choice');
   if (!choices.length) return;
@@ -2233,7 +2541,7 @@ async function refreshTopicActivity(force = false) {
   for (const key of ['hours', 'date_from', 'date_to']) {
     if (state[key]) params.set(key, state[key]);
   }
-  if (showCharts) params.set('hourly', '1');
+  params.set('hourly', '1');
   const query = params.toString();
   if (!force && activityWindow === query) return;
   if (activityWindow !== query) {
@@ -2245,29 +2553,23 @@ async function refreshTopicActivity(force = false) {
     if (!resp.ok) throw new Error('Activity unavailable');
     const data = await resp.json();
     if (activityWindow !== query) return;
-    document.getElementById('activityError').hidden = true;
-    for (const el of choices) {
-      const item = data.topics[el.dataset.topic];
-      if (!item) continue;
-      const signal = el.querySelector('.topic-signal');
-      const trend = item.trend;
-      const arrow = trend > 1 ? '↑' : trend < 1 ? '↓' : '→';
-      const ratio = trend === null ? (item.recent ? 'new' : '—') : arrow + trend + '×';
-      signal.textContent = item.count.toLocaleString();
-      const change = document.createElement('span');
-      change.textContent = ratio;
-      signal.appendChild(change);
-      signal.title = 'Tagged articles in this window · Last 3h vs previous 24h average · ' +
-        new Date(data.generated_at).toLocaleString();
-      if (item.hourly) drawTopicVolume(el, data.hourly_start, item.hourly);
-    }
+    activity = { ...data, failed: false,
+      stale: data.frozen_preview !== true &&
+        !(Date.now() - Date.parse(data.generated_at) <= ACTIVITY_STALE_MS) };
+    document.getElementById('activityTime').textContent =
+      activityTimeLabel(data.generated_at, data.frozen_preview === true);
+    showActivityNotice(activity.stale
+      ? 'Activity snapshot is stale, so counts and trends are hidden.' : '');
   } catch (_) {
-    if (activityWindow === query) {
-      activityWindow = '';
-      document.getElementById('activityError').hidden = false;
-      choices.forEach(el => el.querySelector('.topic-sparkline')?.remove());
-    }
+    if (activityWindow !== query) return;
+    activityWindow = '';
+    activity = { topics: {}, generated_at: '', stale: false, failed: true };
+    document.getElementById('activityTime').textContent = '';
+    showActivityNotice('Topic activity is unavailable. You can still browse topics.');
+    choices.forEach(el => el.querySelector('.topic-sparkline')?.remove());
   }
+  renderActivity();
+  showTopics(topicTab);
 }
 
 async function fetchViews() {
@@ -2276,6 +2578,10 @@ async function fetchViews() {
     const data = await resp.json();
     const bar = document.getElementById('viewsBar');
     bar.innerHTML = '';
+    topicRows = [];
+    const trendingList = document.createElement('div');
+    trendingList.id = 'trendingList';
+    bar.appendChild(trendingList);
     const GROUP_ORDER = ["Technology & AI", "Security", "Health & Science", "World & Economy"];
     const pilotViews = new Set(radarPilotViews());
     const groups = {};
@@ -2292,14 +2598,7 @@ async function fetchViews() {
     for (const group of orderedGroups) {
       const pills = groups[group];
       if (!pills || !pills.length) continue;
-      const row = document.createElement('div');
-      row.className = 'pill-row topic-row';
-      const rowLabel = document.createElement('h2');
-      rowLabel.className = 'pill-row-label';
-      rowLabel.textContent = group;
-      row.appendChild(rowLabel);
-      const rowPills = document.createElement('div');
-      rowPills.className = 'pill-row-pills';
+      const { row, list: rowPills } = topicGroup(group, orderedGroups.indexOf(group));
       for (const v of pills) {
         const btn = document.createElement('button');
         btn.className = 'view-pill' + (state.view === v.id ? ' active' : '');
@@ -2344,11 +2643,11 @@ async function fetchViews() {
               if (typeof fetchBriefing === 'function') fetchBriefing();
             }
           });
-          choice.appendChild(delBtn);
+          choice.insertBefore(delBtn, choice.querySelector('.topic-match'));
         }
         rowPills.appendChild(choice);
+        topicRows.push({ choice, home: rowPills });
       }
-      row.appendChild(rowPills);
       bar.appendChild(row);
     }
 
@@ -2370,8 +2669,12 @@ async function fetchViews() {
       bar.appendChild(newRow);
     }
 
-    showTopics(onlyStarred && (!state.view || starredTopics.has(state.view)));
+    const followable = topicRows.some(row => starredTopics.has(row.choice.dataset.topic)) &&
+      (!state.view || starredTopics.has(state.view));
+    renderActivity();
+    showTopics(topicTab === 'following' && !followable ? 'all' : topicTab);
     refreshTopicActivity(true);
+    refreshTopicPreviews();
 
     // A cached shell may describe another URL. Resolve the requested pill
     // against the current reader's views as soon as they are available.
@@ -2693,6 +2996,7 @@ addEventListener('visibilitychange', () => {
   _lastRefresh = Date.now();
   fetchStats();
   refreshTopicActivity(true);
+  if (Date.now() - previewsAt >= 900000) refreshTopicPreviews();
   if (!currentFetchController && state.page === 1) fetchArticles();
 });
 
@@ -2714,16 +3018,67 @@ setInterval(() => {
   if (document.hidden) return;
   _briefingView = null;  // force re-fetch
   fetchBriefing();
+  refreshTopicPreviews();
 }, 900000);
-function toggleDarkMode() {
-  const dark = document.body.classList.toggle('dark');
-  localStorage.setItem('gdelt-dark', dark ? '1' : '0');
-  syncThemeLabel();
+const READING_KEY = 'gdelt-reading';
+const READING_DEFAULTS = { theme: 'paper', font: 'serif', size: 'standard' };
+const READING_CHOICES = {
+  theme: ['paper', 'sepia', 'night'], font: ['serif', 'sans'], size: ['small', 'standard', 'large'],
+};
+function readReading() {
+  const settings = { ...READING_DEFAULTS };
+  try {
+    const stored = JSON.parse(localStorage.getItem(READING_KEY));
+    for (const key of Object.keys(settings)) {
+      if (READING_CHOICES[key].includes(stored?.[key])) settings[key] = stored[key];
+    }
+  } catch (_) { /* Storage may be disabled. */ }
+  // Other pages only know gdelt-dark, so it decides whether this is Night.
+  try {
+    const dark = localStorage.getItem('gdelt-dark');
+    if (dark === '1') settings.theme = 'night';
+    else if (dark === '0' && settings.theme === 'night') settings.theme = 'paper';
+  } catch (_) {}
+  return settings;
 }
 
-function syncThemeLabel() {
-  const button = document.getElementById('themeBtn');
-  button.textContent = document.body.classList.contains('dark') ? 'Light mode' : 'Dark mode';
-  button.hidden = false;
+function applyReading(settings) {
+  const classes = document.body.classList;
+  classes.toggle('dark', settings.theme === 'night');
+  classes.toggle('sepia', settings.theme === 'sepia');
+  classes.toggle('reading-sans', settings.font === 'sans');
+  classes.toggle('reading-small', settings.size === 'small');
+  classes.toggle('reading-large', settings.size === 'large');
+  for (const [name, value] of [['readingTheme', settings.theme], ['readingFont', settings.font], ['readingSize', settings.size]]) {
+    const input = document.querySelector(`input[name="${name}"][value="${value}"]`);
+    if (input) input.checked = true;
+  }
 }
-syncThemeLabel();
+
+function saveReading(settings) {
+  applyReading(settings);
+  try {
+    localStorage.setItem(READING_KEY, JSON.stringify(settings));
+    localStorage.setItem('gdelt-dark', settings.theme === 'night' ? '1' : '0');
+  } catch (_) {}
+}
+
+(function initReadingSettings() {
+  const button = document.getElementById('themeBtn');
+  const dialog = document.getElementById('readingDialog');
+  let settings = readReading();
+  applyReading(settings);
+  button.addEventListener('click', () => dialog.showModal());
+  button.hidden = false;
+  document.getElementById('readingClose').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('change', event => {
+    const key = { readingTheme: 'theme', readingFont: 'font', readingSize: 'size' }[event.target.name];
+    if (!key) return;
+    settings = { ...settings, [key]: event.target.value };
+    saveReading(settings);
+  });
+  document.getElementById('readingReset').addEventListener('click', () => {
+    settings = { ...READING_DEFAULTS };
+    saveReading(settings);
+  });
+})();

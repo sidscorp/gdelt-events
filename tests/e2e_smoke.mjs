@@ -158,8 +158,10 @@ try {
   assert.equal(await groups.locator(".article-time").count(), 0);
 
   await page.click('#themeBtn');
+  await page.check('input[name="readingTheme"][value="night"]');
   r.darkOn = await page.evaluate(() => document.body.classList.contains('dark'));
-  await page.click('#themeBtn');
+  await page.check('input[name="readingTheme"][value="paper"]');
+  await page.click('#readingClose');
   r.darkOff = await page.evaluate(() => document.body.classList.contains('dark'));
 
   await page.click('.time-pill[data-hours="24"]');

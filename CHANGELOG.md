@@ -17,6 +17,35 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Candidate: Topics explorer and Aa reading settings
+
+**What** — The Topics panel becomes an explorer: All / Following / Trending, a "Breaking out · 3h"
+pair with its lead Now headline, 24-hour sparklines per topic, collapsible groups, headline search,
+expandable previews with related topics, and Cmd/Ctrl+K. New read-only `GET /api/topic_previews`
+serves headlines already chosen for cached public Now briefings (no model calls, no custom pills).
+The header theme toggle becomes "Aa" reading settings: Paper / Sepia / Night, serif or sans reading
+copy, three text sizes.
+**Why** — The panel was a flat list: nothing showed what was moving or why without opening each topic,
+and the only reading preference was dark mode.
+**How it was verified** — Candidate only, not deployed. `CHANNEL=chrome node tests/topics_viewport.mjs`
+(real templates, CSS and JS, stubbed activity and previews, including a frozen snapshot) passed at nine viewport sizes plus
+explorer, stale/503 fallback and reading-settings runs at 1280x800, 961x480, 820x502, 390x844 and
+320x480. `tests/test_topic_previews.py` and `tests/test_topic_activity.py` passed (16 tests, in-memory
+or temporary fixtures), as did `tests/js/topics_layout.mjs`, `topic_activity.mjs`,
+`topic_sparkline.mjs`, `node --check` (including `tests/e2e_smoke.mjs`, which was not run), `py_compile`
+and `git diff --check`. Not tested against real
+briefing data, on a physical touch device, or outside Chrome.
+**Files** — `dashboard/routes/api_feed.py`, `dashboard/templates/index.html`,
+`dashboard/static/js/dashboard.js`, `dashboard/static/css/dashboard.css`, `dashboard/static/sw.js`,
+`tests/topics_viewport.mjs`, `tests/e2e_smoke.mjs`, `tests/js/topic_activity.mjs`,
+`tests/test_topic_previews.py`
+**Notes** — CSS v50, JS v52, shell v77. Briefing timestamps are naive UTC and are read as such.
+Temporal codes map to New (`BROKE_IN_WINDOW`) and Developing (`ONGOING`, `MATERIAL_UPDATE`);
+prior-event coverage gets no label. Trends are hidden once the activity snapshot is over 90 minutes
+old, except for a snapshot that declares `frozen_preview: true` (static dev data): its windows are
+anchored at `generated_at` and the panel labels it "Preview snapshot" with date and time. Previews
+read only the public view list and refresh every 15 minutes. Sepia and reading font/size apply to the dashboard only; Night still sets `gdelt-dark` site-wide.
+
 ## 2026-12-26 — Candidate: compact Topics sheet stays in the viewport, with topic search
 
 **What** — At widths up to 60rem the Topics sheet stays fixed and scrolls as a whole, with a pinned

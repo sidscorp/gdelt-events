@@ -18,7 +18,7 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=49">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=50">{% endblock %}
 {% block theme_toggle %}{% endblock %}
 {% block content %}
 <a class="skip-link" href="#coverage">Skip to briefing</a>
@@ -42,7 +42,7 @@
       <a href="/methodology">Methodology</a>
       <a href="https://ko-fi.com/gdeltmonitor" target="_blank" rel="noopener">Tip jar</a>
       <span id="navAuth"></span>
-      <button class="theme-toggle" onclick="toggleDarkMode()" id="themeBtn" hidden>Dark mode</button>
+      <button type="button" class="theme-toggle" id="themeBtn" aria-label="Reading settings" title="Reading settings" aria-haspopup="dialog" aria-controls="readingDialog" hidden>Aa</button>
     </nav>
   </div>
 </header>
@@ -273,26 +273,69 @@
 <aside id="topics" aria-label="Topics" tabindex="-1">
   <div id="topicPanel">
     <div class="topic-tools">
-      <input id="topicSearch" type="search" placeholder="Find a topic" aria-label="Find a topic" aria-controls="viewsBar" autocomplete="off">
-      <button type="button" id="topicClose" aria-label="Close topics">Close</button>
+      <div class="topic-head">
+        <h2 class="topic-heading">Explore topics</h2>
+        <button id="topicsCollapse" type="button" aria-controls="topics" aria-expanded="true"
+                title="Collapse topics" aria-label="Collapse topics">&#8250;</button>
+        <button type="button" id="topicClose" aria-label="Close topics">Close</button>
+      </div>
+      <input id="topicSearch" type="search" placeholder="Find a topic or headline" aria-label="Find a topic or headline" aria-controls="viewsBar" aria-keyshortcuts="Meta+K Control+K" autocomplete="off">
+      <div class="topic-tabs" role="group" aria-label="Topics to display">
+        <button type="button" id="allTopics" aria-pressed="true">All</button>
+        <button type="button" id="myTopics" aria-pressed="false" title="Show the topics you starred">Following</button>
+        <button type="button" id="trendingTopics" aria-pressed="false">Trending</button>
+        <button type="button" id="chartToggle" aria-pressed="false" aria-controls="viewsBar">7-day<span class="chart-word"> charts</span></button>
+      </div>
     </div>
-    <div class="topic-tabs" role="group" aria-label="Topics to display">
-      <button id="allTopics" aria-pressed="true">All topics</button>
-      <button id="myTopics" aria-pressed="false" disabled title="Star a topic to save it here">My topics</button>
-      <button id="chartToggle" aria-pressed="false" aria-controls="viewsBar">7-day charts</button>
-      <button id="topicsCollapse" type="button" aria-controls="topics" aria-expanded="true"
-              title="Collapse topics" aria-label="Collapse topics">&#8250;</button>
+    <div class="topic-scroll" id="topicScroll">
+      <div class="topic-status">
+        <p><span id="countWindow">Articles in 24h</span><span id="activityTime"></span></p>
+        <details class="topic-info">
+          <summary>About these numbers</summary>
+          <p>Counts are tagged articles across all languages, before grouping, so they differ from the stories in a Now briefing.</p>
+          <p>The ratio compares the last 3h with the average 3h period over the prior 24h. Rising means at least 1.5× and 10 or more articles in the last 3h. Each small line shows hourly articles over 24h.</p>
+          <p id="chartHelp" hidden>7-day charts show articles/hour. Choose a day to open its articles with your filters applied. Use ← and → to move between days.</p>
+        </details>
+      </div>
+      <p class="topic-notice" id="activityError" role="status" hidden><span id="activityErrorText"></span> <button type="button" id="activityRetry">Retry</button></p>
+      <section class="topic-breakout" id="topicBreakout" aria-labelledby="breakoutTitle" hidden>
+        <h3 id="breakoutTitle">Breaking out · 3h</h3>
+        <div id="breakoutList"></div>
+      </section>
+      <p class="topic-key" id="topicEmpty" role="status" hidden></p>
+      <div class="views-bar" id="viewsBar"></div>
     </div>
-    <p class="topic-key"><span id="countWindow">Articles in 24h</span> · All languages<br>Trend compares the last 3h with the average 3h period over the prior 24h.</p>
-    <p class="topic-key" id="chartHelp" hidden>Articles/hour across all languages before grouping. Choose a day to open its articles with your filters applied. Use ← and → to move between days.</p>
-    <p class="topic-key" id="activityError" role="status" hidden>Topic activity unavailable. Toggle charts to retry.</p>
-    <p class="topic-key" id="topicEmpty" role="status" hidden>No matching topics.</p>
-    <div class="views-bar" id="viewsBar"></div>
   </div>
 </aside>
 <button id="topicsReveal" class="topics-reveal" type="button" aria-controls="topics" aria-expanded="false"
         title="Show topics"><span aria-hidden="true">&#8249;</span> Topics</button>
 </div>
+
+<dialog id="readingDialog" class="reading-dialog" aria-labelledby="readingTitle">
+  <div class="reading-head">
+    <h2 id="readingTitle">Reading settings</h2>
+    <button type="button" id="readingClose">Close</button>
+  </div>
+  <fieldset>
+    <legend>Page</legend>
+    <label class="swatch swatch-paper"><input type="radio" name="readingTheme" value="paper"><span aria-hidden="true">Aa</span> Paper</label>
+    <label class="swatch swatch-sepia"><input type="radio" name="readingTheme" value="sepia"><span aria-hidden="true">Aa</span> Sepia</label>
+    <label class="swatch swatch-night"><input type="radio" name="readingTheme" value="night"><span aria-hidden="true">Aa</span> Night</label>
+  </fieldset>
+  <fieldset>
+    <legend>Reading font</legend>
+    <label><input type="radio" name="readingFont" value="serif"> Serif</label>
+    <label><input type="radio" name="readingFont" value="sans"> Sans</label>
+  </fieldset>
+  <fieldset>
+    <legend>Text size</legend>
+    <label><input type="radio" name="readingSize" value="small"> Small</label>
+    <label><input type="radio" name="readingSize" value="standard"> Standard</label>
+    <label><input type="radio" name="readingSize" value="large"> Large</label>
+  </fieldset>
+  <p class="reading-sample">Briefings and article summaries will read like this: a clear line, with room to follow the story.</p>
+  <button type="button" id="readingReset">Reset</button>
+</dialog>
 
 <footer>
   <div>We check the <a href="https://www.gdeltproject.org">GDELT Project</a> for news every 15 minutes. Coverage can lag publication.</div>
@@ -310,6 +353,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=51"></script>
+<script src="/static/js/dashboard.js?v=52"></script>
 <script src="/static/js/markdown.js?v=42"></script>
 {% endblock %}

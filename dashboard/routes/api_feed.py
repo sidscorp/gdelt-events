@@ -1,8 +1,9 @@
 """Feed + stats + facets API routes."""
 
+import json
 import logging
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import duckdb
@@ -11,7 +12,7 @@ from flask_login import current_user
 
 from views import VIEWS, find_view
 from pipeline import topic_activity
-from models import get_user_pills
+from models import get_user_db, get_user_pills
 from db import get_db, _arm_statement_timeout, _hours_cutoff
 from parsers import (
     parse_enhanced_list, parse_locations, format_timestamp, time_ago,
@@ -219,25 +220,89 @@ def _reader_views():
 @bp.route("/api/topic_activity")
 def api_topic_activity():
     hours, start, end = _parse_date_filters(request)
-    now = datetime.utcnow()
     if hours is not None and not 1 <= hours <= 1440:
         return jsonify(error="Invalid time window"), 400
+    try:
+        data = topic_activity.snapshot()
+        now = datetime.utcnow()
+        # Static data sets declare themselves; their windows end at the snapshot.
+        if data.get("frozen_preview") is True:
+            now = datetime.fromisoformat(data["generated_at"].replace("Z", "+00:00")
+                                         ).astimezone(timezone.utc).replace(tzinfo=None)
+    except (OSError, ValueError):
+        return jsonify(error="Topic activity unavailable"), 503
     if hours or (start is None and end is None):
         start = topic_activity.stamp(now - timedelta(hours=hours or 24))
     start = start or 0
     end = end or topic_activity.stamp(now)
     if end < start:
         return jsonify(error="Invalid date range"), 400
-    try:
-        data = topic_activity.snapshot()
-    except (OSError, ValueError):
-        return jsonify(error="Topic activity unavailable"), 503
     views = _reader_views()
     topics = topic_activity.signals(data, views, start, end, now)
     payload = {"topics": topics, "generated_at": data["generated_at"]}
+    if data.get("frozen_preview") is True:
+        payload["frozen_preview"] = True
     if request.args.get("hourly") == "1":
         payload["hourly_start"] = topic_activity.add_hourly(data, views, topics)
     response = jsonify(payload)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+# Server temporal codes that the Topics explorer may label.
+_PREVIEW_SECTIONS = {
+    "BROKE_IN_WINDOW": "NEW",
+    "MATERIAL_UPDATE": "ONGOING",
+    "ONGOING": "ONGOING",
+}
+
+
+@bp.route("/api/topic_previews")
+def api_topic_previews():
+    """Headlines already chosen for each public topic's cached Now briefing."""
+    keys = {"now:" + v["id"]: v["id"] for v in VIEWS if not v.get("custom")}
+    con = get_user_db()
+    try:
+        rows = con.execute(
+            "SELECT cache_key, generated_at, sources_json FROM briefing_cache "
+            "WHERE cache_key IN (" + ",".join("?" for _ in keys) + ")",
+            tuple(keys),
+        ).fetchall()
+    finally:
+        con.close()
+    topics = {}
+    for row in rows:
+        try:
+            generated = datetime.fromisoformat(row["generated_at"].replace("Z", "+00:00"))
+            # briefing_cache stores naive UTC.
+            if generated.tzinfo is None:
+                generated = generated.replace(tzinfo=timezone.utc)
+            age = datetime.now(timezone.utc) - generated
+            if not timedelta(0) <= age <= timedelta(hours=24):
+                continue
+            sources = json.loads(row["sources_json"])
+            if not isinstance(sources, list):
+                continue
+        except (AttributeError, ValueError, TypeError):
+            continue
+        stories = []
+        seen = set()
+        for s in sources:
+            if not isinstance(s, dict) or not s.get("chosen") or not isinstance(s.get("title"), str):
+                continue
+            title = s["title"].strip()[:240]
+            cluster = s.get("cluster_id") if isinstance(s.get("cluster_id"), str) else ""
+            identity = cluster or title.casefold()
+            if not title or identity in seen:
+                continue
+            seen.add(identity)
+            section = s.get("section")
+            section = _PREVIEW_SECTIONS.get(section, "") if isinstance(section, str) else ""
+            stories.append(dict(title=title, cluster=cluster, section=section))
+        if stories:
+            topics[keys[row["cache_key"]]] = dict(
+                age_minutes=int(age.total_seconds() // 60), stories=stories[:30])
+    response = jsonify(topics=topics)
     response.headers["Cache-Control"] = "private, no-store"
     return response
 

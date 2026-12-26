@@ -16,21 +16,38 @@ function mount() {
     };
   }
   const choices = [];
-  const tabs = { allTopics: element(), myTopics: element() };
+  const ids = {};
+  const byId = id => (ids[id] ||= element());
   const context = vm.createContext({
+    viewsById: {}, topicSearch: { value: '' },
     document: {
-      getElementById: id => tabs[id], createElement: element,
+      getElementById: byId, createElement: element,
       querySelectorAll: selector => selector === '.topic-choice' ? choices : [],
     },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
   });
   vm.runInContext(controls, context);
-  for (const id of ['ai', 'energy']) choices.push(context.topicChoice({ id, name: id }, element()));
-  vm.runInContext('showTopics(onlyStarred)', context);
-  return { tabs, choices };
+  for (const id of ['ai', 'energy']) {
+    const button = element();
+    const name = element();
+    name.className = 'view-pill-name';
+    name.textContent = id;
+    button.className = 'view-pill';
+    button.appendChild(name);
+    const choice = context.topicChoice({ id, name: id }, button);
+    choice.querySelector = selector => selector === '.view-pill-name' ? name
+      : choice.children.find(el => '.' + el.className === selector);
+    choices.push(choice);
+  }
+  vm.runInContext('showTopics(topicTab)', context);
+  return { tabs: ids, choices };
 }
 const initial = mount();
-assert.equal(initial.tabs.myTopics.disabled, true);
+assert.equal(initial.tabs.allTopics.attrs['aria-pressed'], 'true');
+initial.tabs.myTopics.click();
+assert.deepEqual(initial.choices.map(c => c.hidden), [true, true]);
+assert.equal(initial.tabs.topicEmpty.textContent, 'Star a topic to follow it.');
+initial.tabs.allTopics.click();
 initial.choices[1].querySelector('.topic-star').click();
 const { tabs, choices } = mount();
 assert.equal(tabs.myTopics.attrs['aria-pressed'], 'true');
@@ -39,5 +56,7 @@ tabs.allTopics.click();
 assert.deepEqual(choices.map(c => c.hidden), [false, false]);
 tabs.myTopics.click();
 choices[1].querySelector('.topic-star').click();
-assert.equal(tabs.myTopics.disabled, true);
-assert.deepEqual(choices.map(c => c.hidden), [false, false]);
+assert.deepEqual(choices.map(c => c.hidden), [true, true]);
+assert.equal(tabs.topicEmpty.hidden, false);
+tabs.trendingTopics.click();
+assert.equal(tabs.topicEmpty.textContent, 'Trending needs current activity data.');

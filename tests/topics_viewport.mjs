@@ -28,10 +28,34 @@ const views = GROUPS.flatMap((group, g) => Array.from({ length: 9 }, (_, i) => (
   id: `t${g}-${i}`, name: g === 3 && i === 8 ? 'Zebra trade' : `${group.split(' ')[0]} topic ${i + 1}`,
   group, description: 'Synthetic',
 })));
+const story = (title, cluster, section = '') => ({ title, cluster, section });
+const PREVIEWS = {
+  't0-0': { age_minutes: 125, stories: [
+    story('Chip export rules tighten', 'c1', 'NEW'), story('Data centre power deal', 'c2', 'ONGOING'),
+    story('<img src=x onerror="window.injected=1"> markup headline', 'c3'), story('Fourth headline', 'c4'),
+  ] },
+  't1-0': { age_minutes: 20, stories: [story('Export controls reach networks', 'c1'), story('Grid attack traced', 'c2', 'NEW')] },
+  't2-0': { age_minutes: 20, stories: [story('Clinics adopt new chips', 'c1', 'ONGOING')] },
+  't3-8': { age_minutes: 20, stories: [story('Tariff talks resume', 'c9')] },
+};
+// trend, recent: three qualify; t2-1 lacks volume and t3-0 falls short of the ratio.
+const SIGNALS = { 't0-0': [3.2, 40], 't1-0': [2.1, 25], 't2-0': [1.5, 10], 't2-1': [9, 9], 't3-0': [1.49, 100] };
+function activity(mode) {
+  const age = mode === 'stale' ? 91 * 60000 : mode === 'frozen' ? 3 * 86400000 : 0;
+  return {
+    ...(mode === 'frozen' && { frozen_preview: true }),
+    generated_at: new Date(Date.now() - age).toISOString(),
+    hourly_start: new Date(Date.now() - age - 7 * 86400000).toISOString().replace(/\.\d+Z/, 'Z'),
+    topics: Object.fromEntries(views.map(view => {
+      const [trend, recent] = SIGNALS[view.id] || [0.8, 3];
+      return [view.id, { count: 120, trend, recent, hourly: Array.from({ length: 168 }, (_, i) => i % 24) }];
+    })),
+  };
+}
 const html = fixture();
 const TYPES = { '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml' };
 
-async function route(route) {
+async function route(route, stub) {
   const url = new URL(route.request().url());
   if (url.origin !== ORIGIN) return route.abort();
   if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: html });
@@ -41,8 +65,11 @@ async function route(route) {
     return route.fulfill({ contentType: TYPES[path.extname(file)] || 'application/octet-stream', body: fs.readFileSync(file) });
   }
   if (url.pathname === '/api/views') return route.fulfill({ json: { views } });
+  if (url.pathname === '/api/topic_previews') return route.fulfill({ json: { topics: PREVIEWS } });
   if (url.pathname === '/api/topic_activity') {
-    return route.fulfill({ json: { topics: {}, generated_at: '2026-01-01T00:00:00Z' } });
+    stub.requests.push(url.searchParams);
+    if (stub.activity === 'error') return route.fulfill({ status: 503, json: { error: 'x' } });
+    return route.fulfill({ json: activity(stub.activity) });
   }
   return route.abort();
 }
@@ -50,14 +77,19 @@ async function route(route) {
 const browser = await chromium.launch({ channel: process.env.CHANNEL || undefined });
 const errors = [];
 
-async function load(width, height) {
+async function load(width, height, mode = 'ok') {
   const context = await browser.newContext({ viewport: { width, height }, serviceWorkers: 'block' });
-  await context.route('**/*', route);
+  const stub = { activity: mode, requests: [] };
+  await context.route('**/*', request => route(request, stub));
   const page = await context.newPage();
   page.on('pageerror', error => errors.push(`${width}x${height}: ${error.message}`));
   await page.goto(`${ORIGIN}/?hours=3`);
   await page.locator('#viewsBar .view-pill').first().waitFor({ state: 'attached' });
-  return { context, page };
+  if (mode === 'ok' || mode === 'frozen') await page.locator('#viewsBar .view-pill .topic-spark').first().waitFor({ state: 'attached' });
+  else await page.locator('#activityError').waitFor({ state: 'attached' });
+  await page.waitForFunction(() => document.querySelector('#viewsBar .topic-group-count').textContent);
+  await page.waitForLoadState('networkidle');
+  return { context, page, stub };
 }
 
 const expanded = page => page.locator('#topicMenu').getAttribute('aria-expanded');
@@ -97,14 +129,19 @@ async function compact(width, height) {
   await sheet.evaluate(el => { el.scrollTop = el.scrollHeight; });
   const last = page.locator('#viewsBar .view-pill').last();
   assert.ok(await hit(last), `${at} last topic reachable after scrolling`);
+  const first = page.locator('#viewsBar .view-pill').first();
   assert.ok(await hit(page.locator('#topicClose')), `${at} Close stays pinned`);
   assert.ok(await hit(search), `${at} search stays pinned`);
   assert.ok(await sheet.evaluate(el => {
     const r = el.getBoundingClientRect();
     return !!document.elementFromPoint(r.x + r.width / 2, r.y + 3).closest('.topic-tools');
   }), `${at} no rows bleed above the pinned tools`);
+  await first.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  assert.ok(await hit(first), `${at} first topic reachable`);
+  await sheet.evaluate(el => { el.scrollTop = el.scrollHeight; });
   await search.fill('topic');
   assert.equal(await sheet.evaluate(el => el.scrollTop), 0, at);
+  assert.ok(await page.locator('#topicBreakout').isHidden(), `${at} no breakout during search`);
   await search.fill('');
   await page.locator('#topicClose').click();
   await assertClosed('Close');
@@ -146,11 +183,11 @@ async function compact(width, height) {
   await assertClosed('outside click');
 
   await open();
-  await page.locator('#viewsBar .topic-star:visible').last().focus();
+  await page.locator('#viewsBar .topic-expand:visible').last().focus();
   await page.keyboard.press('Tab');
   await assertClosed('Tab past the sheet');
   await open();
-  await search.focus();
+  await page.locator('#topicClose').focus();
   await page.keyboard.press('Shift+Tab');
   await assertClosed('Shift+Tab before the sheet');
 
@@ -178,6 +215,12 @@ async function desktop(width, height, position) {
   const search = page.locator('#topicSearch');
   assert.equal(await page.locator('#topics').evaluate(el => getComputedStyle(el).position), position, at);
   assert.ok(await page.locator('#topicClose').isHidden(), at);
+  const scroller = page.locator('#topicScroll');
+  assert.ok(await scroller.evaluate(el => el.scrollHeight > el.clientHeight && el.clientHeight > 100), `${at} scroll area`);
+  for (const pill of [page.locator('#viewsBar .view-pill').last(), page.locator('#viewsBar .view-pill').first()]) {
+    await pill.evaluate(el => el.scrollIntoView({ block: 'center' }));
+    assert.ok(await hit(pill), `${at} first and last reachable`);
+  }
   await search.fill('zebra');
   await page.locator('#viewsBar .view-pill:visible').click();
   assert.equal(await search.inputValue(), 'zebra', `${at} selection keeps search`);
@@ -200,6 +243,196 @@ async function desktop(width, height, position) {
   await context.close();
 }
 
+async function explorer(width, height) {
+  const at = `${width}x${height}`;
+  const narrow = width <= 960;
+  const { context, page, stub } = await load(width, height);
+  const search = page.locator('#topicSearch');
+  const openTopics = async () => { if (narrow && await expanded(page) !== 'true') await page.locator('#topicMenu').click(); };
+  const breakout = page.locator('.breakout-item');
+  await openTopics();
+  assert.equal(stub.requests.at(-1).get('hourly'), '1', at);
+  assert.deepEqual(await page.locator('.breakout-name').allTextContents(), ['Technology topic 1', 'Security topic 1'], at);
+  assert.equal(await breakout.first().locator('.breakout-ratio').textContent(), '↑3.2×', at);
+  assert.equal(await breakout.first().locator('.breakout-headline').textContent(), 'Chip export rules tighten', at);
+  assert.equal(await breakout.first().locator('.breakout-meta').textContent(), '1 New · 1 Developing · Now briefing 2h old', at);
+  assert.equal(await page.locator('#viewsBar .view-pill .topic-spark').count(), 36, at);
+  const line = await page.locator('#viewsBar .spark-line').first().getAttribute('d');
+  assert.equal(line.split(' L').length, 24, `${at} 24 hourly points`);
+  assert.match(await page.locator('#activityTime').textContent(), /as of \d/, at);
+
+  await page.locator('#trendingTopics').click();
+  assert.deepEqual(await shown(page), ['Technology topic 1', 'Security topic 1', 'Health topic 1'], `${at} trending`);
+  assert.equal(await page.locator('#viewsBar .view-pill').count(), 36, `${at} rows are moved, not copied`);
+  assert.ok(await page.locator('#topicBreakout').isHidden(), at);
+  await page.locator('#allTopics').click();
+  assert.deepEqual(await page.locator('#viewsBar .view-pill-name').allTextContents(), views.map(v => v.name), `${at} order restored`);
+
+  await search.fill('power deal');
+  assert.deepEqual(await shown(page), ['Technology topic 1'], `${at} headline search`);
+  assert.equal(await page.locator('.topic-match:visible').textContent(), 'Data centre power deal', at);
+  await search.fill('');
+
+  const expand = page.getByRole('button', { name: 'Preview Technology topic 1', exact: true });
+  await expand.click();
+  assert.equal(await expand.getAttribute('aria-expanded'), 'true', at);
+  const preview = page.locator('#preview-t0-0');
+  assert.equal(await preview.locator('li').count(), 3, at);
+  assert.deepEqual(await preview.locator('.preview-status').allTextContents(), ['New', 'Developing'], at);
+  assert.equal(await preview.locator('.preview-age').textContent(), 'Now briefing 2h old', at);
+  assert.deepEqual(await preview.locator('.preview-related button').allTextContents(),
+    ['Security topic 1', 'Health topic 1'], `${at} related by shared stories`);
+  assert.match(await preview.locator('li').last().textContent(), /<img src=x/, `${at} headlines are text`);
+  assert.equal(await page.locator('#topics img').count(), 0, at);
+  await page.getByRole('button', { name: 'Preview Technology topic 2', exact: true }).click();
+  assert.equal(await page.locator('#preview-t0-1').textContent(), 'Synthetic', `${at} description fallback`);
+
+  const group = page.getByRole('button', { name: /Technology & AI/ });
+  assert.equal(await group.locator('.topic-group-count').textContent(), '9', at);
+  await group.click();
+  assert.equal(await group.getAttribute('aria-expanded'), 'false', at);
+  assert.equal((await shown(page)).length, 27, `${at} collapsed group`);
+  await search.fill('technology topic 3');
+  assert.deepEqual(await shown(page), ['Technology topic 3'], `${at} search reveals`);
+  await search.fill('');
+  assert.equal((await shown(page)).length, 27, at);
+  await group.click();
+
+  await page.locator('#myTopics').click();
+  assert.equal(await page.locator('#topicEmpty').textContent(), 'Star a topic to follow it.', at);
+  assert.ok(await page.locator('#topicBreakout').isHidden(), at);
+  await page.locator('#allTopics').click();
+  await page.getByRole('button', { name: 'Star Security topic 2' }).click();
+  await page.locator('#myTopics').click();
+  assert.deepEqual(await shown(page), ['Security topic 2'], `${at} following`);
+  await page.locator('#allTopics').click();
+
+  await page.locator('#chartToggle').click();
+  await page.locator('#viewsBar .topic-sparkline').first().waitFor();
+  assert.equal(await page.locator('#viewsBar .topic-sparkline').first().locator('button').count(), 7, at);
+  await page.locator('#chartToggle').click();
+
+  await breakout.nth(1).click();
+  assert.equal(new URL(page.url()).searchParams.get('view'), 't1-0', `${at} breakout selects`);
+  await openTopics();
+  await expand.evaluate(el => { if (el.getAttribute('aria-expanded') !== 'true') el.click(); });
+  await preview.getByRole('button', { name: 'Health topic 1' }).click();
+  assert.equal(new URL(page.url()).searchParams.get('view'), 't2-0', `${at} related selects`);
+
+  for (const chord of ['Control+k', 'Meta+k']) {
+    if (narrow) { await openTopics(); await page.locator('#topicClose').click(); }
+    else await page.locator('#topicsCollapse').click();
+    await page.keyboard.press(chord);
+    assert.equal(await focusedId(page), 'topicSearch', `${at} ${chord}`);
+    assert.ok(await page.locator('#topics').isVisible(), `${at} ${chord}`);
+  }
+  if (narrow) await page.locator('#topicClose').click();
+  await page.evaluate(() => { document.getElementById('sourceArticles').open = true; });
+  await page.locator('#searchInput').focus();
+  await page.keyboard.press('Control+k');
+  assert.equal(await focusedId(page), 'searchInput', `${at} editable targets keep the chord`);
+  await context.close();
+}
+
+async function frozen(width, height) {
+  const at = `${width}x${height} frozen`;
+  const { context, page } = await load(width, height, 'frozen');
+  if (width <= 960) await page.locator('#topicMenu').click();
+  assert.match(await page.locator('#activityTime').textContent(), /^ · Preview snapshot · .*\d{4}.*\d:\d\d/, at);
+  assert.ok(await page.locator('#activityError').isHidden(), at);
+  assert.deepEqual(await page.locator('.breakout-name').allTextContents(), ['Technology topic 1', 'Security topic 1'], at);
+  await page.locator('#trendingTopics').click();
+  assert.deepEqual(await shown(page), ['Technology topic 1', 'Security topic 1', 'Health topic 1'], at);
+  await context.close();
+}
+
+async function degraded(width, height) {
+  const at = `${width}x${height}`;
+  for (const mode of ['stale', 'error']) {
+    const { context, page, stub } = await load(width, height, mode);
+    if (width <= 960) await page.locator('#topicMenu').click();
+    assert.match(await page.locator('#activityErrorText').textContent(),
+      mode === 'stale' ? /stale/ : /unavailable/, `${at} ${mode}`);
+    assert.equal(await page.locator('#viewsBar .topic-spark').count(), 0, `${at} ${mode}`);
+    assert.equal((await page.locator('#viewsBar .topic-signal').allTextContents()).join(''), '', `${at} ${mode}`);
+    assert.ok(await page.locator('#topicBreakout').isHidden(), at);
+    assert.equal((await shown(page)).length, 36, `${at} still browsable`);
+    await page.getByRole('button', { name: 'Preview Technology topic 1', exact: true }).click();
+    assert.equal(await page.locator('#preview-t0-0 li').count(), 3, `${at} previews survive`);
+    await page.locator('#trendingTopics').click();
+    assert.match(await page.locator('#topicEmpty').textContent(), /Trending/, at);
+    await page.locator('#allTopics').click();
+    stub.activity = 'ok';
+    await page.locator('#activityRetry').click();
+    await breakoutReady(page);
+    assert.ok(await page.locator('#activityError').isHidden(), `${at} ${mode} retry`);
+    await context.close();
+  }
+}
+const breakoutReady = page => page.locator('.breakout-item').first().waitFor();
+
+async function reading(width, height) {
+  const at = `${width}x${height}`;
+  const { context, page } = await load(width, height);
+  const dialog = page.locator('#readingDialog');
+  const open = async () => {
+    if (width <= 960 && await page.locator('#siteMenu').getAttribute('aria-expanded') !== 'true') {
+      await page.locator('#siteMenu').click();
+    }
+    await page.locator('#themeBtn').click();
+    assert.ok(await dialog.isVisible(), at);
+  };
+  const look = () => page.evaluate(() => ({
+    classes: document.body.className,
+    dark: localStorage.getItem('gdelt-dark'),
+    family: getComputedStyle(document.getElementById('briefingText')).fontFamily,
+    size: parseFloat(getComputedStyle(document.querySelector('.reading-sample')).fontSize),
+    control: getComputedStyle(document.getElementById('topicSearch')).fontSize,
+  }));
+  assert.equal(await page.locator('#themeBtn').textContent(), 'Aa', at);
+  await open();
+  const box = await dialog.boundingBox();
+  assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height,
+    `${at} dialog inside viewport: ${JSON.stringify(box)}`);
+  const before = await look();
+  assert.match(before.family, /Georgia/, at);
+  await dialog.getByLabel('Sepia').check();
+  await dialog.getByLabel('Sans').check();
+  await dialog.getByLabel('Large').check();
+  let now = await look();
+  assert.match(now.classes, /sepia/, at);
+  assert.match(now.family, /Avenir Next/, at);
+  assert.ok(Math.abs(now.size - before.size * 1.14) < 0.1, `${at} ${now.size}`);
+  assert.equal(now.control, before.control, `${at} controls keep their size`);
+  await page.keyboard.press('Control+k');
+  assert.ok(await dialog.isVisible() && await focusedId(page) !== 'topicSearch', `${at} chord ignored in dialog`);
+  await page.keyboard.press('Escape');
+  assert.ok(await dialog.isHidden(), at);
+  assert.equal(await focusedId(page), 'themeBtn', at);
+  await page.reload();
+  now = await look();
+  assert.match(now.classes, /sepia.*reading-sans.*reading-large/, `${at} persisted`);
+  await open();
+  assert.ok(await dialog.getByLabel('Sepia').isChecked(), at);
+  await dialog.getByLabel('Night').check();
+  now = await look();
+  assert.equal(now.dark, '1', at);
+  assert.match(now.classes, /dark/, at);
+  assert.doesNotMatch(now.classes, /sepia/, at);
+  await dialog.locator('#readingReset').click();
+  now = await look();
+  assert.equal(now.dark, '0', at);
+  assert.doesNotMatch(now.classes, /dark|sepia|reading-/, at);
+  assert.equal(now.size, before.size, at);
+  await dialog.locator('#readingClose').click();
+  // A dark choice made on another page wins over the stored dashboard theme.
+  await page.evaluate(() => localStorage.setItem('gdelt-dark', '1'));
+  await page.reload();
+  await open();
+  assert.ok(await dialog.getByLabel('Night').isChecked(), at);
+  await context.close();
+}
+
 try {
   for (const [width, height] of [[820, 502], [820, 512], [820, 513], [960, 400], [390, 844], [568, 320], [320, 480]]) {
     await compact(width, height);
@@ -209,6 +442,13 @@ try {
   console.log('ok 961x480 desktop');
   await desktop(961, 700, 'sticky');
   console.log('ok 961x700 desktop');
+  for (const [width, height] of [[1280, 800], [961, 480], [820, 502], [390, 844], [320, 480]]) {
+    await explorer(width, height);
+    await frozen(width, height);
+    await degraded(width, height);
+    await reading(width, height);
+    console.log(`ok ${width}x${height} explorer, frozen snapshot, fallbacks, reading settings`);
+  }
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

@@ -132,6 +132,7 @@ async function compact(width, height) {
   const first = page.locator('#viewsBar .view-pill').first();
   assert.ok(await hit(page.locator('#topicClose')), `${at} Close stays pinned`);
   assert.ok(await hit(search), `${at} search stays pinned`);
+  assert.ok(await hit(page.locator('#topicLegend')), `${at} chart legend stays pinned`);
   assert.ok(await sheet.evaluate(el => {
     const r = el.getBoundingClientRect();
     return !!document.elementFromPoint(r.x + r.width / 2, r.y + 3).closest('.topic-tools');
@@ -221,6 +222,8 @@ async function desktop(width, height, position) {
     await pill.evaluate(el => el.scrollIntoView({ block: 'center' }));
     assert.ok(await hit(pill), `${at} first and last reachable`);
   }
+  await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  assert.ok(await page.locator('#topicLegend').isVisible(), `${at} chart legend`);
   await search.fill('zebra');
   await page.locator('#viewsBar .view-pill:visible').click();
   assert.equal(await search.inputValue(), 'zebra', `${at} selection keeps search`);
@@ -259,6 +262,13 @@ async function explorer(width, height) {
   assert.equal(await page.locator('#viewsBar .view-pill .topic-spark').count(), 36, at);
   const line = await page.locator('#viewsBar .spark-line').first().getAttribute('d');
   assert.equal(line.split(' L').length, 24, `${at} 24 hourly points`);
+  assert.equal(await page.locator('#viewsBar .topic-spark title').first().textContent(),
+    'Articles per hour over 24h, oldest to newest. Peak: 23/h. Each chart has its own scale.', at);
+  assert.equal((await page.locator('#topicLegend').textContent()).trim(), 'Articles per hour · last 24h', at);
+  await search.fill('Acme Corporation');
+  assert.equal(await page.locator('#topicEmpty').textContent(),
+    'No matching topics or selected Now headlines in this tab. Use Source articles to search more coverage.', at);
+  await search.fill('');
   assert.match(await page.locator('#activityTime').textContent(), /as of \d/, at);
 
   await page.locator('#trendingTopics').click();
@@ -340,6 +350,7 @@ async function frozen(width, height) {
   if (width <= 960) await page.locator('#topicMenu').click();
   assert.match(await page.locator('#activityTime').textContent(), /^ · Preview snapshot · .*\d{4}.*\d:\d\d/, at);
   assert.ok(await page.locator('#activityError').isHidden(), at);
+  assert.ok(await page.locator('#topicLegend').isVisible(), at);
   assert.deepEqual(await page.locator('.breakout-name').allTextContents(), ['Technology topic 1', 'Security topic 1'], at);
   await page.locator('#trendingTopics').click();
   assert.deepEqual(await shown(page), ['Technology topic 1', 'Security topic 1', 'Health topic 1'], at);
@@ -354,6 +365,7 @@ async function degraded(width, height) {
     assert.match(await page.locator('#activityErrorText').textContent(),
       mode === 'stale' ? /stale/ : /unavailable/, `${at} ${mode}`);
     assert.equal(await page.locator('#viewsBar .topic-spark').count(), 0, `${at} ${mode}`);
+    assert.ok(await page.locator('#topicLegend').isHidden(), `${at} ${mode} legend`);
     assert.equal((await page.locator('#viewsBar .topic-signal').allTextContents()).join(''), '', `${at} ${mode}`);
     assert.ok(await page.locator('#topicBreakout').isHidden(), at);
     assert.equal((await shown(page)).length, 36, `${at} still browsable`);
@@ -366,6 +378,7 @@ async function degraded(width, height) {
     await page.locator('#activityRetry').click();
     await breakoutReady(page);
     assert.ok(await page.locator('#activityError').isHidden(), `${at} ${mode} retry`);
+    assert.ok(await page.locator('#topicLegend').isVisible(), `${at} ${mode} retry`);
     await context.close();
   }
 }

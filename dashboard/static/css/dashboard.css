@@ -386,6 +386,16 @@ header h1 span { color: var(--accent-brand); }
 #chartToggle { margin-left: auto; font-weight: 500; color: var(--text-secondary); }
 #chartToggle::before { content: "+"; margin-right: .3rem; }
 #chartToggle[aria-pressed="true"]::before { content: "−"; }
+.topic-legend { grid-column: 1 / -1; }
+.topic-legend:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  padding-bottom: .35rem;
+  font: 600 .8125rem/1.35 var(--font-ui);
+  color: var(--text-secondary);
+}
+.topic-legend svg { color: var(--spark); }
 .topic-status, .topic-notice, .topic-key {
   color: var(--text-tertiary);
   font: .8125rem/1.45 var(--font-ui);
@@ -629,7 +639,7 @@ body.dark .topic-sparkline canvas { filter: brightness(1.55); }
     max-height: calc(100dvh - var(--sticky-header-h, 4.4rem) - .5rem);
     overflow-y: auto;
     overscroll-behavior: contain;
-    scroll-padding-top: 9.5rem;
+    scroll-padding-top: 11rem;
     padding: 0 .8rem .75rem;
     margin: 0;
     border: 1px solid var(--border);
@@ -669,7 +679,7 @@ body.dark .topic-sparkline canvas { filter: brightness(1.55); }
 }
 /* Short compact screens: the sheet covers the masthead; Close stays pinned. */
 @media (max-width: 60rem) and (max-height: 32rem) {
-  #topics { top: .5rem; max-height: calc(100dvh - 1rem); z-index: 50; scroll-padding-top: 7rem; }
+  #topics { top: .5rem; max-height: calc(100dvh - 1rem); z-index: 50; scroll-padding-top: 8.5rem; }
   .topic-tools { grid-template-columns: minmax(0, 1fr) auto; }
   .topic-heading {
     position: absolute;

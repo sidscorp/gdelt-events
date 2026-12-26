@@ -2164,7 +2164,9 @@ function showTopics(tab) {
   let message = '';
   if (choices.length && !visible) {
     if (tab === 'following' && !hasStars) message = 'Star a topic to follow it.';
-    else if (tab !== 'trending' || query) message = 'No matching topics.';
+    else if (tab !== 'trending' || query) {
+      message = 'No matching topics or selected Now headlines in this tab. Use Source articles to search more coverage.';
+    }
     else if (activity.failed || !activity.generated_at) message = 'Trending needs current activity data.';
     else if (activity.stale) message = 'Trending is paused while the activity snapshot is stale.';
     else message = 'Nothing is breaking out right now.';
@@ -2186,6 +2188,9 @@ function sparkline(hourly, rising) {
   svg.setAttribute('viewBox', '0 0 96 24');
   svg.setAttribute('preserveAspectRatio', 'none');
   svg.setAttribute('aria-hidden', 'true');
+  const title = document.createElementNS(ns, 'title');
+  title.textContent = `Articles per hour over 24h, oldest to newest. Peak: ${Math.max(...values).toLocaleString()}/h. Each chart has its own scale.`;
+  svg.appendChild(title);
   for (const [tag, className, d] of [
     ['path', 'spark-area', `M0,23 L${points.join(' L')} L96,23 Z`],
     ['path', 'spark-line', `M${points.join(' L')}`],
@@ -2222,6 +2227,7 @@ function renderActivity() {
       button.appendChild(sparkline(item.hourly, isRising(item)));
     }
   }
+  document.getElementById('topicLegend').hidden = !document.querySelector('.view-pill .topic-spark');
 }
 
 function agoLabel(minutes) {

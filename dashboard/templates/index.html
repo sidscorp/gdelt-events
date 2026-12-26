@@ -18,7 +18,7 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=50">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=51">{% endblock %}
 {% block theme_toggle %}{% endblock %}
 {% block content %}
 <a class="skip-link" href="#coverage">Skip to briefing</a>
@@ -279,13 +279,14 @@
                 title="Collapse topics" aria-label="Collapse topics">&#8250;</button>
         <button type="button" id="topicClose" aria-label="Close topics">Close</button>
       </div>
-      <input id="topicSearch" type="search" placeholder="Find a topic or headline" aria-label="Find a topic or headline" aria-controls="viewsBar" aria-keyshortcuts="Meta+K Control+K" autocomplete="off">
+      <input id="topicSearch" type="search" placeholder="Topics or Now headlines" aria-label="Topics or Now headlines" aria-controls="viewsBar" aria-keyshortcuts="Meta+K Control+K" autocomplete="off">
       <div class="topic-tabs" role="group" aria-label="Topics to display">
         <button type="button" id="allTopics" aria-pressed="true">All</button>
         <button type="button" id="myTopics" aria-pressed="false" title="Show the topics you starred">Following</button>
         <button type="button" id="trendingTopics" aria-pressed="false">Trending</button>
         <button type="button" id="chartToggle" aria-pressed="false" aria-controls="viewsBar">7-day<span class="chart-word"> charts</span></button>
       </div>
+      <p class="topic-legend" id="topicLegend" hidden><svg aria-hidden="true" width="26" height="14" viewBox="0 0 26 14"><path d="M1 12 L6 8 L11 10 L17 3 L21 6 L25 1" stroke="currentColor" stroke-width="1.7" fill="none"/></svg> Articles per hour · last 24h</p>
     </div>
     <div class="topic-scroll" id="topicScroll">
       <div class="topic-status">
@@ -293,7 +294,7 @@
         <details class="topic-info">
           <summary>About these numbers</summary>
           <p>Counts are tagged articles across all languages, before grouping, so they differ from the stories in a Now briefing.</p>
-          <p>The ratio compares the last 3h with the average 3h period over the prior 24h. Rising means at least 1.5× and 10 or more articles in the last 3h. Each small line shows hourly articles over 24h.</p>
+          <p>The ratio compares the last 3h with the average 3h period over the prior 24h. Rising means at least 1.5× and 10 or more articles in the last 3h. Lines run oldest to newest and each has its own scale. Gold marks rising topics.</p>
           <p id="chartHelp" hidden>7-day charts show articles/hour. Choose a day to open its articles with your filters applied. Use ← and → to move between days.</p>
         </details>
       </div>
@@ -353,6 +354,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=52"></script>
+<script src="/static/js/dashboard.js?v=53"></script>
 <script src="/static/js/markdown.js?v=42"></script>
 {% endblock %}

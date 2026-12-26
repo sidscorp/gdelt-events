@@ -17,6 +17,20 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Candidate: say what the topic charts and search cover
+
+**What** — A pinned "Articles per hour · last 24h" legend sits under the Topics tabs, shown only
+while sparklines are drawn; each sparkline has a tooltip with its peak. The search field is now
+"Topics or Now headlines", and its no-match text points to Source articles.
+**Why** — The small charts had no visible time span once scrolled, and a company search finding
+nothing did not say that only topic names and selected Now headlines are searched. Search behaviour
+is unchanged.
+**How it was verified** — Candidate only, not deployed. `CHANNEL=chrome node tests/topics_viewport.mjs`,
+`node tests/js/topic_activity.mjs` and `git diff --check` passed.
+**Files** — `dashboard/templates/index.html`, `dashboard/static/js/dashboard.js`,
+`dashboard/static/css/dashboard.css`, `dashboard/static/sw.js`, `tests/topics_viewport.mjs`
+**Notes** — CSS v51, JS v53, shell v78.
+
 ## 2026-12-26 — Candidate: Topics explorer and Aa reading settings
 
 **What** — The Topics panel becomes an explorer: All / Following / Trending, a "Breaking out · 3h"

@@ -399,12 +399,33 @@ _DANGLING_TAIL = {
 }
 
 
+_OUTLET_SUFFIX_RE = re.compile(r"\s+(?:\||—|–|-\s+)(?:[^|]{2,48})$")
+
+
+def _strip_outlet_chrome(title: str | None) -> str:
+    """Strip trailing publisher chrome (' | Arkansas Democrat Gazette') before matching."""
+    s = str(title or "").strip()
+    if not s:
+        return ""
+    if " | " in s:
+        s = s.rsplit(" | ", 1)[0].strip()
+    # Strip trailing " - Outlet.com" / " - Outlet Name" when short (<=4 words)
+    m = re.search(r"\s+[-–—]\s+([^-–—]{2,42})$", s)
+    if m:
+        tail = m.group(1).strip()
+        if len(tail.split()) <= 4 and (
+            "." in tail
+            or any(w in tail.lower() for w in ("news", "times", "post", "herald", "gazette", "online", "daily", "today", "wire", "press", "reuters", "bbc", "cnn", "npr"))
+        ):
+            s = s[: m.start()].strip()
+    return s
+
+
 def _sanitize_anchor_title(title: str | None, max_len: int = 84) -> str:
     """Clean a title into safe descriptive text (strips markdown/HTML/control chars)."""
-    s = re.sub(r"[\x00-\x1f\x7f-\x9f\[\]()<>\"`]", "", str(title or ""))
+    s = _strip_outlet_chrome(title)
+    s = re.sub(r"[\x00-\x1f\x7f-\x9f\[\]()<>\"`]", "", s)
     s = re.sub(r"\s+", " ", s).strip(" -–—:|·")
-    # Strip trailing outlet suffix like " | Reuters" or " - BBC News"
-    s = re.sub(r"\s+\|\s+[^|]{2,40}$", "", s).strip()
     if len(s) > max_len:
         cut = s[: max_len - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
         words = cut.split()
@@ -878,10 +899,10 @@ def classify_prior_candidate(
     src_cid = validate_cluster_id(current.get("cluster_id")) or validate_cluster_id(current.get("event_url"))
     dst_cid = validate_cluster_id(prior.get("cluster_id"))
 
-    src_title = (current.get("title") or "").strip()
+    src_title = _strip_outlet_chrome(current.get("title") or "")
     src_desc = (current.get("description") or "").strip()
     src_text = f"{src_title} {src_desc}".strip()
-    dst_title = (prior.get("headline") or "").strip()
+    dst_title = _strip_outlet_chrome(prior.get("headline") or "")
     dst_excerpt = (prior.get("excerpt") or prior.get("supporting_span") or "").strip()
     dst_text = f"{dst_title} {dst_excerpt}".strip()
 
@@ -1210,7 +1231,7 @@ def retrieve_for_stories(
     families = _collapse_syndicated(records)
     # Precompute tokens/entities once per family for fast bounded batch retrieval
     for f in families:
-        fblob = f"{f['headline']} {f['excerpt']}".strip()
+        fblob = f"{_strip_outlet_chrome(f['headline'])} {f['excerpt']}".strip()
         f["_toks"] = _content_tokens(fblob)
         f["_ents"] = _extract_entities(fblob)
         f["_ids"] = _extract_identifiers(fblob)
@@ -1221,7 +1242,7 @@ def retrieve_for_stories(
         n = story.get("n")
         if n is None:
             continue
-        stext = f"{story.get('title') or ''} {story.get('description') or ''}".strip()
+        stext = f"{_strip_outlet_chrome(story.get('title') or '')} {story.get('description') or ''}".strip()
         stoks = _content_tokens(stext)
         sents = _extract_entities(stext)
         sids = _extract_identifiers(stext)

@@ -332,6 +332,15 @@ def test_negative_controls_and_syndication_collapse(tmp_path):
     assert v_geo_only["decision"] == "rejected"
     assert v_geo_only["rejection_reason"] == "geo_only_no_shared_subject"
 
+    # 11. Outlet chrome suffix (" | Arkansas Democrat Gazette") must NOT create false links
+    v_outlet = sm.classify_prior_candidate(
+        {"cluster_id": "caaaaaaaa1111119", "title": "FDA OKs trial of bleach cancer treatment | Arkansas Democrat Gazette"},
+        {"cluster_id": "c3269ec8d1872eac", "headline": "US stocks rise, closing a 2nd-straight winning week | Arkansas Democrat Gazette",
+         "status": "cited", "edition_at": "2026-12-26 02:00:00"},
+        ref_now=ref_now,
+    )
+    assert v_outlet["decision"] == "rejected"
+
     # 9. Clean anchor trim drops dangling prepositions ("between…")
     trimmed = sm._sanitize_anchor_title(
         "Zelenskyy calls for two-week Christmas ceasefire between Russia and Ukraine", max_len=62

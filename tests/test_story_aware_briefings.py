@@ -289,6 +289,46 @@ def test_negative_controls_and_syndication_collapse(tmp_path):
     )
     assert v_dead["decision"] == "rejected" and v_dead["rejection_reason"] == "target_event_expired_or_missing"
 
+    # 8. Multi-story big_picture paragraph must NOT cross-contaminate Serbia election with Zelenskyy ceasefire
+    scon2 = sm.connect(tmp_path)
+    sm.create(scon2)
+    sm.index_edition(
+        scon2,
+        product="now",
+        view_id="global",
+        generated_at="2026-12-25 18:00:00",
+        briefing_text=(
+            "## Global News — Now\n\n"
+            "Zelenskyy called for a ceasefire while Serbia prepares for an election with Vucic boycott [1][2].\n\n"
+            "**What matters now**\n\n"
+            "- **Zelenskyy calls for ceasefire** — Zelenskyy proposed a two-week Christmas ceasefire [1].\n"
+            "- **Serbia prepares election** — Three candidates compete as Vucic calls for boycott [2].\n"
+        ),
+        sources=[
+            {"n": 1, "chosen": True, "cluster_id": "cfdcf61e41fc5ea5",
+             "title": "Zelenskyy calls for two-week Christmas ceasefire between Russia and Ukraine",
+             "outlet": "Reuters", "link": "https://reuters.com/ukraine-ceasefire-2"},
+            {"n": 2, "chosen": True, "cluster_id": None,
+             "title": "Serbia to elect a new president on Sunday as Vucic calls for boycott",
+             "outlet": "Albeu", "link": "https://albeu.com/serbia-election"},
+        ],
+    )
+    scon2.close()
+    serbia_story = {
+        "n": 28, "cluster_id": None,
+        "title": "Serbia to elect a new president on Sunday as three candidates compete and Vucic calls for boycott",
+        "outlet": "Albeu", "link": "https://albeu.com/serbia-election-2",
+    }
+    serbia_ret = sm.retrieve_for_stories(tmp_path, [serbia_story], cutoff_at=ref_now)
+    assert serbia_ret[28]["accepted"] == [], f"Serbia must never match Zelenskyy ceasefire: {serbia_ret[28]}"
+
+    # 9. Clean anchor trim drops dangling prepositions ("between…")
+    trimmed = sm._sanitize_anchor_title(
+        "Zelenskyy calls for two-week Christmas ceasefire between Russia and Ukraine", max_len=62
+    )
+    assert not trimmed.endswith("between…")
+    assert trimmed == "Zelenskyy calls for two-week Christmas ceasefire…"
+
 
 # ---------------------------------------------------------------------------
 # Milestone C — Shadow/On/Off modes, digest check, validator, SSR/JS parity

@@ -65,23 +65,24 @@ _GENERIC_TOKENS = {
     "about", "after", "again", "against", "agency", "alert", "alerts", "amid",
     "among", "announced", "announces", "another", "around", "article", "articles",
     "authorities", "authority", "back", "because", "been", "before", "being",
-    "between", "bill", "bills", "briefing", "business", "case", "cases", "center",
-    "chief", "city", "claim", "claimed", "claims", "company", "companies", "concern",
-    "concerns", "confirm", "confirmed", "confirms", "conflict", "continue",
-    "continued", "continues", "could", "country", "countries", "court", "coverage",
-    "crisis", "current", "daily", "data", "days", "deal", "death", "deaths",
-    "decision", "department", "despite", "details", "development", "developments",
-    "during", "earlier", "early", "economy", "effort", "efforts", "emergency",
-    "event", "events", "executive", "expected", "experts", "federal", "first",
-    "following", "force", "forces", "foreign", "former", "found", "from", "future",
-    "general", "global", "government", "governments", "group", "groups", "have",
-    "health", "heavy", "high", "house", "impact", "including", "increase", "industry",
-    "international", "into", "issue", "issues", "joint", "judge", "killed", "large",
-    "last", "later", "latest", "launch", "launched", "law", "laws", "leader",
-    "leaders", "legal", "level", "local", "major", "make", "makes", "manufacturer",
-    "many", "market", "markets", "measure", "measures", "media", "meeting", "member",
-    "members", "million", "minister", "ministry", "month", "months", "more", "most",
-    "move", "national", "near", "need", "news", "next", "north", "notice", "number",
+    "between", "bill", "bills", "briefing", "business", "call", "called", "calling",
+    "calls", "case", "cases", "center", "chief", "city", "claim", "claimed", "claims",
+    "company", "companies", "concern", "concerns", "confirm", "confirmed", "confirms",
+    "conflict", "continue", "continued", "continues", "could", "country", "countries",
+    "court", "coverage", "crisis", "current", "daily", "data", "days", "deal", "death",
+    "deaths", "decision", "department", "despite", "details", "development",
+    "developments", "during", "earlier", "early", "economy", "effort", "efforts",
+    "emergency", "event", "events", "executive", "expected", "experts", "federal",
+    "first", "five", "following", "force", "forces", "foreign", "former", "found",
+    "four", "friday", "from", "future", "general", "global", "government",
+    "governments", "group", "groups", "have", "health", "heavy", "high", "house",
+    "impact", "including", "increase", "industry", "international", "into", "issue",
+    "issues", "joint", "judge", "killed", "large", "last", "later", "latest",
+    "launch", "launched", "law", "laws", "leader", "leaders", "legal", "level",
+    "local", "major", "make", "makes", "manufacturer", "many", "market", "markets",
+    "measure", "measures", "media", "meeting", "member", "members", "million",
+    "minister", "ministry", "monday", "month", "months", "more", "most", "move",
+    "national", "near", "need", "news", "next", "north", "notice", "number",
     "official", "officials", "ongoing", "only", "open", "order", "other", "outbreak",
     "outbreaks", "over", "part", "party", "past", "people", "percent", "period",
     "plan", "planned", "plans", "police", "policy", "possible", "potential", "power",
@@ -89,24 +90,25 @@ _GENERIC_TOKENS = {
     "program", "project", "public", "raise", "raises", "rate", "rates", "recent",
     "record", "records", "region", "regional", "release", "released", "report",
     "reported", "reporting", "reports", "research", "response", "review", "right",
-    "rights", "risk", "risks", "rule", "rules", "safety", "said", "same", "says",
-    "second", "sector", "security", "senate", "service", "services", "several",
+    "rights", "risk", "risks", "rule", "rules", "safety", "said", "same", "saturday",
+    "says", "second", "sector", "security", "senate", "service", "services", "several",
     "share", "shares", "should", "show", "shows", "side", "sides", "signal", "since",
     "site", "sites", "situation", "small", "some", "source", "sources", "south",
     "special", "spokesperson", "state", "statement", "states", "still", "story",
-    "stories", "strike", "strikes", "study", "support", "system", "systems", "take",
-    "takes", "talks", "target", "targets", "team", "tech", "technology", "tell",
-    "tells", "than", "that", "their", "them", "then", "there", "these", "they",
-    "third", "this", "those", "threat", "three", "through", "time", "times", "today",
-    "told", "total", "toward", "trade", "travel", "under", "union", "united", "until",
-    "update", "updates", "used", "using", "very", "video", "warn", "warned",
-    "warning", "warnings", "warns", "watch", "water", "week", "weeks", "were",
-    "west", "what", "when", "where", "which", "while", "wide", "will", "with",
-    "within", "without", "work", "workers", "working", "world", "would", "year",
-    "years", "yesterday", "action", "actions", "attack", "attacks", "fda", "recall",
-    "recalls", "clearance", "clearances", "enforcement", "device", "devices",
-    "drug", "drugs", "medical", "patient", "patients", "hospital", "hospitals",
-    "disease", "virus", "infection", "infections", "vaccine", "vaccines",
+    "stories", "strike", "strikes", "study", "sunday", "support", "system", "systems",
+    "take", "takes", "talks", "target", "targets", "team", "tech", "technology",
+    "tell", "tells", "than", "that", "their", "them", "then", "there", "these",
+    "they", "third", "this", "those", "threat", "three", "through", "thursday",
+    "time", "times", "today", "told", "total", "toward", "trade", "travel", "tuesday",
+    "two", "under", "union", "united", "until", "update", "updates", "used", "using",
+    "very", "video", "warn", "warned", "warning", "warnings", "warns", "watch",
+    "water", "wednesday", "week", "weeks", "were", "west", "what", "when", "where",
+    "which", "while", "wide", "will", "with", "within", "without", "work", "workers",
+    "working", "world", "would", "year", "years", "yesterday", "action", "actions",
+    "attack", "attacks", "fda", "recall", "recalls", "clearance", "clearances",
+    "enforcement", "device", "devices", "drug", "drugs", "medical", "patient",
+    "patients", "hospital", "hospitals", "disease", "virus", "infection",
+    "infections", "vaccine", "vaccines",
 }
 
 # Major countries/jurisdictions for geographic-scope compatibility checks.
@@ -141,6 +143,14 @@ _GEO_ALIASES = {
     "canada": "canada", "ottawa": "canada",
     "mexico": "mexico",
     "brazil": "brazil",
+    "serbia": "serbia", "belgrade": "serbia", "kosovo": "kosovo", "hungary": "hungary",
+    "poland": "poland", "warsaw": "poland", "turkey": "turkey", "ankara": "turkey",
+    "egypt": "egypt", "cairo": "egypt", "saudi arabia": "saudi", "riyadh": "saudi",
+    "dubai": "uae", "uae": "uae", "qatar": "qatar", "doha": "qatar",
+    "australia": "australia", "nigeria": "nigeria", "ethiopia": "ethiopia",
+    "south africa": "south_africa", "argentina": "argentina", "venezuela": "venezuela",
+    "vietnam": "vietnam", "thailand": "thailand", "indonesia": "indonesia",
+    "philippines": "philippines", "spain": "spain", "italy": "italy", "sweden": "sweden",
     "united states": "us", "u.s.": "us", "washington": "us",
     "new york": "us_ny", "california": "us_ca", "texas": "us_tx",
     "king county": "us_wa", "seattle": "us_wa",
@@ -351,6 +361,13 @@ def _has_stale_year_in_text(text: str | None, ref_year: int) -> bool:
     return False
 
 
+_DANGLING_TAIL = {
+    "a", "an", "and", "as", "at", "between", "by", "for", "from", "in", "into",
+    "of", "on", "or", "over", "the", "to", "with", "amid", "after", "before",
+    "about", "under", "through", "against", "during", "toward",
+}
+
+
 def _sanitize_anchor_title(title: str | None, max_len: int = 84) -> str:
     """Clean a title into safe descriptive text (strips markdown/HTML/control chars)."""
     s = re.sub(r"[\x00-\x1f\x7f-\x9f\[\]()<>\"`]", "", str(title or ""))
@@ -358,7 +375,11 @@ def _sanitize_anchor_title(title: str | None, max_len: int = 84) -> str:
     # Strip trailing outlet suffix like " | Reuters" or " - BBC News"
     s = re.sub(r"\s+\|\s+[^|]{2,40}$", "", s).strip()
     if len(s) > max_len:
-        s = s[: max_len - 1].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
+        cut = s[: max_len - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        words = cut.split()
+        while len(words) > 3 and words[-1].lower().strip(",;:-") in _DANGLING_TAIL:
+            words.pop()
+        s = " ".join(words).rstrip(" ,;:-") + "…"
     return s
 
 
@@ -500,22 +521,33 @@ def create(con: sqlite3.Connection) -> None:
 # Edition indexing (from live writes or idempotent backfill from briefing_history)
 # ---------------------------------------------------------------------------
 def _extract_prose_sentences_by_cite(briefing_text: str) -> dict[int, str]:
-    """Map local citation number [N] -> published bullet/sentence excerpt from briefing prose."""
+    """Map local citation number [N] -> single-story bullet excerpt from briefing prose.
+
+    Deliberately ignores multi-story synthesis paragraphs (len(unique_cites) > 1)
+    so unrelated stories mentioned in the same big_picture paragraph never
+    cross-contaminate each other's claim excerpts.
+    """
     out: dict[int, str] = {}
     for line in (briefing_text or "").splitlines():
         s = line.strip()
         if not s or s.startswith("#"):
             continue
-        nums = [int(m.group(1)) for m in _CITE_NUM_RE.finditer(s)]
+        is_bullet = bool(re.match(r"^[-*•]\s+", s))
+        nums = list(dict.fromkeys(int(m.group(1)) for m in _CITE_NUM_RE.finditer(s)))
         if not nums:
             continue
-        # Strip leading markdown bullet & bold wrapper for a clean excerpt
+        # Only bind single-story bullets (or single-cite sentences) to prevent cross-story bleed
+        if not is_bullet and len(nums) > 1:
+            continue
+        if len(nums) > 2:
+            continue
         clean = re.sub(r"^[-*•]\s+", "", s)
         clean = re.sub(r"\*\*([^*]+)\*\*", r"\1", clean)
         clean = re.sub(r"\[(?:NEW|ONGOING[^\]]*|MATERIAL UPDATE[^\]]*|REPORTED [^\]]+|PRIOR[^\]]*|FOLLOW-UP[^\]]*)\]\s*", "", clean)
         clean = " ".join(clean.split())[:320]
-        for n in nums:
-            if n not in out or len(clean) > len(out[n]):
+        target_nums = [nums[0]] if is_bullet else nums
+        for n in target_nums:
+            if n not in out or (is_bullet and len(clean) > len(out[n])):
                 out[n] = clean
     return out
 
@@ -951,6 +983,24 @@ def classify_prior_candidate(
             )
 
     # 9. Minimum specificity gate (reject generic-only overlaps like "outbreak" or "warning")
+    # Also require at least one specific anchor shared directly with the prior headline
+    # (not buried only in a prose excerpt) so unrelated stories cannot match on incidental prose.
+    src_title_toks = _content_tokens(src_title)
+    dst_title_toks = _content_tokens(dst_title)
+    headline_anchor_hit = bool(
+        (src_title_toks & dst_title_toks)
+        or (_extract_entities(src_title) & _extract_entities(dst_title))
+        or shared_ids
+        or shared_urls
+    )
+    if not headline_anchor_hit:
+        return _reject(
+            "insufficient",
+            "no_headline_anchor_overlap",
+            score=0.0,
+            basis=f"src_title_toks={sorted(src_title_toks)[:5]} dst_title_toks={sorted(dst_title_toks)[:5]}",
+        )
+
     specific_score = (
         (1.0 if shared_urls else 0.0)
         + 0.45 * len(shared_ids)
@@ -1149,8 +1199,10 @@ def retrieve_for_stories(
                     surls.add(cu)
         surls.discard("")
 
-        # Fast candidate pre-filter: share a URL, identifier, entity, or >=1 non-generic token
-        scored_fams: list[tuple[float, dict]] = []
+        # Fast candidate pre-filter: prioritize verified distinct target clusters so
+        # unclustered singletons and self-links never crowd out real prior events.
+        src_cid = validate_cluster_id(story.get("cluster_id")) or validate_cluster_id(story.get("event_url"))
+        scored_fams: list[tuple[int, float, dict]] = []
         for f in families:
             url_hit = bool(surls & f["_urls"])
             id_hit = len(sids & f["_ids"])
@@ -1158,11 +1210,16 @@ def retrieve_for_stories(
             tok_hit = len(stoks & f["_toks"])
             if not (url_hit or id_hit or ent_hit or tok_hit):
                 continue
+            dst_cid = validate_cluster_id(f.get("cluster_id"))
+            is_distinct_cluster = 1 if (dst_cid and dst_cid != src_cid) else 0
             rough = (2.0 if url_hit else 0.0) + 1.2 * id_hit + 0.8 * ent_hit + 0.4 * tok_hit
-            scored_fams.append((rough, f))
+            scored_fams.append((is_distinct_cluster, rough, f))
 
-        scored_fams.sort(key=lambda pair: (-pair[0], pair[1].get("edition_at") or ""), reverse=False)
-        shortlist = [f for _, f in scored_fams[:max_candidates]]
+        scored_fams.sort(
+            key=lambda item: (-item[0], -item[1], item[2].get("edition_at") or ""),
+            reverse=False,
+        )
+        shortlist = [f for _, _, f in scored_fams[:max_candidates]]
 
         accepted: list[dict] = []
         rejected: list[dict] = []

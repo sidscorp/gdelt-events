@@ -388,12 +388,29 @@ def index():
     feed = _ssr_feed(view_id, hours) if ssr_ok and not date_order else None
     briefing, briefing_generated_at = _now_html(view_id) if ssr_ok else (None, None)
 
+    req_view_raw = (request.args.get("view") or "").strip()
+    req_tab = (request.args.get("tab") or "").strip().lower()
+    radar_view_ok = (
+        (not req_view_raw or (view is not None and view["id"] in UNDER_THE_RADAR_VIEWS))
+        and initial_view in UNDER_THE_RADAR_VIEWS
+        and not initial_view.startswith("custom-")
+    )
+    ssr_tab = "radar" if req_tab == "radar" and radar_view_ok else "latest"
+
     if view:
-        page_title = f"{view['name']} — {SITE_TITLE}"
+        page_title = (
+            f"Under the Radar · {view['name']} — {SITE_TITLE}"
+            if ssr_tab == "radar"
+            else f"{view['name']} — {SITE_TITLE}"
+        )
         meta_desc = f"{view['description']} Read the latest briefing, daily recaps and source articles."
         canonical = f"{CANON_BASE}/?view={view['id']}"
     else:
-        page_title = f"World news — {SITE_TITLE}"
+        page_title = (
+            f"Under the Radar — {SITE_TITLE}"
+            if ssr_tab == "radar"
+            else f"World news — {SITE_TITLE}"
+        )
         meta_desc = SITE_DESC
         canonical = f"{CANON_BASE}/"
 
@@ -422,6 +439,7 @@ def index():
         ssr_briefing_generated_at=briefing_generated_at,
         ssr_view=initial_view,
         ssr_view_name=view["name"] if view else None,
+        ssr_tab=ssr_tab,
         ssr_daily_date=_latest_daily_tab_date(view_id) if ssr_ok else None,
         radar_views=UNDER_THE_RADAR_VIEWS,
         ssr_hours=hours,

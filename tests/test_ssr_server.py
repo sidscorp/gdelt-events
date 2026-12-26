@@ -305,3 +305,62 @@ def test_topic_sparkline_shell_and_shared_window(client, warm):
     assert 'id="selectedRegion"' in html
     assert "Server rendered story" not in html
     assert 'class="time-pill active"' not in html
+
+
+def _tag_open(html: str, elem_id: str) -> str:
+    m = re.search(rf'<[^>]+\bid="{re.escape(elem_id)}"[^>]*>', html)
+    assert m, f"missing element #{elem_id}"
+    return m.group(0)
+
+
+def test_ssr_radar_tab_deep_link_and_home_isolation(client, warm, monkeypatch):
+    monkeypatch.setattr(
+        pages, "_now_html",
+        lambda *a, **k: ("<p>Server rendered briefing body.</p>", "2026-12-26 11:00:00"),
+    )
+    # 1. Global Radar deep link renders Radar selected and Main Stories hidden
+    radar_html = client.get("/?tab=radar").get_data(as_text=True)
+    latest_tab = _tag_open(radar_html, "latestTab")
+    radar_tab = _tag_open(radar_html, "radarTab")
+    briefing_panel = _tag_open(radar_html, "briefingPanel")
+    radar_panel = _tag_open(radar_html, "radarPanel")
+    assert 'aria-selected="false"' in latest_tab
+    assert 'tabindex="-1"' in latest_tab
+    assert 'aria-selected="true"' in radar_tab
+    assert 'tabindex="-1"' not in radar_tab
+    assert " hidden" not in radar_tab
+    assert " hidden" in briefing_panel
+    assert " hidden" not in radar_panel
+    assert _title(radar_html) == "Under the Radar — GDELT Monitor"
+    assert f'<link rel="canonical" href="{CANON}/"' in radar_html
+
+    # 2. Topic Radar deep link renders topic title + Radar selected
+    ph_html = client.get("/?view=public-health&tab=radar").get_data(as_text=True)
+    assert 'aria-selected="true"' in _tag_open(ph_html, "radarTab")
+    assert " hidden" in _tag_open(ph_html, "briefingPanel")
+    assert " hidden" not in _tag_open(ph_html, "radarPanel")
+    assert _title(ph_html) == "Under the Radar · Public Health — GDELT Monitor"
+    assert f'<link rel="canonical" href="{CANON}/?view=public-health"' in ph_html
+
+    # 3. Ordinary `/` right afterward must still show Main Stories (no SSR cache bleed)
+    home_html = client.get("/").get_data(as_text=True)
+    assert 'aria-selected="true"' in _tag_open(home_html, "latestTab")
+    assert 'tabindex="-1"' not in _tag_open(home_html, "latestTab")
+    assert 'aria-selected="false"' in _tag_open(home_html, "radarTab")
+    assert 'tabindex="-1"' in _tag_open(home_html, "radarTab")
+    assert " hidden" not in _tag_open(home_html, "briefingPanel")
+    assert " hidden" in _tag_open(home_html, "radarPanel")
+    assert _title(home_html) == "World news — GDELT Monitor"
+
+
+@pytest.mark.parametrize("url", [
+    "/?tab=bogus",
+    "/?view=custom-1&tab=radar",
+    "/?view=nonexistent-topic&tab=radar",
+])
+def test_ssr_unsupported_or_invalid_radar_tab_falls_back_to_main_stories(client, warm, url):
+    html = client.get(url).get_data(as_text=True)
+    assert 'aria-selected="true"' in _tag_open(html, "latestTab")
+    assert 'aria-selected="false"' in _tag_open(html, "radarTab")
+    assert " hidden" not in _tag_open(html, "briefingPanel")
+    assert " hidden" in _tag_open(html, "radarPanel")

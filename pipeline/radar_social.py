@@ -2,7 +2,7 @@
 
 Option B architecture: instead of flooding individual posts, each 6h Under the
 Radar editorial refresh publishes ONE Bluesky thread:
-  * Root post: summary count + topics + link to https://gdeltmonitor.com/
+  * Root post: summary count + topics + link to https://gdeltmonitor.com/?tab=radar
   * Reply posts: one per unique new editorial pick across the pilot views
     (deduped across views and against the last 72h of posted radar items),
     with a clickable facet label + external link card pointing to
@@ -331,11 +331,12 @@ def build_root_post(picks: list[dict], *, now: datetime | None = None) -> tuple[
     text = "\n".join([header, *bullets, footer])
     assert len(text) <= POST_LIMIT, f"root post exceeded {POST_LIMIT} chars: {len(text)}"
 
-    facets = [_facet_for_label(text, link_label, f"{CANON_BASE}/")]
+    radar_url = f"{CANON_BASE}/?tab=radar"
+    facets = [_facet_for_label(text, link_label, radar_url)]
     embed = {
         "$type": "app.bsky.embed.external",
         "external": {
-            "uri": f"{CANON_BASE}/",
+            "uri": radar_url,
             "title": "GDELT Monitor — Under the Radar",
             "description": f"Niche developments Main Stories may have missed ({n} {noun}).",
         },

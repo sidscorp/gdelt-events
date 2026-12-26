@@ -46,7 +46,7 @@ const offline = async () => { throw new Error('offline'); };
 const html = body => async () => new Response(body);
 
 assert.equal(await visit('/', html('World news')), 'World news');
-for (const path of ['/?view=europe', '/?q=cities', '/?hours=3', '/about']) {
+for (const path of ['/?view=europe', '/?tab=radar', '/?view=public-health&tab=radar', '/?q=cities', '/?hours=3', '/about']) {
   assert.equal(await visit(path, html('Other page')), 'Other page');
   assert.equal(await visit('/', offline), 'World news', path + ' replaced offline Home');
 }

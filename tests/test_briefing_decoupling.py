@@ -163,15 +163,41 @@ def test_now_coverage_disclosure_includes_latest_member_links():
 
 
 def test_latest_and_daily_recap_are_accessible_inline_read_only_tabs():
+    from jinja2 import Environment, FileSystemLoader
+    env = Environment(loader=FileSystemLoader(str(ROOT / "dashboard" / "templates")))
+    rendered = env.get_template("index.html").render(
+        page_title="World news — GDELT Monitor",
+        meta_desc="",
+        canonical="https://gdeltmonitor.com/",
+        og_image="",
+        ssr_view="",
+        ssr_view_name=None,
+        ssr_tab="latest",
+        ssr_briefing="<p>Now</p>",
+        ssr_briefing_key="|now",
+        ssr_briefing_generated_at="",
+        ssr_daily_date="",
+        radar_views=[""],
+        ssr_hours=24,
+        ssr_groups=[],
+        ssr_articles=None,
+        ssr_total=0,
+        ssr_snap_key=None,
+        clock_zones={},
+        clock_zone="UTC",
+        ssr_clock_utc="",
+        ssr_clock_iso="",
+        request=type("Req", (), {"args": {}})(),
+    )
     for button, panel, selected in [
         ("latestTab", "briefingPanel", True),
         ("dailyRecapTab", "dailyRecapPanel", False),
     ]:
-        control = re.search(rf'<button[^>]+id="{button}"[^>]*>', INDEX_HTML).group()
+        control = re.search(rf'<button[^>]+id="{button}"[^>]*>', rendered).group()
         assert 'role="tab"' in control
         assert f'aria-selected="{str(selected).lower()}"' in control
         assert f'aria-controls="{panel}"' in control
-        content = re.search(rf'<section id="{panel}"[^>]*>', INDEX_HTML).group()
+        content = re.search(rf'<section id="{panel}"[^>]*>', rendered).group()
         assert 'role="tabpanel"' in content
         assert f'aria-labelledby="{button}"' in content
         assert ("hidden" in content) is not selected

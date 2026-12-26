@@ -57,8 +57,8 @@
   <h2 class="visually-hidden">News briefings</h2>
   <div class="coverage-nav">
     <div id="briefingTabs" role="tablist" aria-label="News briefings">
-      <button type="button" id="latestTab" role="tab" aria-selected="true" aria-controls="briefingPanel">Main Stories</button>
-      <button type="button" id="radarTab" role="tab" aria-selected="false" aria-controls="radarPanel" tabindex="-1"{% if (ssr_view or '') not in radar_views|default([]) %} hidden{% endif %}><span class="radar-tab-full">Under the Radar</span><span class="radar-tab-short" aria-hidden="true">Radar</span><span id="radarTabCount" class="tab-count" hidden></span></button>
+      <button type="button" id="latestTab" role="tab" aria-selected="{{ 'false' if ssr_tab == 'radar' else 'true' }}" aria-controls="briefingPanel"{% if ssr_tab == 'radar' %} tabindex="-1"{% endif %}>Main Stories</button>
+      <button type="button" id="radarTab" role="tab" aria-selected="{{ 'true' if ssr_tab == 'radar' else 'false' }}" aria-controls="radarPanel"{% if ssr_tab != 'radar' %} tabindex="-1"{% endif %}{% if (ssr_view or '') not in radar_views|default([]) %} hidden{% endif %}><span class="radar-tab-full">Under the Radar</span><span class="radar-tab-short" aria-hidden="true">Radar</span><span id="radarTabCount" class="tab-count" hidden></span></button>
       <button type="button" id="dailyRecapTab" role="tab" aria-selected="false" aria-controls="dailyRecapPanel" tabindex="-1"><span class="daily-tab-full">Daily Recap</span><span class="daily-tab-short" aria-hidden="true">Recap</span><span id="dailyRecapTabDate" class="tab-count"{% if not ssr_daily_date %} hidden{% endif %}>{{ ssr_daily_date or '' }}</span></button>
     </div>
     <button id="jumpToArticles" aria-label="Source articles">Articles <span aria-hidden="true">↓</span></button>
@@ -70,7 +70,7 @@
   </div>
 
 <section id="briefingPanel" role="tabpanel" aria-labelledby="latestTab" tabindex="0" class="briefing-card"
-         {% if not ssr_briefing %}style="display:none;"{% endif %}>
+         {% if ssr_tab == 'radar' %}hidden {% endif %}{% if not ssr_briefing %}style="display:none;"{% endif %}>
   <div class="briefing-head">
     <h3 class="briefing-label">AI briefing</h3>
     <span id="briefingAge"></span>
@@ -87,7 +87,7 @@
   </div>
 </section>
 
-<section id="radarPanel" role="tabpanel" aria-labelledby="radarTab" tabindex="0" class="briefing-card" hidden>
+<section id="radarPanel" role="tabpanel" aria-labelledby="radarTab" tabindex="0" class="briefing-card"{% if ssr_tab != 'radar' %} hidden{% endif %}>
   <div class="briefing-head">
     <h3 class="briefing-label">Under the Radar</h3>
     <span id="radarAge"></span>
@@ -305,6 +305,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=49"></script>
+<script src="/static/js/dashboard.js?v=50"></script>
 <script src="/static/js/markdown.js?v=42"></script>
 {% endblock %}

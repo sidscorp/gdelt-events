@@ -118,6 +118,8 @@ def test_publish_radar_thread_dedups_cross_view_chains_replies_and_is_idempotent
     assert len(root_rec["text"]) <= 300
     ridx = root_rec["facets"][0]["index"]
     assert root_rec["text"].encode("utf-8")[ridx["byteStart"]:ridx["byteEnd"]].decode("utf-8") == "gdeltmonitor.com"
+    assert root_rec["facets"][0]["features"][0]["uri"] == "https://gdeltmonitor.com/?tab=radar"
+    assert root_rec["embed"]["external"]["uri"] == "https://gdeltmonitor.com/?tab=radar"
 
     # Verify proper Bluesky thread chaining: every reply points to root and previous parent
     prev_uri, prev_cid = f"at://did:plc:test/app.bsky.feed.post/{root_rkey}", "cid-0"
@@ -125,6 +127,10 @@ def test_publish_radar_thread_dedups_cross_view_chains_replies_and_is_idempotent
         assert rec["reply"]["root"] == {"uri": f"at://did:plc:test/app.bsky.feed.post/{root_rkey}", "cid": "cid-0"}
         assert rec["reply"]["parent"] == {"uri": prev_uri, "cid": prev_cid}
         assert len(rec["text"]) <= 300
+        # Replies still link to their individual event or direct source evidence
+        reply_uri = rec["facets"][0]["features"][0]["uri"]
+        assert reply_uri != "https://gdeltmonitor.com/?tab=radar"
+        assert rec["embed"]["external"]["uri"] == reply_uri
         prev_uri, prev_cid = f"at://did:plc:test/app.bsky.feed.post/{rk}", f"cid-{idx}"
 
     # Singleton link points to direct source URL with Source · host label
@@ -163,7 +169,7 @@ def test_root_post_summarizes_top_four_and_counts_remaining():
         {"view_id": "supply-chain-alerts", "topic_label": "Supply Chain", "title": "Lakshadweep cargo curbs spark food crunch and unrest"},
         {"view_id": "semiconductors", "topic_label": "Semiconductors", "title": "Singapore and Malaysia consider US chip licensing pilot"},
     ]
-    text, facets, _embed = radar_social.build_root_post(
+    text, facets, embed = radar_social.build_root_post(
         picks, now=datetime(2026, 12, 25, 23, 0, tzinfo=timezone.utc)
     )
     assert len(text) <= 300
@@ -173,3 +179,20 @@ def test_root_post_summarizes_top_four_and_counts_remaining():
     assert "Renesas" in text and "Cloudflare" in text and "Lakshadweep" in text
     idx = facets[0]["index"]
     assert text.encode("utf-8")[idx["byteStart"]:idx["byteEnd"]].decode("utf-8") == "gdeltmonitor.com"
+    assert facets[0]["features"][0]["uri"] == "https://gdeltmonitor.com/?tab=radar"
+    assert embed["external"]["uri"] == "https://gdeltmonitor.com/?tab=radar"
+
+
+def test_root_post_unicode_byte_offsets_and_deep_link():
+    picks = [
+        {"view_id": "semiconductors", "topic_label": "Semiconductors",
+         "title": "São Paulo — Zürich chip pact advances €2B silicon hub"},
+    ]
+    text, facets, embed = radar_social.build_root_post(
+        picks, now=datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
+    )
+    assert len(text) <= 300
+    idx = facets[0]["index"]
+    assert text.encode("utf-8")[idx["byteStart"]:idx["byteEnd"]].decode("utf-8") == "gdeltmonitor.com"
+    assert facets[0]["features"][0]["uri"] == "https://gdeltmonitor.com/?tab=radar"
+    assert embed["external"]["uri"] == "https://gdeltmonitor.com/?tab=radar"

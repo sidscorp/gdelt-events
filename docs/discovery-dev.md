@@ -47,9 +47,42 @@ was built. An index whose newest article is more than 90 minutes old is labelled
 successful build from stale data is still stale. The registry date on a company match is when the
 registry was built.
 
+## Company registry
+
+Discovery can keep its own registry, `discovery-companies.duckdb`, derived from the same data
+directory (`sec.db`, and the FDA firms and GKG organizations in `gdelt.duckdb`). The shared
+`entities.duckdb` and its other readers are not touched. When the private file exists it is used
+instead of the shared one.
+
+It is opt-in. Nothing creates it automatically. In order:
+
+1. Derive it by hand. This scans every GKG row and holds a read lock while it does, so run it when
+   no ingest is due, and note how long it takes:
+
+       python scripts/build_discovery.py --data-dir <dev data dir> --refresh-registry
+
+2. Rebuild the index to use it:
+
+       python scripts/build_discovery.py --data-dir <dev data dir> --if-changed
+
+Once both `discovery.sqlite3` and the private registry exist, ingest re-derives the registry when it
+is more than 24 hours old and at least 300 seconds of the cycle remain, with a 120-second limit, then
+refreshes the index with whatever time is left. A failure is logged and keeps the last good file, and
+is tried again on a later cycle. **If the derivation takes longer than 120 seconds on the real data,
+every eligible cycle will try and fail**: check the manual timing first, and do not leave the private
+file in place if it is near the limit.
+
+A refresh is refused if the SEC, FDA or GKG input comes up empty, or the new file does not validate.
+The registry date shown in the panel is when the registry was derived, not how current the SEC or FDA
+data behind it is.
+
+To go back to the shared registry, move `discovery-companies.duckdb` aside and rebuild the index. To
+stop all automatic refresh, move both `discovery-companies.duckdb` and `discovery.sqlite3` aside.
+
 ## Measured on the development data
 
-Dec 26, 2026, candidate `eb4c059`, Windows development machine. These are one snapshot's figures.
+A historical baseline: Dec 26, 2026, candidate `eb4c059`, Windows development machine, before the
+private registry existed. The registry derivation has not been timed on real data.
 
 | Check | Result |
 |---|---|
@@ -63,7 +96,7 @@ Dec 26, 2026, candidate `eb4c059`, Windows development machine. These are one sn
 | 20 sequential single requests from a Mac, excluding the typing delay | 52 to 133 ms, median 84 ms |
 
 The refresh helper was run directly, not from scheduled production ingest. The request timings are
-not a load test. The company registry is dated Aug 29, 2026 and nothing refreshes it automatically.
+not a load test. The company registry used then was the shared one, dated Aug 29, 2026.
 The development instance is not a live ingestion service: its index changes only when it is rebuilt.
 
 Examples from this snapshot:
@@ -114,6 +147,6 @@ These are examples, not special cases: try companies from other sectors and expe
 
 ## Rollback
 
-Remove `discovery.sqlite3` from the data directory to stop automatic refresh; the panel then reports
-search as unavailable while topic filtering works. To remove the feature, redeploy the previous
+Move `discovery.sqlite3` and `discovery-companies.duckdb` aside to stop automatic refresh; the panel
+then reports search as unavailable while topic filtering works. To remove the feature, redeploy the previous
 dashboard, pipeline and script files and restart the dev dashboard. Older code never reads the file.

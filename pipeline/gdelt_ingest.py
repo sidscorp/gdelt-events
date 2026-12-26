@@ -65,6 +65,9 @@ INGEST_LOCK_WAIT_WANT_S = 240.0
 FDA_EVENTS_TIMEOUT_S = 180.0
 DISCOVERY_TIMEOUT_S = 180
 DISCOVERY_MIN_BUDGET_S = 90
+DISCOVERY_REGISTRY_TIMEOUT_S = 120
+DISCOVERY_REGISTRY_MIN_BUDGET_S = 300
+DISCOVERY_REGISTRY_MAX_AGE_S = 24 * 3600
 DEFER_EXIT_CODE = 3  # non-zero: a deferral is not success (see #42)
 
 
@@ -217,30 +220,52 @@ def _child_python() -> tuple[str, dict]:
     return python, env
 
 
-def _refresh_discovery(cycle_started: float) -> None:
-    """Rebuild the search index where a first build has opted this data directory in."""
+def _discovery_budget(cycle_started: float) -> int:
+    return int(INGEST_CYCLE_TARGET_S - (time.monotonic() - cycle_started) - 15)
+
+
+def _run_discovery_worker(flag: str, timeout: int) -> None:
+    """One bounded run of the discovery builder. Never fails the ingest cycle."""
     log = logging.getLogger("gdelt_ingest")
-    if not (DATA_DIR / "discovery.sqlite3").is_file():
-        return
-    remaining = min(DISCOVERY_TIMEOUT_S,
-                    int(INGEST_CYCLE_TARGET_S - (time.monotonic() - cycle_started) - 15))
-    if remaining < DISCOVERY_MIN_BUDGET_S:
-        log.info("Discovery refresh deferred: %ds left in this cycle", max(remaining, 0))
-        return
-    python, env = _child_python()
+    started = time.monotonic()
     try:
+        python, env = _child_python()
         # The staging directory goes with anything a killed build leaves in it.
         with tempfile.TemporaryDirectory(prefix="discovery-staging-", dir=DATA_DIR) as staging:
             subprocess.run(
                 [python, "-X", "utf8", str(_REPO_ROOT / "scripts" / "build_discovery.py"),
-                 "--data-dir", str(DATA_DIR), "--if-changed", "--staging-dir", staging],
-                env=env, capture_output=True, timeout=remaining, check=True,
+                 "--data-dir", str(DATA_DIR), flag, "--staging-dir", staging],
+                env=env, capture_output=True, timeout=timeout, check=True,
             )
     except subprocess.CalledProcessError as exc:
-        log.error("Discovery refresh failed (non-fatal), exit %d: %s",
-                  exc.returncode, _fda_diagnostics(exc.stderr))
+        log.error("Discovery refresh failed (non-fatal) %s, exit %d: %s",
+                  flag, exc.returncode, _fda_diagnostics(exc.stderr))
     except Exception:
-        log.exception("Discovery refresh failed (non-fatal)")
+        log.exception("Discovery refresh failed (non-fatal) %s", flag)
+    else:
+        log.info("Discovery %s complete in %.1fs", flag, time.monotonic() - started)
+
+
+def _refresh_discovery(cycle_started: float) -> None:
+    """Refresh discovery files that a first build has opted this data directory into."""
+    log = logging.getLogger("gdelt_ingest")
+    try:
+        if not (DATA_DIR / "discovery.sqlite3").is_file():
+            return
+        registry = DATA_DIR / "discovery-companies.duckdb"
+        if (registry.is_file()
+                and time.time() - registry.stat().st_mtime > DISCOVERY_REGISTRY_MAX_AGE_S
+                and _discovery_budget(cycle_started) >= DISCOVERY_REGISTRY_MIN_BUDGET_S):
+            _run_discovery_worker("--refresh-registry", DISCOVERY_REGISTRY_TIMEOUT_S)
+    except Exception:
+        log.exception("Discovery registry check failed (non-fatal)")
+
+    # Recomputed: a registry refresh spends part of the cycle.
+    remaining = min(DISCOVERY_TIMEOUT_S, _discovery_budget(cycle_started))
+    if remaining < DISCOVERY_MIN_BUDGET_S:
+        log.info("Discovery refresh deferred: %ds left in this cycle", max(remaining, 0))
+        return
+    _run_discovery_worker("--if-changed", remaining)
 
 
 def _run_fda_events(cycle_started: float) -> None:

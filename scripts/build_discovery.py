@@ -2,10 +2,13 @@
 """Build the offline discovery search index for a development data directory.
 
     python scripts/build_discovery.py --data-dir <dir holding gdelt.duckdb> [--if-changed]
+    python scripts/build_discovery.py --data-dir <dir> --refresh-registry
 
 Indexes the 72 hours ending at the newest article. Reads DuckDB read-only and
 writes <dir>/discovery.sqlite3, replacing it only once the new file is complete.
 Ingest refreshes an index that already exists; the first build is run by hand.
+--refresh-registry instead derives discovery's own company registry,
+<dir>/discovery-companies.duckdb, and leaves the shared entities.duckdb alone.
 """
 import argparse
 import json
@@ -20,12 +23,15 @@ from pathlib import Path
 
 import duckdb
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "dashboard"))
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_REPO_ROOT))
+sys.path.insert(0, str(_REPO_ROOT / "dashboard"))
+from pipeline import entity_registry  # noqa: E402
 from views import VIEWS  # noqa: E402
 
 WINDOW_HOURS = 72
 # Part of the change signature: bump when the index layout changes.
-BUILD_FORMAT = 4
+BUILD_FORMAT = 5
 COVERAGE_SQL = "SELECT min(crawled_at), max(crawled_at) FROM discovery_gal"
 DOCS_SQL = """
 WITH latest AS (
@@ -226,6 +232,12 @@ def _companies(path, target):
     return keys
 
 
+def _registry_path(data_dir):
+    """Discovery's own registry once one has been derived, otherwise the shared one."""
+    own = data_dir / "discovery-companies.duckdb"
+    return own if own.exists() else data_dir / "entities.duckdb"
+
+
 def _signature(data_dir):
     """What the index was built from. An unchanged value means nothing to do."""
     def identity(path):
@@ -235,10 +247,11 @@ def _signature(data_dir):
         return [stat.st_mtime_ns, stat.st_size]
 
     version = data_dir / "data_version.txt"
+    registry = _registry_path(data_dir)
     return json.dumps({
         "format": BUILD_FORMAT,
         "gdelt": identity(data_dir / "gdelt.duckdb"),
-        "entities": identity(data_dir / "entities.duckdb"),
+        "registry": [registry.name, identity(registry)],
         "version": version.read_text().strip() if version.exists() else None,
     }, sort_keys=True)
 
@@ -282,7 +295,7 @@ def build(data_dir, *, if_changed=False, staging_dir=None):
             source.execute("SET temp_directory=?", [str(data_dir / "duckdb_tmp")])
             _window(source)
             with closing(sqlite3.connect(temporary)) as target:
-                _write(source, target, data_dir / "entities.duckdb")
+                _write(source, target, _registry_path(data_dir))
                 target.execute("INSERT INTO build_state VALUES (?)", (signature,))
                 target.commit()
             if _signature(data_dir) != signature:
@@ -293,10 +306,43 @@ def build(data_dir, *, if_changed=False, staging_dir=None):
     return final
 
 
+def refresh_registry(data_dir, staging_dir=None):
+    """Derive the company registry from a full scan and replace discovery's own copy.
+
+    Its date is when it was derived; the SEC and FDA inputs may be older.
+    """
+    root = Path(data_dir)
+    final = root / "discovery-companies.duckdb"
+    entities, aliases, report = entity_registry.build(data_dir=root)
+    empty = [name for name in ("entities_live", "entities_sec", "fda_establishments",
+                               "gkg_rows_scanned", "aliases_auto_join") if not report[name]]
+    if empty:
+        raise RuntimeError(f"registry inputs look incomplete (zero {', '.join(empty)}); "
+                           "previous registry left in place")
+    with tempfile.TemporaryDirectory(dir=staging_dir or root, prefix="registry-") as staging:
+        temporary = Path(staging) / "registry.duckdb"
+        entity_registry.write(entities, aliases, report, path=str(temporary))
+        with duckdb.connect(str(temporary), read_only=True) as con:
+            total, distinct, listed = con.execute(
+                "SELECT count(*),count(DISTINCT entity_id),"
+                "count(*) FILTER(WHERE live AND cik IS NOT NULL) FROM entity_registry").fetchone()
+            alias_count = con.execute("SELECT count(*) FROM entity_alias").fetchone()[0]
+        if not (total == distinct == len(entities) and listed and alias_count == len(aliases)):
+            raise RuntimeError("new registry failed validation; previous registry left in place")
+        _publish(temporary, final)
+    return final
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--data-dir", required=True)
-    parser.add_argument("--if-changed", action="store_true")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--if-changed", action="store_true")
+    action.add_argument("--refresh-registry", action="store_true",
+                        help="derive the company registry only; the index is not touched")
     parser.add_argument("--staging-dir", help="directory on the same volume for the unfinished file")
     args = parser.parse_args()
-    print(build(args.data_dir, if_changed=args.if_changed, staging_dir=args.staging_dir))
+    if args.refresh_registry:
+        print(refresh_registry(args.data_dir, staging_dir=args.staging_dir))
+    else:
+        print(build(args.data_dir, if_changed=args.if_changed, staging_dir=args.staging_dir))

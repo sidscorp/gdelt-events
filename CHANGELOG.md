@@ -17,6 +17,24 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Candidate: discovery keeps its own company registry current (opt-in)
+
+**What** — `build_discovery.py --refresh-registry` derives `discovery-companies.duckdb` from the data
+directory, validates it and replaces it atomically; the index prefers it over `entities.duckdb`. Once
+it has been created by hand, ingest re-derives it when older than 24 hours, if at least 300 seconds of
+the cycle remain (120-second limit). Registry writes are now one transaction.
+**Why** — Company suggestions came from a registry dated Aug 29 that nothing refreshed, and refreshing
+the shared file would have changed it for its other consumers.
+**How it was verified** — Candidate only, not deployed. `tests/test_discovery.py`,
+`test_loader_lock_retry.py` and `test_fda_events.py` (isolated fixtures) and `git diff --check`. The
+derivation has not been timed on real data.
+**Files** — `pipeline/entity_registry.py`, `scripts/build_discovery.py`, `pipeline/gdelt_ingest.py`,
+`tests/test_discovery.py`, `docs/discovery-dev.md`
+**Notes** — Index format 5. `entities.duckdb` is never written by this path. The date shown is the
+derivation date, not how fresh the SEC and FDA inputs are. A derivation slower than 120 seconds would
+be retried and fail on every eligible cycle, so time it by hand before opting in. To roll back, move
+`discovery-companies.duckdb` (and `discovery.sqlite3` to stop all refresh) aside.
+
 ## 2026-12-26 — Candidate: evidenced company suggestions and a 72-hour discovery index (dev only)
 
 **What** — Discovery suggests a registry company for an exact ticker, name or alias, without changing

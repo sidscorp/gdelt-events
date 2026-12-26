@@ -1,7 +1,10 @@
 """Discovery index build and search on a small isolated DuckDB."""
+import os
 import sqlite3
 import subprocess
 import sys
+import time
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -630,6 +633,155 @@ def test_ingest_refreshes_only_an_existing_index_within_its_budget(tmp_path, mon
     assert caplog.text.count("Discovery refresh failed (non-fatal)") == 3
     assert "no room on disk" in caplog.text
     assert not list(tmp_path.glob("discovery-staging-*"))
+
+
+def make_registry_inputs(path):
+    """sec.db and the columns a real registry derivation reads, with one listed issuer."""
+    with closing(sqlite3.connect(path / "sec.db")) as con, con:
+        con.execute("CREATE TABLE companies(cik INTEGER,name TEXT,ticker TEXT,sic TEXT,"
+                    "sic_description TEXT,exchange TEXT)")
+        con.execute("CREATE TABLE tickers(ticker TEXT,cik INTEGER,is_primary INTEGER)")
+        con.execute("CREATE TABLE snapshots(cik INTEGER,period_end TEXT)")
+        con.execute("INSERT INTO companies VALUES (7,'River Motors Inc','RIV','3711','Autos','NYSE')")
+        con.execute("INSERT INTO tickers VALUES ('RIV',7,1)")
+        con.execute("INSERT INTO snapshots VALUES (7,'2026-09-30')")
+    with duckdb.connect(str(path / "gdelt.duckdb")) as con:
+        con.execute("ALTER TABLE gkg ADD COLUMN V1ORGANIZATIONS VARCHAR")
+        con.execute("UPDATE gkg SET V1ORGANIZATIONS='River Motors'")
+        con.execute("ALTER TABLE fda_companies ADD COLUMN owner_operator_number BIGINT")
+        con.execute("ALTER TABLE fda_companies ADD COLUMN device_classes VARCHAR")
+        con.execute("ALTER TABLE fda_companies ADD COLUMN medical_specialties VARCHAR")
+        con.execute("UPDATE fda_companies SET owner_operator_number=rowid+1")
+
+
+def run_builder(path, *flags):
+    return subprocess.run([sys.executable, str(ROOT / "scripts/build_discovery.py"),
+                           "--data-dir", str(path), *flags], capture_output=True, text=True)
+
+
+def test_registry_refresh_writes_only_discoverys_own_file(client, tmp_path):
+    make_data(tmp_path)
+    make_registry(tmp_path)
+    make_registry_inputs(tmp_path)
+    shared = (tmp_path / "entities.duckdb").read_bytes()
+
+    result = run_builder(tmp_path, "--refresh-registry")
+    assert result.returncode == 0, result.stderr
+    own = tmp_path / "discovery-companies.duckdb"
+    assert own.is_file() and not (tmp_path / "discovery.sqlite3").exists()
+    assert (tmp_path / "entities.duckdb").read_bytes() == shared
+    assert not list(tmp_path.glob("registry-*"))
+
+    assert run_builder(tmp_path, "--if-changed").returncode == 0
+    search = lambda q: client.get("/api/discovery", query_string={"q": q}).json["companies"]
+    assert [(c["id"], c["name"], c["via"]) for c in search("RIV")] == [
+        ("sec:7", "River Motors Inc", "Ticker")]
+    assert search("mdt") == []
+    assert run_builder(tmp_path, "--refresh-registry", "--if-changed").returncode == 2
+
+
+@pytest.mark.parametrize("damage", ["empty SEC", "unreadable SEC", "missing column"])
+def test_failed_registry_refresh_keeps_the_last_good_file(tmp_path, damage):
+    make_data(tmp_path)
+    make_registry_inputs(tmp_path)
+    assert run_builder(tmp_path, "--refresh-registry").returncode == 0
+    own = tmp_path / "discovery-companies.duckdb"
+    good = own.read_bytes()
+    if damage == "empty SEC":
+        with closing(sqlite3.connect(tmp_path / "sec.db")) as con, con:
+            con.execute("DELETE FROM companies")
+    elif damage == "unreadable SEC":
+        (tmp_path / "sec.db").write_bytes(b"not a database" * 100)
+    else:
+        with duckdb.connect(str(tmp_path / "gdelt.duckdb")) as con:
+            con.execute("ALTER TABLE gkg DROP COLUMN V1ORGANIZATIONS")
+    assert run_builder(tmp_path, "--refresh-registry").returncode != 0
+    assert own.read_bytes() == good
+    assert not list(tmp_path.glob("registry-*"))
+
+
+def test_interrupted_registry_write_keeps_the_previous_tables(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from pipeline import entity_registry
+
+    make_data(tmp_path)
+    make_registry_inputs(tmp_path)
+    entities, aliases, report = entity_registry.build(data_dir=tmp_path)
+    path = str(tmp_path / "registry.duckdb")
+    entity_registry.write(entities, aliases, report, path=path)
+    # Fails at the alias insert, after both tables have been replaced.
+    with pytest.raises(duckdb.Error):
+        entity_registry.write(entities, [dict(aliases[0], confidence="unknown")], report, path=path)
+    with duckdb.connect(path, read_only=True) as con:
+        assert con.execute("SELECT count(*) FROM entity_registry").fetchone()[0] == len(entities)
+        assert con.execute("SELECT count(*) FROM entity_alias").fetchone()[0] == len(aliases)
+
+
+def test_ingest_refreshes_an_old_registry_before_the_index(tmp_path, monkeypatch, caplog):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from pipeline import gdelt_ingest as ingest
+
+    elapsed = [100.0]
+    monkeypatch.setattr(ingest, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(ingest, "time",
+                        SimpleNamespace(monotonic=lambda: elapsed[0], time=time.time))
+    caplog.set_level("INFO", logger="gdelt_ingest")
+    calls = []
+
+    def worker(command, **kwargs):
+        flag = command[command.index("--staging-dir") - 1]
+        calls.append((flag, kwargs["timeout"]))
+        if flag == "--refresh-registry" and hang:
+            elapsed[0] = 400.0
+            raise subprocess.TimeoutExpired("build", kwargs["timeout"])
+
+    monkeypatch.setattr(ingest.subprocess, "run", worker)
+    hang = False
+    (tmp_path / "discovery.sqlite3").write_bytes(b"index")
+    registry = tmp_path / "discovery-companies.duckdb"
+
+    ingest._refresh_discovery(0.0)
+    assert calls == [("--if-changed", 180)] and not registry.exists()
+
+    registry.write_bytes(b"registry")
+    calls.clear()
+    ingest._refresh_discovery(0.0)
+    assert calls == [("--if-changed", 180)]
+
+    day_old = time.time() - 25 * 3600
+    os.utime(registry, (day_old, day_old))
+    calls.clear()
+    ingest._refresh_discovery(0.0)
+    assert calls == [("--refresh-registry", 120), ("--if-changed", 180)]
+    assert "Discovery --refresh-registry complete in" in caplog.text
+
+    calls.clear()
+    elapsed[0] = 230.0  # 295 seconds left: not enough to start on the registry.
+    ingest._refresh_discovery(0.0)
+    assert calls == [("--if-changed", 180)]
+
+    calls.clear()
+    elapsed[0], hang = 100.0, True
+    ingest._refresh_discovery(0.0)
+    assert calls == [("--refresh-registry", 120), ("--if-changed", 125)]
+    assert "Discovery refresh failed (non-fatal) --refresh-registry" in caplog.text
+
+
+def test_ingest_survives_unreadable_discovery_files(tmp_path, monkeypatch, caplog):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from pipeline import gdelt_ingest as ingest
+
+    class Denied:
+        def __truediv__(self, _name):
+            raise PermissionError("denied")
+
+        def __fspath__(self):
+            raise PermissionError("denied")
+
+    monkeypatch.setattr(ingest, "DATA_DIR", Denied())
+    monkeypatch.setattr(ingest.subprocess, "run", Mock())
+    ingest._refresh_discovery(time.monotonic())
+    assert "non-fatal" in caplog.text
 
 
 @pytest.fixture(autouse=True)

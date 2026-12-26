@@ -186,13 +186,13 @@ def load_sec(path=SECDB):
     return companies, tickers, last_period
 
 
-def open_duck_ro(path=DUCK):
+def open_duck_ro(path=DUCK, temp_dir=TMPDIR):
     import duckdb
     con = duckdb.connect(path, read_only=True)
     # Without an explicit temp_directory a spill fails with '\\.tmp invalid' and poisons every
     # later query on the connection. This is a documented db.py gotcha; do not drop it.
-    os.makedirs(TMPDIR, exist_ok=True)
-    con.execute("SET temp_directory='%s'" % TMPDIR.replace("\\", "/"))
+    os.makedirs(temp_dir, exist_ok=True)
+    con.execute("SET temp_directory=?", [str(temp_dir)])
     return con
 
 
@@ -255,10 +255,11 @@ def is_live(exchange, last_period):
     return bool(exchange) or (last_period or "") >= LIVENESS_CUTOFF
 
 
-def build(gkg_sample=None):
+def build(gkg_sample=None, *, data_dir=None):
     t0 = time.time()
-    companies, tickers, last_period = load_sec()
-    con = open_duck_ro()
+    root = os.path.abspath(data_dir or DATA)
+    companies, tickers, last_period = load_sec(os.path.join(root, "sec.db"))
+    con = open_duck_ro(os.path.join(root, "gdelt.duckdb"), os.path.join(root, "duckdb_tmp"))
     try:
         fda = load_fda(con)
         gkg_counts, gkg_rows = scan_gkg_orgs(con, sample=gkg_sample)
@@ -458,6 +459,8 @@ def write(entities, aliases, report, path=ENTDB):
                  bool(a["auto_join"]), a["confidence"], a["gkg_mentions"], ts) for a in aliases]
     con = duckdb.connect(path)
     try:
+        # One transaction: an interrupted write leaves the previous tables; close rolls back.
+        con.execute("BEGIN TRANSACTION")
         for stmt in DDL:
             con.execute(stmt)
         con.executemany(
@@ -468,6 +471,7 @@ def write(entities, aliases, report, path=ENTDB):
                     (ts, BUILD_VERSION, json.dumps(report)))
         con.execute("CREATE INDEX IF NOT EXISTS ix_alias_norm ON entity_alias(norm_alias)")
         con.execute("CREATE INDEX IF NOT EXISTS ix_entity_id ON entity_registry(entity_id)")
+        con.execute("COMMIT")
     finally:
         con.close()
     log.info("wrote %d entities, %d aliases", len(ent_rows), len(ali_rows))

@@ -351,7 +351,7 @@ def test_fulltext_now_persists_editor_picks_only(users_db, client, monkeypatch):
     expected["payload"]["big_picture"][0]["text"] = "The Oak Street bridge reopens Monday."
     replies = [
         [{"id": 1, "include": True}, {"id": 2, "include": True}, {"id": 3, "include": False}],
-        [dict(expected["evidence"]["1"], id=1)],
+        [dict(expected["evidence"]["1"], id=1, relevance="direct", impact="The bridge reopens.")],
         expected["payload"],
         {"1": "1.1.1", "2": None, "3": "1.1.1", "4": None},
     ]

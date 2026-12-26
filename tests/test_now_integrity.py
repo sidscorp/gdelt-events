@@ -465,15 +465,22 @@ def test_a_named_copy_needs_shared_words_and_no_conflict():
 
 # --- route, with the real pipeline and a scripted model ----------------------
 
+# One clock for every story, so ties in the ranking do not depend on the second they were built.
+T0 = datetime.utcnow().replace(microsecond=0)
+
+
 def story(key, title, hours=1, first=2, members=(), **extra):
+    def seen(ago):
+        return int((T0 - timedelta(hours=ago)).strftime("%Y%m%d%H%M%S"))
+
     return {"title": title, "description": f"{title}. Officials gave further detail on the matter.",
             "outlet": "Wire", "n_sources": 2, "link": f"https://site.test/{key}", "url": f"https://site.test/{key}",
-            "cluster_id": key, "first_seen": stamp(hours=first), "latest_seen": stamp(hours=hours),
+            "cluster_id": key, "first_seen": seen(first), "latest_seen": seen(hours),
             "new_coverage": list(members), "latest_coverage": [], **extra}
 
 
-def fact(n, salience=4, change=None):
-    return {"id": n, "summary": "s", "facts": [{"text": "A fact.", "basis": "corroborated"}],
+def fact(n, salience=4, change=None, relevance="direct", impact="Residents are affected."):
+    return {"id": n, "relevance": relevance, "impact": impact, "summary": "s", "facts": [{"text": "A fact.", "basis": "corroborated"}],
             "claims": [], "numbers": [], "uncertainty": "corroborated", "material_change": change,
             "salience": salience, "related": []}
 
@@ -498,7 +505,7 @@ def run(users_db, client, monkeypatch):  # noqa: F811
     monkeypatch.setattr(route, "_source_freshness", lambda url: {"fresh": True})
     headers = worker_headers(monkeypatch)
 
-    def go(events, selection=(), consolidation=(), written=None):
+    def go(events, selection=(), consolidation=(), written=None, view="Global News"):
         calls = []
         replies = {"editor of a news briefing": selection, "fact extraction stage": consolidation,
                    "You are writing a briefing": written}
@@ -507,11 +514,13 @@ def run(users_db, client, monkeypatch):  # noqa: F811
             key = next(k for k in replies if k in prompt)
             calls.append(prompt)
             reply = replies[key]
+            if key == "You are writing a briefing" and isinstance(reply, list):
+                reply = reply.pop(0)
             return reply if isinstance(reply, str) else json.dumps(reply), {}
 
         monkeypatch.setattr(route, "_evidence_chat", chat)
         monkeypatch.setattr(route, "_fetch_now_events",
-                            lambda view: ([dict(e) for e in events], "Global News", ""))
+                            lambda _: ([dict(e) for e in events], view, ""))
         response = client.post("/api/now?refresh=1", headers=headers)
         with sqlite3.connect(users_db) as con:
             row = con.execute("SELECT briefing, meta_json, sources_json, generated_at FROM briefing_cache "
@@ -779,3 +788,112 @@ def test_losing_a_story_or_a_change_to_entailment_refuses_the_edition(supported)
 
     with pytest.raises(route.BriefingGenerationError):
         accept_now(claims_payload(), {"supported": supported})
+
+
+# --- relevance ---------------------------------------------------------------
+
+@pytest.mark.parametrize(("judged", "why"), [
+    (fact(1, salience=5, relevance="background"), "background to this feed"),
+    (fact(1, salience=5, relevance="incidental"), "incidental to this feed"),
+    (fact(1, salience=5, impact=""), "no consequence stated in the reporting"),
+    (fact(1, salience=5, impact="None."), "no consequence stated in the reporting"),
+    (fact(1, salience=5, impact=None), "no consequence stated in the reporting"),
+], ids=["background", "incidental", "empty impact", "none", "null"])
+def test_a_high_salience_curiosity_is_not_briefed(run, judged, why):
+    response, calls, (briefing, meta, sources, _) = run(
+        [story("a", "Museum marks the anniversary of a famous comet")], picks(1), [judged])
+    assert response.status_code == 200 and len(calls) == 2 and meta["quiet"]
+    assert not any(s["chosen"] for s in sources) and "comet" not in briefing
+    assert [r["why"] for r in meta["gate_rejections"]] == [why]
+
+
+def test_an_incidental_theft_is_dropped_and_a_single_source_recall_leads(run):
+    events = [story("theft", "Hearing aids stolen from a parked delivery van"),
+              story("recall", "Regulator orders recall of hearing aids over battery burns", n_sources=1)]
+    _, calls, (briefing, meta, sources, _) = run(
+        events, picks(1, 2), [fact(1, salience=5, relevance="incidental"), fact(2)],
+        writer(item(2, "Hearing aid recall ordered")), view="Medical Devices")
+    assert len(calls) == 3, "no extra model stage"
+    assert all('the feed "Medical Devices"' in prompt and "incidental" in prompt for prompt in calls[:2])
+    assert [s["n"] for s in sources if s["chosen"]] == [2]
+    assert "stolen" not in briefing and "Hearing aid recall ordered" in briefing
+
+
+def test_global_scope_is_given_to_both_judging_passes(run):
+    _, calls, _ = run([story("a", "Ferry service resumes across the eastern strait")], picks(1),
+                      [fact(1)], writer(item(1, "Ferry resumes")))
+    assert all("SCOPE: general world news" in prompt for prompt in calls[:2])
+    assert "under-covered" not in calls[0] and "include false" in calls[0]
+    assert "reported consequence: Residents are affected." in calls[2]
+
+
+@pytest.mark.parametrize("damage", [
+    {"relevance": None}, {"relevance": "yes"}, {"impact": 3}, "no relevance", "no impact",
+], ids=["null relevance", "unknown relevance", "numeric impact", "missing relevance", "missing impact"])
+def test_a_missing_relevance_judgement_keeps_the_previous_briefing(run, damage):
+    judged = fact(1)
+    if isinstance(damage, str):
+        del judged[damage.split()[1]]
+    else:
+        judged.update(damage)
+    run.previous([OLD])
+    response, calls, (briefing, _, _, _) = run(
+        [story("a", "Ferry service resumes across the eastern strait")], picks(1), [judged])
+    assert response.json["last_attempt_outcome"] == "failed:now_pipeline" and len(calls) == 2
+    assert briefing == "## Old\n\nold text"
+
+
+def test_an_older_story_without_a_supported_change_is_left_out_whatever_its_salience(run):
+    events = [story("old", "Dam operator faces inquiry over spillway cracks", first=40),
+              story("new", "Ferry service resumes across the eastern strait")]
+    _, calls, (briefing, meta, sources, _) = run(
+        events, picks(1, 2), [fact(1, salience=5), fact(2, salience=3)],
+        writer(item(2, "Ferry resumes")))
+    assert [s["n"] for s in sources if s["chosen"]] == [2] and "spillway" not in briefing
+    assert [r["why"] for r in meta["gate_rejections"]] == ["not classified as new and no supported update"]
+
+    _, calls, (briefing, meta, _, _) = run(events[:1], picks(1), [fact(1, salience=5)])
+    assert len(calls) == 2 and meta["quiet"] and not meta["widened"]
+
+
+def two_stories():
+    return [story("a", "Ferry service resumes across the eastern strait"),
+            story("b", "Paper mill announces closure of its second line")]
+
+
+def test_the_writer_is_corrected_once_to_open_on_the_top_story(run):
+    events, facts = two_stories(), [fact(1, salience=5), fact(2, salience=3)]
+    wrong = writer(item(2, "Mill line closes"), item(1, "Ferry resumes"))
+    right = writer(item(1, "Ferry resumes"), item(2, "Mill line closes"))
+    _, calls, (briefing, meta, _, _) = run(events, picks(1, 2), facts, [wrong, right])
+    assert len(calls) == 4 and "must start with story 1" in calls[3]
+    assert briefing.index("Ferry resumes") < briefing.index("Mill line closes")
+
+
+def test_an_omitted_top_story_passes_the_lead_to_the_next_without_a_retry(run):
+    _, calls, (_, meta, sources, _) = run(
+        two_stories(), picks(1, 2), [fact(1, salience=5), fact(2, salience=3)],
+        [writer(item(2, "Mill line closes"))])
+    assert len(calls) == 3 and [s["n"] for s in sources if s["chosen"]] == [2]
+
+
+def test_the_newest_of_equally_salient_reports_leads_without_a_retry(run):
+    events = [story(str(i), title, hours=5 - i, first=6) for i, title in enumerate([
+        "Ferry service resumes across the eastern strait",
+        "Paper mill announces closure of its second line",
+        "Council approves a new night bus route downtown",
+        "Regulator orders inquiry into the dam operator"], 1)]
+    items = [item(i, events[i - 1]["title"]) for i in (4, 3, 2, 1)]
+    written = dict(writer(*items), big_picture=[{"text": "The inquiry leads.", "cites": [4]}])
+    _, calls, (_, meta, sources, _) = run(events, picks(1, 2, 3, 4), [fact(i) for i in range(1, 5)], written)
+    assert len(calls) == 3 and meta["payload"]["what_matters_now"][0]["id"] == 4
+    assert sum(s["chosen"] for s in sources) == 4
+
+
+def test_the_opening_paragraph_must_cite_the_top_story(run):
+    events, facts = two_stories(), [fact(1, salience=5), fact(2, salience=3)]
+    items = (item(1, "Ferry resumes"), item(2, "Mill line closes"))
+    wrong = dict(writer(*items), big_picture=[{"text": "Mill first.", "cites": [2]},
+                                              {"text": "Then ferry.", "cites": [1]}])
+    _, calls, _ = run(events, picks(1, 2), facts, [wrong, writer(*items)])
+    assert len(calls) == 4 and "must cite [1]" in calls[3]

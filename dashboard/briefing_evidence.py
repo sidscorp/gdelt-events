@@ -170,6 +170,25 @@ def story_corpus(event, members=6):
 # ---------------------------------------------------------------------------
 # Stage 2 - editorial selection
 # ---------------------------------------------------------------------------
+def _editorial_scope(view_name, view_desc):
+    """What belongs in this feed. Shared by the editor and the fact stage."""
+    if not view_name or view_name == "Global News":
+        return (
+            "SCOPE: general world news. Prioritise time-sensitive developments with broad public "
+            "consequences: safety, conflict, the economy, law, public services, public health and "
+            "the like. Major science or culture belongs only when the reporting shows a real-world "
+            "effect, not because it is curious. Anniversaries, promotion and retrospectives do "
+            "not belong. A major development reported by a single source still belongs.\n\n")
+    return (
+        f'SCOPE: the feed "{view_name}"' + (f" — {view_desc}" if view_desc else "") + ". The topic "
+        "must be central to the story, not incidental. Test: swap the object, employer, location "
+        "or quoted data provider that links the story to the feed; if the news would be unchanged, "
+        "the link is incidental (a routine theft of some equipment is incidental to a feed about "
+        "that equipment, a systemic recall or safety problem with it is not). A feed about a region "
+        "needs a significant effect on that region, not merely a dateline there. A major "
+        "development reported by a single source still belongs.\n\n")
+
+
 def selection_prompt(candidates, view_name, view_desc, hours):
     topic = (f'The feed is "{view_name}" — {view_desc}. '
              if view_name and view_name != "Global News" else "The feed is general world news. ")
@@ -188,10 +207,11 @@ def selection_prompt(candidates, view_name, view_desc, hours):
         f"CURRENT TIME: {now:%A, %B %d, %Y, %H:%M} UTC.\n\n"
         "Decide which stories this briefing covers and in what order of priority. You do not "
         "write the briefing; another stage does that from your selection.\n\n"
+        + _editorial_scope(view_name, view_desc) +
         "Judge on:\n"
         "- consequence: who is affected, what changes, what is at stake\n"
-        "- significance beyond novelty: a story can matter for human, cultural, scientific or "
-        "historical reasons, not only policy or security reasons\n"
+        "- significance beyond novelty: what the reporting shows has happened or will change, not "
+        "how unusual or appealing it is\n"
         "- clarity of the report: prefer stories whose central facts are stated plainly\n"
         "- advancing a situation the reader is following\n\n"
         "Reject a [HEADLINE ONLY] candidate: if its entire content is a headline, there is "
@@ -200,10 +220,8 @@ def selection_prompt(candidates, view_name, view_desc, hours):
         "Reject as not_news: section indexes, job ads, listicles, evergreen explainers, "
         "quote/profile pages, paywalls, routine police-blotter entries, lottery results, "
         "promotional or local-interest filler.\n\n"
-        "There is NO quota. Include every story that clears the bar, however many that is, and "
-        "you may include as few as one. Do not pad to look thorough, and do not prune to look "
-        "disciplined: editorial quality is not proportional to brevity. Deliberately include at "
-        "least one consequential story that is under-covered (one or two outlets).\n\n"
+        "There is NO quota and no minimum. Include only stories that clear the bar. Give a verdict "
+        "for every candidate; if none clears the bar, mark every one include false.\n\n"
         "Return ONLY a JSON array:\n"
         '[{"id": <int>, "include": true|false, "priority": <1 = lead>, '
         '"reason": "<10 words max>"}]\n\n'
@@ -278,7 +296,8 @@ def _stamp_date_str(val):
     return None
 
 
-def consolidation_prompt(selected, previous, previous_at, now=None):
+def consolidation_prompt(selected, previous, previous_at, now=None, *, view_name=None,
+                         view_desc=""):
     blocks = []
     now = now or datetime.utcnow()
     for c in selected:
@@ -315,7 +334,13 @@ def consolidation_prompt(selected, previous, previous_at, now=None):
         "You are a fact extraction stage for a news briefing. You do NOT write prose for a "
         "reader. For every story below, extract ONLY what the supplied text supports.\n"
         f"CURRENT TIME: {now:%A, %B %d, %Y, %H:%M} UTC.\n\n"
+        + _editorial_scope(view_name, view_desc) +
         "Rules:\n"
+        "- relevance: judge each story against SCOPE again, independently of its having been "
+        "selected. \"direct\" = it belongs; \"incidental\" = the link to the feed is only in "
+        "passing; \"background\" = curiosity, anniversary, promotion, retrospective or explainer.\n"
+        "- impact: one brief explicit consequence taken from the reporting, or \"\" if the "
+        "reporting states none. Never guess an effect.\n"
         "- EVERY story has facts. A report carried by one outlet still states things; record "
         "those with \"basis\": \"single source\". Never return a story with an empty facts list.\n"
         "- A fact is something the text reports as established.\n"
@@ -362,6 +387,8 @@ def consolidation_prompt(selected, previous, previous_at, now=None):
         '"numbers": ["<figure as written>"], "uncertainty": "<level>", '
         '"event_date": "YYYY-MM-DD"|null, "event_date_evidence": "<verbatim phrase>"|null, '
         '"coverage_role": "new_event|reaction_followup|ongoing_process", '
+        '"relevance": "direct|incidental|background", '
+        '"impact": "<explicit consequence from the reporting, or empty>", '
         '"material_change": "<specific new thing>"|null, "salience": <1-5>, '
         '"same_event_as": <earlier id>|null, "prior_story": <previous item number>|null, '
         '"related": [{"id": <int>, "basis": "<explicit link>"}]}\n\n'
@@ -381,6 +408,9 @@ def _clean_event_date(raw):
         return s
     except ValueError:
         return None
+
+
+RELEVANCE = ("direct", "incidental", "background")
 
 
 VALID_COVERAGE_ROLES = frozenset({"new_event", "reaction_followup", "ongoing_process"})
@@ -416,7 +446,12 @@ def parse_evidence(raw, selected):
         )
         raw_role = (item.get("coverage_role") or "").strip().lower()
         coverage_role = raw_role if raw_role in VALID_COVERAGE_ROLES else None
+        relevance = str(item.get("relevance") or "").strip().lower()
+        impact = item.get("impact", False)
         evidence[n] = {
+            # None marks a missing or malformed field; a null impact means there is none.
+            "relevance": relevance if relevance in RELEVANCE else None,
+            "impact": "" if impact is None else impact.strip() if isinstance(impact, str) else None,
             "summary": item.get("summary") or "",
             "facts": facts,
             "claims": claims,
@@ -1006,6 +1041,7 @@ def _story_block(event, evidence, now, window_start, lead=False):
         f"{UNCERTAINTY_TEXT.get(evidence.get('uncertainty'), 'unstated')}"
         f"   salience: {evidence.get('salience')}\n"
         f"  summary: {evidence.get('summary')}\n"
+        + (f"  reported consequence: {evidence['impact']}\n" if evidence.get("impact") else "") +
         f"  facts:\n{facts}\n"
         f"  attributed claims:\n{claims or '    (none)'}\n"
         f"  material change since the previous briefing: "
@@ -1020,7 +1056,9 @@ def writer_prompt(selected, evidence, view_name, hours, previous, previous_at, n
     grounded = any(c.get("bodies") for c in selected)
     implication_rule = (fulltext_fetch.SPECULATION_RULE if grounded else
                         "Keep facts and implications separate. An implication is fine, framed as a "
-                        "possibility ('could', 'may', 'raises the question'), never as an established outcome.")
+                        "possibility ('could', 'may'), never as an established outcome, and only when it "
+                        "follows directly from the supplied facts. No speculative boilerplate such as "
+                        "'could raise awareness' or 'may spark reflection'.")
     why = "one directly supported sentence" if grounded else "one sentence, implication framed as possibility"
     blocks = [_story_block(c, evidence[c["n"]], now, window_start, lead=(i == 0))
               for i, c in enumerate(selected)]
@@ -1043,8 +1081,9 @@ def writer_prompt(selected, evidence, view_name, hours, previous, previous_at, n
         "'supported relationships'. When no meaningful connection exists, present them "
         "independently and say nothing about each other.\n"
         f"3. {implication_rule}\n"
-        "4. The absence of an obvious policy implication does not require inventing one. A story "
-        "can matter for human, cultural, scientific or historical reasons.\n"
+        "4. The absence of an obvious policy implication does not require inventing one: state the "
+        "consequence the reporting gives. Copy the names of people, places and organisations "
+        "exactly as spelled in the supplied facts.\n"
         "5. Preserve uncertainty. If a story is single-source or rests on a party's claim, say "
         "who reported or claimed it. Never state a claim as verified fact.\n"
         "6. Never write 'breaking', 'just now', 'today' or 'this morning' for a story that was "
@@ -1071,7 +1110,8 @@ def writer_prompt(selected, evidence, view_name, hours, previous, previous_at, n
         '  "what_changed": [{"id": <int>, "headline": "<short>", "change": "<one sentence>", '
         '"cites": [<ids>]}]\n'
         "}\n\n"
-        f"big_picture: EXACTLY 2 or 3 paragraphs for the whole briefing. NEVER one paragraph per "
+        f"big_picture: 1 to 3 paragraphs for the whole briefing; one story gets exactly one "
+        f"paragraph, and there is no filler. NEVER one paragraph per "
         f"story. Paragraph 1 leads with the single most consequential development and says what "
         f"is at stake. Paragraphs 2-3 carry the other developments, grouped ONLY where the "
         f"supplied 'supported relationships' establish a link; where none does, cover them as "
@@ -1082,9 +1122,10 @@ def writer_prompt(selected, evidence, view_name, hours, previous, previous_at, n
         "what_changed: only stories whose supplied material change is non-null. A story that "
         f"merely broke inside the window is not a change. {compared}\n"
         "cites: always the story's own id. Never cite a story that is not selected.\n"
-        f"LEAD: open the briefing with STORY {selected[0]['n']} (marked LEAD CANDIDATE) unless its "
-        f"evidence is materially weaker than another's. The stories are supplied in descending "
-        f"salience order, and what_matters_now keeps that order.\n\n"
+        f"LEAD: the first big_picture paragraph must cite STORY {selected[0]['n']} (marked LEAD "
+        f"CANDIDATE) and it must be the first entry in what_matters_now; if you have to omit it, "
+        f"lead with the next story. The stories are supplied in priority order, and "
+        f"what_matters_now keeps that order.\n\n"
         + previous_block(previous, previous_at, now)
         + "STORIES:\n" + "\n\n".join(blocks)
     )
@@ -1117,7 +1158,7 @@ def _entity_and_number_flags(text, corpus):
     return flags
 
 
-def validate(payload, selected, evidence, window_start, now=None):
+def validate(payload, selected, evidence, window_start, now=None, lead=None):
     """(problems, flags). Problems block a store; flags are for review.
 
     Flags are advisory on purpose: a cluster whose own title carries an older
@@ -1142,11 +1183,19 @@ def validate(payload, selected, evidence, window_start, now=None):
     # The lead must land on a story the fact stage judged most consequential.
     ranked = [c["n"] for c in sorted(selected, key=lambda c: (
         -evidence[c["n"]]["salience"], -int(c.get("n_sources") or 1), c["n"]))][:3]
-    if big and isinstance(big[0], dict):
+    # A gated edition names its lead, which recency can rank differently; checked below.
+    if lead is None and big and isinstance(big[0], dict):
         lead_cites = set(big[0].get("cites") or [])
         if lead_cites and not (lead_cites & set(ranked)):
             problems.append(f"lead cites {sorted(lead_cites)} but must open on one of the three "
                             f"most salient stories {ranked}")
+
+    if lead is not None and big and matters:
+        first, opening = matters[0], big[0]
+        if not isinstance(first, dict) or first.get("id") != lead:
+            problems.append(f"what_matters_now must start with story {lead}")
+        if not isinstance(opening, dict) or lead not in (opening.get("cites") or []):
+            problems.append(f"the first big_picture paragraph must cite [{lead}]")
 
     itemised = {i.get("id") for i in matters if isinstance(i, dict)}
     for para in big:
@@ -1480,7 +1529,8 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
 
     # 3 - consolidation on the editor's picks only (this is the cost lever:
     # consolidating all 40 candidates was 4x the writer's cost for no benefit)
-    prompt_con = consolidation_prompt(selected, previous, previous_at, now=now)
+    prompt_con = consolidation_prompt(selected, previous, previous_at, now=now,
+                                      view_name=view_name, view_desc=view_desc)
     evidence, missing = parse_evidence(_call("consolidation", prompt_con, 9000, 0.1), selected)
     if missing:
         # One bounded correction, same principle as the writer: name the gap,
@@ -1512,6 +1562,23 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         meta["freshness_rejected"] = stale
         if not selected:
             raise PipelineError("every selected story failed the source-freshness check")
+
+    if gated:
+        # An omitted judgement is a broken reply, not a quiet feed.
+        unjudged = [c["n"] for c in selected
+                    if evidence[c["n"]]["relevance"] is None or evidence[c["n"]]["impact"] is None]
+        if unjudged:
+            raise PipelineError(f"no usable relevance judgement for stories {unjudged}")
+        relevant = []
+        for c in selected:
+            relevance, impact = evidence[c["n"]]["relevance"], evidence[c["n"]]["impact"]
+            if relevance != "direct":
+                meta["gate_rejections"].append(_rejection(c, f"{relevance} to this feed"))
+            elif impact.lower().strip(" .") in ("", "none", "n/a", "null"):
+                meta["gate_rejections"].append(_rejection(c, "no consequence stated in the reporting"))
+            else:
+                relevant.append(c)
+        selected = relevant
 
     # 3b - significance floor, then deterministic consequence order
     before = len(selected)
@@ -1571,6 +1638,15 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         meta["gate_rejections"] += [_rejection(c, "already briefed, with no supported update")
                                     for c in repeats]
         selected = [c for c in selected if c not in repeats]
+        # The main briefing is what is new in the window; older stories need a supported update.
+        current = [c for c in selected if evidence[c["n"]]["change_url"]
+                   or temporal_label(c, evidence[c["n"]], window_start, now=now) == "BROKE_IN_WINDOW"]
+        meta["gate_rejections"] += [
+            _rejection(c, "not classified as new and no supported update")
+            for c in selected if c not in current]
+        selected = sorted(current, key=lambda c: (
+            -evidence[c["n"]]["salience"], not evidence[c["n"]]["change_url"],
+            -int(c.get("n_sources") or 1), -int(c.get("latest_seen") or 0), c["n"]))
         if not selected:
             return _quiet_result(view_name, hours, window_start, meta, prompts,
                                  repeats=bool(repeats), evidence=evidence, since=bool(previous))
@@ -1585,7 +1661,8 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         kept = selected
         if gated:
             payload, kept = _editorial_payload(payload, selected, evidence)
-        problems, flags = validate(payload, kept, evidence, window_start, now=now)
+        problems, flags = validate(payload, kept, evidence, window_start, now=now,
+                                   lead=kept[0]["n"] if gated and kept else None)
         if not problems:
             if len(kept) < len(selected):
                 meta["gate_rejections"] += [_rejection(c, "not written as a separate story")

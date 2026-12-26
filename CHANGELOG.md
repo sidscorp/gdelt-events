@@ -35,6 +35,24 @@ of the 25 runtime paths on a separate copy. See `docs/discovery-dev.md` for the 
 **Notes** — JS v57, dashboard CSS v53, service worker v82. No production scheduler run or release
 is implied. No account migrations. Keep the last known good registry and index together on rollback.
 
+## 2026-12-26 — Candidate: Now keeps only stories that are central, consequential and current
+
+**What** — The editor and the fact stage share a feed scope; the fact stage also returns relevance and
+a reported consequence. Stories not judged direct, or with no stated consequence, are dropped whatever
+their salience. The main 24-hour briefing holds only newly seen stories or supported changes, and
+opens on the top-ranked one. The editor is no longer asked to include under-covered stories.
+**Why** — Curiosities, passing mentions and older carryover were reaching the briefing, partly because
+the editor was asked to include some under-covered items.
+**How it was verified** — Pre-deployment checks: `tests/test_now_integrity.py` and the Now pipeline
+tests with a scripted model. No new live model generation; how a real model judges relevance has not
+been checked.
+**Files** — `dashboard/briefing_evidence.py`, `dashboard/templates/methodology.html`,
+`tests/test_now_integrity.py`, `tests/test_briefing_now_routes.py`
+**Notes** — No new model stage. Expect shorter and more often quiet briefings. A reply that omits the
+new fields fails the run and keeps the previous briefing. A story first seen more than 24 hours ago
+appears only with a change that passes the wording check. The same holds for an undated single-outlet
+report and for reaction coverage, however important.
+
 ## 2026-12-26 — Candidate: rising topics need different headlines, bare "MRI" needs clinical context
 
 **What** — A topic is rising only if both raw article volume and different normalised headlines are up

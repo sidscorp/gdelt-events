@@ -59,8 +59,8 @@ def test_radar_discovery_uses_topic_and_window_before_shortlisting(con, monkeypa
     chips = radar_discovery.discover(con, "semiconductors", as_of)
     assert [row["url"] for row in chips] == [cited]
     assert radar_discovery.discover(con, "semiconductors", as_of, [chips[0]["link"]]) == []
-    with pytest.raises(ValueError, match="pilot"):
-        radar_discovery.discover(con, "europe", as_of)
+    with pytest.raises(ValueError, match="Under the Radar"):
+        radar_discovery.discover(con, "nonexistent-topic", as_of)
 
 
 def test_radar_replay_does_not_use_future_or_unselected_history(con, monkeypatch):

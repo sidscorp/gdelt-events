@@ -59,10 +59,7 @@
     <button id="jumpToArticles" aria-label="Source articles">Articles <span aria-hidden="true">↓</span></button>
   </div>
   <button id="clearTopic" hidden>Clear topic</button>
-  <p id="radarPilot" class="radar-pilot-status" data-views='{{ radar_views|default([])|tojson }}'
-     {% if (ssr_view or '') not in radar_views|default([]) %}hidden{% endif %}>
-    <strong>Under the Radar pilot</strong> · Selected for expanded story discovery
-  </p>
+  <p id="radarPilot" class="radar-pilot-status" data-views='{{ radar_views|default([])|tojson }}' hidden></p>
   <div class="match-profile" id="matchProfile" role="group" aria-label="Match mode">
     <span class="match-profile-label">Mode</span>
   </div>
@@ -88,7 +85,7 @@
     <aside id="radarPane" class="radar-pane" aria-label="Under the radar"
            {% if (ssr_view or '') not in radar_views|default([]) %}hidden{% endif %}>
       <div class="radar-head">
-        <h3 class="radar-label">Under the radar <span class="radar-badge">Pilot</span></h3>
+        <h3 class="radar-label">Under the radar</h3>
         <button id="radarCollapse" type="button" aria-expanded="true" aria-controls="radarBody"
                 title="Collapse Under the radar" aria-label="Collapse Under the radar">
           <span class="radar-chevron" aria-hidden="true">&#8250;</span>
@@ -311,6 +308,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=44"></script>
+<script src="/static/js/dashboard.js?v=45"></script>
 <script src="/static/js/markdown.js?v=42"></script>
 {% endblock %}

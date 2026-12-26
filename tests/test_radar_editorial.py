@@ -169,8 +169,8 @@ def test_api_radar_serves_editorial_cache_without_duckdb_and_caches_discovery(
     app.register_blueprint(api_radar.bp)
     client = app.test_client()
 
-    # Non-pilot view -> 404; invalid mode -> 400
-    assert client.get("/api/radar?view=europe").status_code == 404
+    # Unknown view -> 404; invalid mode -> 400
+    assert client.get("/api/radar?view=nonexistent-topic").status_code == 404
     assert client.get("/api/radar?view=semiconductors&mode=bogus").status_code == 400
 
     # Seed Now briefing cache so Main Stories exclusion is wired into discovery

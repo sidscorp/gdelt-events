@@ -17,6 +17,30 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Graduate Under the Radar to all 20 curated views & add container-adaptive Topics sidebar
+
+**What** — Expand `UNDER_THE_RADAR_VIEWS` and `prewarm_briefings.RADAR_VIEWS` from the
+6-view pilot to all 20 curated views (`""` + all 19 `tag_match` views; ~\$0.016/day on
+Venice Private `gpt-oss-120b`), remove the "Pilot" banner and per-topic `Pilot` badges,
+and make the resizable Topics sidebar adapt cleanly via CSS container queries
+(`container: topics / inline-size`), wrapping `.view-pill-name` cleanly without vertical
+row overlap, raising the narrowest open width to `17rem`, and snapping to collapsed when
+dragged past `13.5rem` (`dashboard.css?v=43`, `dashboard.js?v=45`, `sw.js` `v68`).
+
+**Why** — Under the Radar proved useful enough across beats to graduate everywhere without
+pilot chrome, and narrowing the Topics sidebar previously crushed `Pilot` vertically and
+overlapped multi-line topic names.
+
+**How it was verified** — Full offline pytest suite (`test_ssr_server.py`,
+`test_radar_editorial.py`, `test_radar_social.py`, `test_event_timeline.py`,
+`test_temporality_and_graph.py`, `test_briefing_evidence.py`, `test_briefing_now_routes.py`,
+`test_daily_bounds.py`, `test_public_feeds.py`) + `tests/js/radar_pane.mjs` green, staged on
+dev `:8016`, and deployed to prod `:8015`.
+
+**Files** — `dashboard/views.py`, `pipeline/prewarm_briefings.py`, `dashboard/templates/index.html`,
+`dashboard/static/css/dashboard.css`, `dashboard/static/js/dashboard.js`, `dashboard/static/sw.js`,
+`tests/test_ssr_server.py`, `tests/test_radar_editorial.py`, `CHANGELOG.md`.
+
 ## 2026-12-26 — Four-timestamp temporality, upgraded /event/ page, two-tier day-by-day sequences, and sticky PWA header
 
 **What** — Promoted four reader-facing upgrades to production (`:8015`, keeping the `/dossier`

@@ -46,16 +46,12 @@ PRODUCT_NOW = "now"
 PRODUCT_DAILY = "daily"
 PRODUCT_RADAR = "radar"
 
-# Under the Radar pilot views (must match dashboard/views.py::UNDER_THE_RADAR_VIEWS).
-# Refreshed on the 6h secondary cadence (4 runs/day x 6 views = 24 small calls/day).
-RADAR_VIEWS = (
-    "",
-    "semiconductors",
-    "cyber-attacks",
-    "oss-vulnerabilities",
-    "public-health",
-    "supply-chain-alerts",
-)
+# Under the Radar views (all curated views, sourced from dashboard/views.py).
+# Refreshed on the 6h cadence (4 runs/day x 20 views ≈ $0.016/day on Venice Private).
+_DASH_DIR = str(Path(__file__).resolve().parent.parent / "dashboard")
+if _DASH_DIR not in sys.path:
+    sys.path.insert(0, _DASH_DIR)
+from views import UNDER_THE_RADAR_VIEWS as RADAR_VIEWS  # noqa: E402
 RADAR_CADENCE_HOURS = 6
 RADAR_FRESH_S = RADAR_CADENCE_HOURS * 3600
 

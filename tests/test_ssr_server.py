@@ -124,31 +124,23 @@ def test_offline_home_does_not_replay_a_topic_or_filter():
                    check=True, timeout=20)
 
 
-@pytest.mark.parametrize("view, active", [
-    ("", True), ("semiconductors", True), ("cyber-attacks", True),
-    ("oss-vulnerabilities", True), ("public-health", True),
-    ("supply-chain-alerts", True), ("europe", False),
+@pytest.mark.parametrize("view", [
+    "", "semiconductors", "cyber-attacks", "oss-vulnerabilities",
+    "public-health", "supply-chain-alerts", "europe", "ai-defense", "us",
 ])
-def test_first_paint_marks_radar_pilot_views(client, warm, view, active):
+def test_first_paint_enables_radar_pane_for_all_curated_views(client, warm, view):
     text = client.get(f"/?view={view}").get_data(as_text=True)
     marker = text.split('id="radarPilot"', 1)[1].split(">", 1)[0]
-    assert ("hidden" not in marker) is active
-    assert ">Main Stories</button>" in text
-
-
-@pytest.mark.parametrize("view, active", [
-    ("", True), ("semiconductors", True), ("europe", False),
-])
-def test_first_paint_renders_radar_pane_for_pilot_views(client, warm, view, active):
-    text = client.get(f"/?view={view}").get_data(as_text=True)
+    assert "hidden" in marker  # graduated from pilot; no pilot banner shown
     pane = text.split('id="radarPane"', 1)[1].split(">", 1)[0]
-    assert ("hidden" not in pane) is active
+    assert "hidden" not in pane
+    assert ">Main Stories</button>" in text
     assert "Under the radar" in text
     assert 'id="radarCollapse"' in text
 
 
-def test_radar_api_rejects_non_pilot_views(client, warm):
-    assert client.get("/api/radar?view=europe").status_code == 404
+def test_radar_api_rejects_unknown_views(client, warm):
+    assert client.get("/api/radar?view=nonexistent-topic").status_code == 404
 
 
 def test_view_page_has_its_own_title_and_canonical(client, warm):

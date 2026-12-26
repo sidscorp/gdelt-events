@@ -1404,20 +1404,20 @@ async function renderRadar(view) {
   }
   if (data && data.mode === 'editorial') {
     const age = _radarAgeLabel(data.generated_at);
-    foot.textContent = 'Under the Radar pilot · Editorial' + (age ? ' · ' + age : '');
+    foot.textContent = 'Under the Radar · Editorial' + (age ? ' · ' + age : '');
   } else {
-    foot.textContent = 'Under the Radar pilot · Discovery';
+    foot.textContent = 'Under the Radar · Discovery';
   }
 }
 
 function syncFeedControls() {
   const radarPilot = document.getElementById('radarPilot');
   const radarPane = document.getElementById('radarPane');
-  const inPilot = radarPilotViews().includes(state.view || '');
-  if (radarPilot) radarPilot.hidden = !inPilot;
+  const inRadar = radarPilotViews().includes(state.view || '');
+  if (radarPilot) radarPilot.hidden = true;
   if (radarPane) {
-    radarPane.hidden = !inPilot;
-    if (!inPilot) {
+    radarPane.hidden = !inRadar;
+    if (!inRadar) {
       if (radarAbort) {
         try { radarAbort.abort(); } catch (_) {}
         radarAbort = null;
@@ -2088,14 +2088,6 @@ async function fetchViews() {
         labelSpan.className = 'view-pill-name';
         labelSpan.textContent = v.name;
         btn.appendChild(labelSpan);
-        if (pilotViews.has(v.id)) {
-          const badge = document.createElement('span');
-          badge.className = 'radar-pilot-badge';
-          badge.textContent = 'Pilot';
-          badge.title = 'Under the Radar pilot';
-          badge.setAttribute('aria-label', 'Under the Radar pilot');
-          btn.appendChild(badge);
-        }
         if (v.description) btn.dataset.tip = v.description;
         btn.dataset.viewId = v.id;
 

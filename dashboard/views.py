@@ -250,9 +250,9 @@ GROUP_ORDER = [
 ]
 
 
-UNDER_THE_RADAR_VIEWS = (
-    "", "semiconductors", "cyber-attacks", "oss-vulnerabilities",
-    "public-health", "supply-chain-alerts",
+# Under the Radar is enabled for Global ("") plus every curated tag_match view.
+UNDER_THE_RADAR_VIEWS = ("",) + tuple(
+    v["id"] for v in VIEWS if v.get("kind") == "tag_match"
 )
 
 

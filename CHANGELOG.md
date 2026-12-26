@@ -17,6 +17,35 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Prototype derived knowledge graph (/dossier) and four-timestamp temporality (dev)
+
+**What** — Add two prototypes on the isolated dev branch:
+1. Derived SQLite knowledge graph (`pipeline/graph_schema.py`, `pipeline/graph_derive.py`)
+   joining immutable official records (`data/public_feeds.db`) with GDELT press clusters
+   via deterministic exact-CVE links, topic-scoped Ollama embeddings (`nomic-embed-text:v1.5`),
+   and one batched Venice Private LLM edge-verification call, served read-only at
+   `/dossier` and `/api/dossier` as Two-Track Storyline Dossiers (Converged timelines +
+   Uncovered Primary Actions).
+2. Four-timestamp event temporality in `dashboard/briefing_evidence.py` and
+   `dashboard/routes/api_briefing.py`: adds `CURRENT TIME` UTC plus `event_date`,
+   `event_date_evidence`, and `coverage_role` to the existing consolidation prompt (zero
+   extra LLM calls), adds server-owned `PRIOR_EVENT_COVERAGE` + `temporal_display()` so
+   prior-day events still in coverage today render `YESTERDAY · FOLLOW-UP` /
+   `EVENT MMM DD · STILL IN COVERAGE` instead of `NEW`, and tightens writer Rule 6 and
+   `what_changed` validation.
+
+**Why** — Validate both cross-source knowledge-graph storyline fusion and event-time vs
+reporting-time separation on real recent data on dev `:8016` before deciding what to
+promote to production.
+
+**How it was verified** — 119/119 offline pytest tests pass (including 10 new tests in
+`tests/test_temporality_and_graph.py`), plus live dev `:8016` staging and replay verification.
+
+**Files** — `pipeline/graph_schema.py`, `pipeline/graph_derive.py`,
+`dashboard/routes/dossier.py`, `dashboard/templates/dossier.html`, `dashboard/app.py`,
+`dashboard/briefing_evidence.py`, `dashboard/briefing_entailment.py`,
+`dashboard/routes/api_briefing.py`, `tests/test_temporality_and_graph.py`, `CHANGELOG.md`.
+
 ## 2026-12-25 — Drop securityfocus.com stubs and tighten radar Bluesky cross-view dedup
 
 **What** — Add `securityfocus.com` (`PSIRT.COM`) to `radar_discovery.STUB_DOMAINS`

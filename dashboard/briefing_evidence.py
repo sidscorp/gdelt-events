@@ -266,9 +266,9 @@ def previous_block(previous, previous_at, now=None):
               "that is merely still running is not a change.\n\n")
 
 
-def consolidation_prompt(selected, previous, previous_at):
+def consolidation_prompt(selected, previous, previous_at, now=None):
     blocks = []
-    now = datetime.utcnow()
+    now = now or datetime.utcnow()
     for c in selected:
         lines = [
             f"STORY {c['n']}  [{c.get('n_sources') or 1} source(s), "
@@ -296,7 +296,8 @@ def consolidation_prompt(selected, previous, previous_at):
         blocks.append("\n".join(lines))
     return (
         "You are a fact extraction stage for a news briefing. You do NOT write prose for a "
-        "reader. For every story below, extract ONLY what the supplied text supports.\n\n"
+        "reader. For every story below, extract ONLY what the supplied text supports.\n"
+        f"CURRENT TIME: {now:%A, %B %d, %Y, %H:%M} UTC.\n\n"
         "Rules:\n"
         "- EVERY story has facts. A report carried by one outlet still states things; record "
         "those with \"basis\": \"single source\". Never return a story with an empty facts list.\n"
@@ -310,6 +311,17 @@ def consolidation_prompt(selected, previous, previous_at):
         "- numbers: concrete figures the coverage itself states, copied exactly.\n"
         "- uncertainty: \"corroborated\" | \"single_source\" | \"party_claim\" | \"disputed\" - "
         "the weakest link across the story's central facts.\n"
+        "- event_date: \"YYYY-MM-DD\" or null — the UTC calendar date when the underlying "
+        "real-world event actually occurred, ONLY when the supplied text explicitly states a "
+        "date or unambiguous relative day (e.g. 'yesterday', 'on Wednesday') anchored to "
+        "CURRENT TIME. If the text gives no occurrence date, return null; never copy the crawl "
+        "timestamp.\n"
+        "- event_date_evidence: short verbatim phrase (<=80 chars) from the supplied text "
+        "supporting event_date, or null when event_date is null.\n"
+        "- coverage_role: \"new_event\" | \"reaction_followup\" | \"ongoing_process\" — "
+        "'new_event' if the coverage reports a newly occurred event, 'reaction_followup' if it "
+        "primarily covers aftermath, response, commentary or second-day reporting of an earlier "
+        "event, or 'ongoing_process' if it describes a multi-day developing situation.\n"
         "- material_change: a specific thing that is new relative to the previous briefing. A "
         "reprint, a recap, an extra outlet or a story simply still running is NOT material. If "
         "no previous briefing is supplied, this MUST be null.\n"
@@ -322,11 +334,29 @@ def consolidation_prompt(selected, previous, previous_at):
         '"facts": [{"text": "<fact>", "basis": "corroborated|single source"}], '
         '"claims": [{"who": "<actor>", "claim": "<what they assert>"}], '
         '"numbers": ["<figure as written>"], "uncertainty": "<level>", '
+        '"event_date": "YYYY-MM-DD"|null, "event_date_evidence": "<verbatim phrase>"|null, '
+        '"coverage_role": "new_event|reaction_followup|ongoing_process", '
         '"material_change": "<specific new thing>"|null, "salience": <1-5>, '
         '"related": [{"id": <int>, "basis": "<explicit link>"}]}\n\n'
-        + previous_block(previous, previous_at)
+        + previous_block(previous, previous_at, now)
         + "STORIES:\n" + "\n\n".join(blocks)
     )
+
+
+def _clean_event_date(raw):
+    if not raw or not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return None
+    try:
+        datetime.strptime(s, "%Y-%m-%d")
+        return s
+    except ValueError:
+        return None
+
+
+VALID_COVERAGE_ROLES = frozenset({"new_event", "reaction_followup", "ongoing_process"})
 
 
 def parse_evidence(raw, selected):
@@ -350,12 +380,24 @@ def parse_evidence(raw, selected):
             salience = int(item.get("salience") or 0)
         except (TypeError, ValueError):
             salience = 0
+        event_date = _clean_event_date(item.get("event_date"))
+        raw_ev_date = item.get("event_date_evidence")
+        event_date_evidence = (
+            " ".join(str(raw_ev_date).split())[:120]
+            if event_date and raw_ev_date and isinstance(raw_ev_date, str)
+            else None
+        )
+        raw_role = (item.get("coverage_role") or "").strip().lower()
+        coverage_role = raw_role if raw_role in VALID_COVERAGE_ROLES else None
         evidence[n] = {
             "summary": item.get("summary") or "",
             "facts": facts,
             "claims": claims,
             "numbers": [str(x) for x in (item.get("numbers") or [])],
             "uncertainty": (item.get("uncertainty") or "").strip().lower(),
+            "event_date": event_date,
+            "event_date_evidence": event_date_evidence,
+            "coverage_role": coverage_role,
             "material_change": item.get("material_change") or None,
             "salience": salience,
             "related": [r for r in (item.get("related") or []) if isinstance(r, dict)],
@@ -450,21 +492,94 @@ def sort_by_salience(selected, evidence):
 
 
 # ---------------------------------------------------------------------------
-# Stage 4 - temporal, owned by the server
+# Stage 4 - temporal, owned by the server (four-timestamp model)
 # ---------------------------------------------------------------------------
-def temporal_label(event, evidence, window_start):
+def _event_age_days(evidence, ref_now):
+    """Calendar days between extracted event_date and ref_now.date(), or None."""
+    ed_str = _clean_event_date((evidence or {}).get("event_date"))
+    if not ed_str or ref_now is None:
+        return None, None
+    ed = datetime.strptime(ed_str, "%Y-%m-%d").date()
+    return (ref_now.date() - ed).days, ed
+
+
+def _is_prior_event_coverage(evidence, ref_now):
+    """True when extracted occurrence date or coverage role shows an earlier event.
+
+    Prevents stamping 'NEW' on a story whose GDELT cluster first appeared inside
+    the window solely because outlets are still covering yesterday's/earlier
+    events or publishing second-day follow-up/reaction.
+    """
+    if not evidence:
+        return False
+    role = (evidence.get("coverage_role") or "").strip().lower()
+    age_days, _ = _event_age_days(evidence, ref_now)
+    if age_days is not None:
+        if age_days >= 2:
+            return True
+        if age_days == 1:
+            # Allow a late-night breaking story right after UTC midnight (00:00–05:59 UTC)
+            # to stay NEW if coverage_role is explicitly new_event; otherwise it's yesterday's event.
+            if ref_now.hour >= 6 or role in ("reaction_followup", "ongoing_process"):
+                return True
+    if role == "reaction_followup":
+        return True
+    return False
+
+
+def temporal_label(event, evidence, window_start, now=None):
     first = _first_seen_dt(event)
-    # An undated singleton cannot prove recency, so it may never claim NEW even
-    # when GDELT's crawl time says it appeared inside the window.
+    ref_now = now or (
+        first if (first and first > window_start + timedelta(hours=24))
+        else (window_start + timedelta(hours=24))
+    )
+    has_material = bool(((evidence or {}).get("material_change") or "").strip())
+    prior = _is_prior_event_coverage(evidence, ref_now)
+
+    # An undated singleton or a prior-day / reaction-followup story may never
+    # claim BROKE_IN_WINDOW (NEW), even when GDELT first saw the cluster today.
     if first and first >= window_start and not event.get("_undated"):
-        return "BROKE_IN_WINDOW"
-    if (evidence.get("material_change") or "").strip():
+        if not prior:
+            return "BROKE_IN_WINDOW"
+        return "MATERIAL_UPDATE" if has_material else "PRIOR_EVENT_COVERAGE"
+    if has_material:
         return "MATERIAL_UPDATE"
     return "ONGOING"
 
 
-TEMPORAL_TAG = {"BROKE_IN_WINDOW": "NEW", "MATERIAL_UPDATE": "MATERIAL UPDATE",
-                "ONGOING": "ONGOING"}
+TEMPORAL_TAG = {
+    "BROKE_IN_WINDOW": "NEW",
+    "MATERIAL_UPDATE": "MATERIAL UPDATE",
+    "PRIOR_EVENT_COVERAGE": "PRIOR COVERAGE",
+    "ONGOING": "ONGOING",
+}
+
+
+def temporal_display(event, evidence, window_start, now=None):
+    """Human-readable temporal badge combining cluster freshness and event occurrence date."""
+    code = temporal_label(event, evidence, window_start, now=now)
+    ref_now = now or (window_start + timedelta(hours=24))
+    age_days, ed = _event_age_days(evidence, ref_now)
+    role = ((evidence or {}).get("coverage_role") or "").strip().lower()
+
+    if code == "PRIOR_EVENT_COVERAGE":
+        suffix = "FOLLOW-UP" if role == "reaction_followup" else "STILL IN COVERAGE"
+        if age_days == 1:
+            return f"YESTERDAY · {suffix}"
+        if age_days is not None and age_days >= 2 and ed is not None:
+            return f"EVENT {ed.strftime('%b %d').upper()} · {suffix}"
+        return "FOLLOW-UP COVERAGE"
+    if code == "MATERIAL_UPDATE":
+        if age_days == 1:
+            return "MATERIAL UPDATE · EVENT YESTERDAY"
+        if age_days is not None and age_days >= 2 and ed is not None:
+            return f"MATERIAL UPDATE · EVENT {ed.strftime('%b %d').upper()}"
+        return "MATERIAL UPDATE"
+    if code == "ONGOING":
+        if age_days is not None and age_days >= 2 and ed is not None:
+            return f"ONGOING · EVENT {ed.strftime('%b %d').upper()}"
+        return "ONGOING"
+    return TEMPORAL_TAG[code]
 
 
 # ---------------------------------------------------------------------------
@@ -479,11 +594,18 @@ def _story_block(event, evidence, now, window_start, lead=False):
                         for r in evidence.get("related") or [])
     first = _first_seen_dt(event)
     running = bool(first and first < window_start)
+    t_code = temporal_label(event, evidence, window_start, now=now)
+    t_disp = temporal_display(event, evidence, window_start, now=now)
+    ev_date = evidence.get("event_date") or "unstated"
+    ev_date_src = f" ({evidence['event_date_evidence']})" if evidence.get("event_date_evidence") else ""
+    role = evidence.get("coverage_role") or "unspecified"
     return (
         f"STORY {event['n']}" + ("  [LEAD CANDIDATE: highest salience]" if lead else "") + "\n"
         f"  headline: {event.get('title')}\n"
         f"  first seen: {_seen_age(event.get('first_seen'), now) or 'unknown'}"
-        f" ({'already running before the window' if running else 'broke inside the window'})\n"
+        f" ({'already running before the window' if running else 'cluster appeared inside window'})\n"
+        f"  event date: {ev_date}{ev_date_src}   coverage role: {role}   "
+        f"server temporal label: {t_code} [{t_disp}]\n"
         f"  sources: {event.get('n_sources') or 1}   evidence: "
         f"{UNCERTAINTY_TEXT.get(evidence.get('uncertainty'), 'unstated')}"
         f"   salience: {evidence.get('salience')}\n"
@@ -496,8 +618,8 @@ def _story_block(event, evidence, now, window_start, lead=False):
     )
 
 
-def writer_prompt(selected, evidence, view_name, hours, previous, previous_at):
-    now = datetime.utcnow()
+def writer_prompt(selected, evidence, view_name, hours, previous, previous_at, now=None):
+    now = now or datetime.utcnow()
     window_start = now - timedelta(hours=hours)
     grounded = any(c.get("bodies") for c in selected)
     implication_rule = (fulltext_fetch.SPECULATION_RULE if grounded else
@@ -530,7 +652,9 @@ def writer_prompt(selected, evidence, view_name, hours, previous, previous_at):
         "5. Preserve uncertainty. If a story is single-source or rests on a party's claim, say "
         "who reported or claimed it. Never state a claim as verified fact.\n"
         "6. Never write 'breaking', 'just now', 'today' or 'this morning' for a story that was "
-        "already running before the window.\n"
+        "already running before the window OR whose server temporal label is PRIOR_EVENT_COVERAGE "
+        "OR whose event date is earlier than today. When an event happened yesterday or earlier, "
+        "say when it occurred and frame current coverage as follow-up or ongoing reaction.\n"
         "7. Attribute in plain English ('according to X', 'X said', 'officials reported'). Never "
         "print internal labels such as 'party claim source', 'single source' or 'corroborated' "
         "as if they were prose.\n"
@@ -597,7 +721,7 @@ def _entity_and_number_flags(text, corpus):
     return flags
 
 
-def validate(payload, selected, evidence, window_start):
+def validate(payload, selected, evidence, window_start, now=None):
     """(problems, flags). Problems block a store; flags are for review.
 
     Flags are advisory on purpose: a cluster whose own title carries an older
@@ -680,7 +804,7 @@ def validate(payload, selected, evidence, window_start):
                 problems.append(f"[{n}] cites unselected [{cite}]")
 
         event, ev = ids[n], evidence[n]
-        server = temporal_label(event, ev, window_start)
+        server = temporal_label(event, ev, window_start, now=now)
         if item.get("temporal") and item["temporal"] != server:
             flags.append(f"[{n}] writer said {item['temporal']}, server classified {server}")
         if (ev.get("uncertainty") or "") in ("single_source", "party_claim", "disputed"):
@@ -720,8 +844,7 @@ def validate(payload, selected, evidence, window_start):
         if not (item.get("change") or "").strip():
             problems.append(f"[{n}] empty change text")
         event, ev = ids[n], evidence[n]
-        first = _first_seen_dt(event)
-        brand_new = bool(first and first >= window_start)
+        brand_new = (temporal_label(event, ev, window_start, now=now) == "BROKE_IN_WINDOW")
         if not brand_new and not ev.get("material_change"):
             problems.append(f"[{n}] in what_changed without a new fact or new discovery")
     return problems, flags
@@ -730,7 +853,7 @@ def validate(payload, selected, evidence, window_start):
 # ---------------------------------------------------------------------------
 # Rendering
 # ---------------------------------------------------------------------------
-def render(payload, view_name, hours, selected, evidence, window_start, previous):
+def render(payload, view_name, hours, selected, evidence, window_start, previous, now=None):
     ids = {c["n"]: c for c in selected}
     out = [f"## {view_name} — Now", ""]
     for para in payload.get("big_picture") or []:
@@ -747,7 +870,7 @@ def render(payload, view_name, hours, selected, evidence, window_start, previous
             continue
         n = item.get("id")
         event, ev = ids.get(n), evidence.get(n, {})
-        label = TEMPORAL_TAG[temporal_label(event, ev, window_start)] if event else "ONGOING"
+        label = temporal_display(event, ev, window_start, now=now) if event else "ONGOING"
         headline = (item.get("headline") or "").strip()
         if len(headline) > MAX_HEADLINE_CHARS:
             headline = headline[:MAX_HEADLINE_CHARS - 3].rsplit(" ", 1)[0].rstrip() + "..."
@@ -825,7 +948,7 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
 
     # 3 - consolidation on the editor's picks only (this is the cost lever:
     # consolidating all 40 candidates was 4x the writer's cost for no benefit)
-    prompt_con = consolidation_prompt(selected, previous, previous_at)
+    prompt_con = consolidation_prompt(selected, previous, previous_at, now=now)
     evidence, missing = parse_evidence(_call("consolidation", prompt_con, 9000, 0.1), selected)
     if missing:
         # One bounded correction, same principle as the writer: name the gap,
@@ -865,13 +988,13 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
     selected = sort_by_salience(selected, evidence)
 
     # 4/5 - writer, with one bounded correction
-    prompt_wri = writer_prompt(selected, evidence, view_name, hours, previous, previous_at)
+    prompt_wri = writer_prompt(selected, evidence, view_name, hours, previous, previous_at, now=now)
     payload, problems, flags = None, [], []
     for attempt in range(2):
         raw = _call("writer" if attempt == 0 else "writer_correction",
                     prompt_wri, 9000, 0.3)
         payload = _json_payload(raw)
-        problems, flags = validate(payload, selected, evidence, window_start)
+        problems, flags = validate(payload, selected, evidence, window_start, now=now)
         if not problems:
             meta["writer_attempts"] = attempt + 1
             break
@@ -892,17 +1015,22 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         raise PipelineError("writer failed validation: " + " | ".join(problems[:6]))
 
     # 6 - render
-    markdown = render(payload, view_name, hours, selected, evidence, window_start, previous)
+    markdown = render(payload, view_name, hours, selected, evidence, window_start, previous, now=now)
     meta["flags"] = flags
     meta["problems"] = problems
     meta["counts"] = {
         "broke": sum(1 for c in selected
-                     if temporal_label(c, evidence[c["n"]], window_start) == "BROKE_IN_WINDOW"),
+                     if temporal_label(c, evidence[c["n"]], window_start, now=now)
+                     == "BROKE_IN_WINDOW"),
         "material": sum(1 for c in selected
-                        if temporal_label(c, evidence[c["n"]], window_start)
+                        if temporal_label(c, evidence[c["n"]], window_start, now=now)
                         == "MATERIAL_UPDATE"),
+        "prior_event": sum(1 for c in selected
+                           if temporal_label(c, evidence[c["n"]], window_start, now=now)
+                           == "PRIOR_EVENT_COVERAGE"),
         "ongoing": sum(1 for c in selected
-                       if temporal_label(c, evidence[c["n"]], window_start) == "ONGOING"),
+                       if temporal_label(c, evidence[c["n"]], window_start, now=now)
+                       == "ONGOING"),
         "what_changed": len(payload.get("what_changed") or []),
     }
     return {

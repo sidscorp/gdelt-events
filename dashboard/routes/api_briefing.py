@@ -20,7 +20,7 @@ import time as _time
 import briefing_entailment
 import briefing_evidence
 import fulltext_fetch
-from briefing_evidence import temporal_label
+from briefing_evidence import temporal_display, temporal_label
 
 from db import get_db
 from pipeline.prewarm_briefings import CADENCE_HOURS, fresh_s, next_run_at, now_ttl_s, prewarm_due
@@ -212,7 +212,7 @@ def api_briefing():
 # Now
 # ---------------------------------------------------------------------------
 
-def _now_sources_payload(candidates, selected, evidence, window_start):
+def _now_sources_payload(candidates, selected, evidence, window_start, now=None):
     """Every candidate, numbered in the space the writer was shown.
 
     ``chosen``/``section``/``discovery`` are what let the ⓘ panel explain why a
@@ -225,7 +225,8 @@ def _now_sources_payload(candidates, selected, evidence, window_start):
     for c in candidates:
         n = c["n"]
         ev = evidence.get(n) or {}
-        label = temporal_label(chosen[n], ev, window_start) if n in chosen else None
+        label = temporal_label(chosen[n], ev, window_start, now=now) if n in chosen else None
+        display = temporal_display(chosen[n], ev, window_start, now=now) if n in chosen else None
         payload.append({
             "n": n,
             "link": c.get("link"),
@@ -235,6 +236,10 @@ def _now_sources_payload(candidates, selected, evidence, window_start):
             "report_label": c.get("report_label"),
             "chosen": n in chosen,
             "section": label,
+            "temporal_display": display,
+            "event_date": ev.get("event_date"),
+            "event_date_evidence": ev.get("event_date_evidence"),
+            "coverage_role": ev.get("coverage_role"),
             "first_seen": str(c.get("first_seen") or "") or None,
             "latest_seen": str(c.get("latest_seen") or "") or None,
             "discovery": label or ("undated" if c.get("_undated") else None),
@@ -399,7 +404,10 @@ def _generate_now(view_id, trigger):
     window_start = result["window_start"]
     chosen = {c["n"] for c in selected}
     by_n = {c["n"]: c for c in windowed}
-    labels = {n: temporal_label(by_n[n], evidence[n], window_start) for n in chosen}
+    labels = {
+        n: temporal_label(by_n[n], evidence[n], window_start, now=candidate_observed_at)
+        for n in chosen
+    }
 
     # Map the pipeline's records onto the shapes the ⓘ panel already renders:
     # verdicts carry the section, gate rejections carry why a story was dropped.
@@ -407,8 +415,12 @@ def _generate_now(view_id, trigger):
     for v in pmeta.get("verdicts") or []:
         n = v["n"]
         if n in chosen:
-            verdict = {"BROKE_IN_WINDOW": "new", "MATERIAL_UPDATE": "material",
-                       "ONGOING": "continuing"}[labels[n]]
+            verdict = {
+                "BROKE_IN_WINDOW": "new",
+                "MATERIAL_UPDATE": "material",
+                "PRIOR_EVENT_COVERAGE": "continuing",
+                "ONGOING": "continuing",
+            }[labels[n]]
         elif v.get("include"):
             continue  # dropped by the significance floor; listed as a gate reject
         else:
@@ -448,7 +460,8 @@ def _generate_now(view_id, trigger):
         # server's labels so nothing in the UI has to change yet.
         "counts": {"new": temporal_counts.get("broke", 0),
                    "material": temporal_counts.get("material", 0),
-                   "continuing": temporal_counts.get("ongoing", 0)},
+                   "continuing": temporal_counts.get("ongoing", 0)
+                                 + temporal_counts.get("prior_event", 0)},
         "temporal_counts": temporal_counts,
         "flags": pmeta.get("flags") or [],
         "problems": pmeta.get("problems") or [],
@@ -476,7 +489,9 @@ def _generate_now(view_id, trigger):
     meta["prompt"] = (meta["prompts"] or {}).get("writer")
 
     cache_key = now_cache_key(view_id)
-    sources_payload = _now_sources_payload(windowed, selected, evidence, window_start)
+    sources_payload = _now_sources_payload(
+        windowed, selected, evidence, window_start, now=candidate_observed_at
+    )
     if "fulltext" in pmeta:
         briefing, meta["entailment"] = briefing_entailment.gate(
             briefing, selected, sources_payload, _evidence_chat, result["payload"])

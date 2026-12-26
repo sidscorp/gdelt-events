@@ -1,0 +1,364 @@
+"""Offline unit tests for Prototype A (derived knowledge graph + /dossier)
+and Prototype B (four-timestamp event temporality in briefing_evidence).
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import duckdb
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "dashboard"))
+
+import briefing_evidence as be  # noqa: E402
+from pipeline import graph_derive as gd  # noqa: E402
+from pipeline import graph_schema as gs  # noqa: E402
+from pipeline import public_feeds_schema as pfs  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# Prototype B — Four-timestamp event temporality
+# ---------------------------------------------------------------------------
+NOW = datetime(2026, 12, 25, 18, 0, 0)
+WINDOW_START = NOW - timedelta(hours=24)
+STAMP = lambda dt: int(dt.strftime("%Y%m%d%H%M%S"))  # noqa: E731
+
+
+def _cand(n, *, first=None, title="Story"):
+    return {
+        "n": n,
+        "title": title,
+        "description": "Details.",
+        "outlet": "Wire",
+        "n_sources": 4,
+        "link": f"https://example.test/{n}",
+        "first_seen": STAMP(first or (NOW - timedelta(hours=2))),
+        "latest_seen": STAMP(NOW - timedelta(minutes=10)),
+        "new_coverage": [],
+        "latest_coverage": [],
+    }
+
+
+def _ev(n, *, event_date=None, event_date_evidence=None, coverage_role=None, change=None):
+    return {
+        "id": n,
+        "summary": "Neutral summary.",
+        "facts": [{"text": "A corroborated fact.", "basis": "corroborated"}],
+        "claims": [],
+        "numbers": [],
+        "uncertainty": "corroborated",
+        "event_date": event_date,
+        "event_date_evidence": event_date_evidence,
+        "coverage_role": coverage_role,
+        "material_change": change,
+        "salience": 4,
+        "related": [],
+    }
+
+
+def test_consolidation_prompt_includes_current_time_and_temporal_schema():
+    prompt = be.consolidation_prompt([_cand(1)], None, None, now=NOW)
+    assert "CURRENT TIME: Friday, December 25, 2026, 18:00 UTC." in prompt
+    assert '"event_date"' in prompt
+    assert '"event_date_evidence"' in prompt
+    assert '"coverage_role"' in prompt
+
+
+def test_parse_evidence_sanitizes_event_date_and_coverage_role():
+    selected = [_cand(1), _cand(2)]
+    raw = json.dumps([
+        {
+            **_ev(1),
+            "event_date": "2026-12-24",
+            "event_date_evidence": "  struck  on  Thursday  ",
+            "coverage_role": "Reaction_Followup",
+        },
+        {
+            **_ev(2),
+            "event_date": "yesterday",  # invalid format -> dropped
+            "event_date_evidence": "yesterday",
+            "coverage_role": "bogus_role",
+        },
+    ])
+    parsed, missing = be.parse_evidence(raw, selected)
+    assert not missing
+    assert parsed[1]["event_date"] == "2026-12-24"
+    assert parsed[1]["event_date_evidence"] == "struck on Thursday"
+    assert parsed[1]["coverage_role"] == "reaction_followup"
+    assert parsed[2]["event_date"] is None
+    assert parsed[2]["event_date_evidence"] is None
+    assert parsed[2]["coverage_role"] is None
+
+
+def test_yesterday_event_covered_today_never_claims_new():
+    """Core fix: GDELT cluster appeared 2h ago, but the event occurred yesterday."""
+    fresh_cluster = _cand(1, first=NOW - timedelta(hours=2))
+    ev = _ev(1, event_date="2026-12-24", event_date_evidence="occurred Thursday",
+             coverage_role="reaction_followup")
+    assert be.temporal_label(fresh_cluster, ev, WINDOW_START, now=NOW) == "PRIOR_EVENT_COVERAGE"
+    assert be.temporal_display(fresh_cluster, ev, WINDOW_START, now=NOW) == "YESTERDAY · FOLLOW-UP"
+
+
+def test_two_day_old_event_covered_today_shows_event_date():
+    fresh_cluster = _cand(1, first=NOW - timedelta(hours=3))
+    ev = _ev(1, event_date="2026-12-23", event_date_evidence="on Dec 23",
+             coverage_role="ongoing_process")
+    assert be.temporal_label(fresh_cluster, ev, WINDOW_START, now=NOW) == "PRIOR_EVENT_COVERAGE"
+    assert be.temporal_display(fresh_cluster, ev, WINDOW_START, now=NOW) == \
+        "EVENT DEC 23 · STILL IN COVERAGE"
+
+
+def test_midnight_crossing_new_event_still_qualifies_as_new():
+    """At 02:00 UTC on Dec 25, a genuinely new event from late Dec 24 stays NEW."""
+    early_utc = datetime(2026, 12, 25, 2, 0, 0)
+    win = early_utc - timedelta(hours=24)
+    fresh_cluster = _cand(1, first=early_utc - timedelta(hours=2))
+    ev = _ev(1, event_date="2026-12-24", event_date_evidence="late Thursday",
+             coverage_role="new_event")
+    assert be.temporal_label(fresh_cluster, ev, win, now=early_utc) == "BROKE_IN_WINDOW"
+    assert be.temporal_display(fresh_cluster, ev, win, now=early_utc) == "NEW"
+
+
+def test_prior_event_with_material_change_renders_material_update_with_date():
+    fresh_cluster = _cand(1, first=NOW - timedelta(hours=2))
+    ev = _ev(1, event_date="2026-12-23", coverage_role="reaction_followup",
+             change="Parliament voted to open an inquiry.")
+    assert be.temporal_label(fresh_cluster, ev, WINDOW_START, now=NOW) == "MATERIAL_UPDATE"
+    assert be.temporal_display(fresh_cluster, ev, WINDOW_START, now=NOW) == \
+        "MATERIAL UPDATE · EVENT DEC 23"
+
+
+def test_validate_blocks_prior_event_in_what_changed_without_material_change():
+    selected = [_cand(1, first=NOW - timedelta(hours=2))]
+    ev = _ev(1, event_date="2026-12-24", coverage_role="reaction_followup", change=None)
+    payload = {
+        "big_picture": [{"text": "Lead paragraph.", "cites": [1]}],
+        "what_matters_now": [{
+            "id": 1, "headline": "Story", "what_happened": "Aftermath continued.",
+            "why_it_matters": "It could matter.", "uncertainty": "corroborated", "cites": [1],
+        }],
+        "what_changed": [{"id": 1, "headline": "Story", "change": "Still covered.", "cites": [1]}],
+    }
+    problems, _ = be.validate(payload, selected, {1: ev}, WINDOW_START, now=NOW)
+    assert any("without a new fact" in p for p in problems)
+
+
+def test_render_displays_prior_day_badge_instead_of_new():
+    selected = [_cand(1, first=NOW - timedelta(hours=2))]
+    ev = _ev(1, event_date="2026-12-24", coverage_role="reaction_followup")
+    payload = {
+        "big_picture": [{"text": "Lead paragraph.", "cites": [1]}],
+        "what_matters_now": [{
+            "id": 1, "headline": "Port strike aftermath",
+            "what_happened": "Following Thursday's walkout, terminals remained closed.",
+            "why_it_matters": "Delays could spill into regional freight.",
+            "uncertainty": "corroborated", "cites": [1],
+        }],
+        "what_changed": [],
+    }
+    out = be.render(payload, "Global News", 24, selected, {1: ev}, WINDOW_START, None, now=NOW)
+    assert "[YESTERDAY · FOLLOW-UP]" in out
+    assert "[NEW]" not in out
+
+
+# ---------------------------------------------------------------------------
+# Prototype A — Derived knowledge graph + /dossier route
+# ---------------------------------------------------------------------------
+def _seed_sample_dbs(src_dir: Path):
+    src_dir.mkdir(parents=True, exist_ok=True)
+    # 1. public_feeds.db
+    pcon = pfs.connect(src_dir)
+    pfs.create(pcon)
+    now_iso = datetime.utcnow().strftime("%Y-%m-%d")
+    yesterday_iso = (datetime.utcnow() - timedelta(days=1)).strftime("%Y-%m-%d")
+    two_days_iso = (datetime.utcnow() - timedelta(days=2)).strftime("%Y-%m-%d")
+    pfs.upsert_items(pcon, [
+        {
+            "source": "cisa_kev", "source_label": "CISA KEV", "external_id": "CVE-2026-99999",
+            "title": "Cisco ASA Remote Code Execution (CVE-2026-99999)",
+            "summary": "CISA added CVE-2026-99999 affecting Cisco ASA appliances.",
+            "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+            "published_at": two_days_iso, "updated_at": two_days_iso,
+            "item_type": "kev", "severity": "critical", "agency_or_vendor": "Cisco",
+            "cve_id": "CVE-2026-99999", "topics": ["cyber-attacks", "oss-vulnerabilities"],
+        },
+        {
+            "source": "who_don", "source_label": "WHO DON", "external_id": "DON-2026-TEST",
+            "title": "Middle East respiratory syndrome - China",
+            "summary": "WHO reported a laboratory-confirmed MERS-CoV case in China.",
+            "url": "https://www.who.int/emergencies/disease-outbreak-news/item/DON-2026-TEST",
+            "published_at": yesterday_iso, "updated_at": yesterday_iso,
+            "item_type": "outbreak_notice", "severity": None, "agency_or_vendor": "WHO",
+            "cve_id": None, "topics": ["public-health"],
+        },
+        {
+            "source": "federal_register", "source_label": "Federal Register", "external_id": "FR-2026-100",
+            "title": "Export Controls on Advanced Semiconductor Lithography Tools",
+            "summary": "BIS final rule tightening export licensing.",
+            "url": "https://www.federalregister.gov/d/FR-2026-100",
+            "published_at": now_iso, "updated_at": now_iso,
+            "item_type": "Rule", "severity": None,
+            "agency_or_vendor": "Bureau of Industry and Security",
+            "cve_id": None, "topics": ["semiconductors", "supply-chain-alerts"],
+        },
+    ])
+    pcon.close()
+
+    # 2. gdelt.duckdb
+    duck = duckdb.connect(str(src_dir / "gdelt.duckdb"))
+    duck.execute("""
+        CREATE TABLE gal_recent (
+            url VARCHAR, crawled_at BIGINT, domain VARCHAR, outlet_name VARCHAR,
+            language VARCHAR, title VARCHAR, description VARCHAR
+        );
+        CREATE TABLE clusters (
+            cluster_id VARCHAR, title VARCHAR, size INTEGER,
+            first_seen BIGINT, latest_seen BIGINT, rep_url VARCHAR
+        );
+        CREATE TABLE cluster_members (
+            cluster_id VARCHAR, article_url VARCHAR
+        );
+        CREATE TABLE article_tags (
+            source_type VARCHAR, article_id VARCHAR, category VARCHAR, crawled_at BIGINT
+        );
+    """)
+    now_dt = datetime.utcnow()
+    press_ts = int(now_dt.strftime("%Y%m%d%H%M%S"))
+    earlier_ts = int((now_dt - timedelta(hours=6)).strftime("%Y%m%d%H%M%S"))
+
+    # Exact CVE press article (real outlet) + securityfocus stub (must be ignored)
+    duck.execute("""
+        INSERT INTO gal_recent VALUES
+        ('https://bleeping.test/cisco-cve', ?, 'bleepingcomputer.com', 'BleepingComputer', 'en',
+         'Cisco warns of active CVE-2026-99999 exploitation on ASA firewalls', 'Active attacks seen.'),
+        ('https://securityfocus.com/bid/999', ?, 'securityfocus.com', 'SecurityFocus', 'en',
+         'Cisco CVE-2026-99999 stub', 'Stub listing.')
+    """, [press_ts, press_ts])
+
+    # Semantic clusters: 1 real MERS match + 1 unrelated public-health cluster
+    duck.execute("""
+        INSERT INTO clusters VALUES
+        ('cl-mers', 'China reports laboratory-confirmed MERS-CoV case after travel', 7, ?, ?, 'https://news.test/mers'),
+        ('cl-kenya', 'Kenya declares separate cholera alert in coastal county', 4, ?, ?, 'https://news.test/kenya')
+    """, [earlier_ts, press_ts, earlier_ts, press_ts])
+    duck.execute("""
+        INSERT INTO cluster_members VALUES
+        ('cl-mers', 'https://news.test/mers'),
+        ('cl-kenya', 'https://news.test/kenya')
+    """)
+    duck.execute("""
+        INSERT INTO article_tags VALUES
+        ('gal', 'https://news.test/mers', 'public_health', ?),
+        ('gal', 'https://news.test/kenya', 'public_health', ?)
+    """, [press_ts, press_ts])
+    duck.close()
+
+
+def test_graph_derive_builds_converged_and_uncovered_storylines_and_closes_duckdb(tmp_path):
+    src_dir = tmp_path / "prod_ro"
+    out_dir = tmp_path / "dev_out"
+    out_dir.mkdir()
+    _seed_sample_dbs(src_dir)
+
+    duck_closed_before_embed = {"checked": False}
+
+    def fake_embed(texts):
+        # Verify DuckDB write lock can be acquired -> meaning graph_derive closed read_only handle!
+        test_con = duckdb.connect(str(src_dir / "gdelt.duckdb"))
+        test_con.close()
+        duck_closed_before_embed["checked"] = True
+        vecs = []
+        for t in texts:
+            tl = t.lower()
+            if "mers" in tl:
+                vecs.append([1.0, 0.0, 0.0])
+            elif "cholera" in tl:
+                vecs.append([0.72, 0.694, 0.0])  # passes cos>=0.68 candidate bar, verifier rejects!
+            else:
+                vecs.append([0.0, 0.0, 1.0])
+        return vecs
+
+    def fake_verify(pairs):
+        verdicts = {}
+        for idx, p in enumerate(pairs, 1):
+            if "mers" in p["cluster"]["title"].lower():
+                verdicts[idx] = {
+                    "relation": "primary_source_for",
+                    "confidence": 94,
+                    "rationale": "Same China MERS-CoV case.",
+                }
+        return verdicts
+
+    res = gd.build_graph(
+        out_dir, days=14, use_llm=True, source_data_dir=src_dir,
+        embed_fn=fake_embed, verify_fn=fake_verify,
+    )
+    assert duck_closed_before_embed["checked"] is True
+    assert not (src_dir / "knowledge_graph.db").exists(), "must never write into source_data_dir"
+    assert (out_dir / "knowledge_graph.db").exists()
+    assert res["converged"] == 2  # Cisco CVE exact match + China MERS LLM-verified match
+    assert res["uncovered_primary"] == 1  # BIS Semiconductor Rule (0 press clusters)
+
+    con = gs.connect(out_dir, read_only=True)
+    try:
+        data = gs.read_dossiers(con)
+    finally:
+        con.close()
+
+    by_stage = {s["stage"]: [] for s in data["dossiers"]}
+    for s in data["dossiers"]:
+        by_stage[s["stage"]].append(s)
+
+    assert len(by_stage["converged"]) == 2
+    assert len(by_stage["uncovered_primary"]) == 1
+
+    # Verify securityfocus stub was excluded from Cisco CVE storyline
+    cisco = [s for s in by_stage["converged"] if "CVE-2026-99999" in s["title"]][0]
+    assert len(cisco["press_track"]) == 1
+    assert cisco["press_track"][0]["source_label"] == "BleepingComputer"
+    assert cisco["lead_lag_hours"] is not None and cisco["lead_lag_hours"] > 0
+
+    # Verify Kenya cholera was rejected by fake_verify
+    mers = [s for s in by_stage["converged"] if "respiratory syndrome" in s["title"]][0]
+    assert [n["title"] for n in mers["press_track"]] == [
+        "China reports laboratory-confirmed MERS-CoV case after travel"
+    ]
+
+
+def test_dossier_flask_routes_render_from_knowledge_graph(tmp_path, monkeypatch):
+    src_dir = tmp_path / "src"
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    _seed_sample_dbs(src_dir)
+    gd.build_graph(
+        out_dir, days=14, use_llm=False, source_data_dir=src_dir,
+        embed_fn=lambda texts: [[1.0, 0.0] if "mers" in t.lower() else [0.0, 1.0] for t in texts],
+    )
+
+    from flask import Flask
+    import routes.dossier as dossier_mod
+
+    monkeypatch.setattr(dossier_mod, "DATA_DIR", out_dir)
+    app = Flask(__name__, template_folder=str(REPO / "dashboard" / "templates"))
+    app.register_blueprint(dossier_mod.bp)
+    client = app.test_client()
+
+    r_json = client.get("/api/dossier")
+    assert r_json.status_code == 200
+    payload = r_json.get_json()
+    assert payload["summary"]["converged"] == 2
+    assert payload["summary"]["uncovered_primary"] == 1
+    assert len(payload["dossiers"]) == 3
+
+    r_html = client.get("/dossier")
+    assert r_html.status_code == 200
+    html = r_html.get_data(as_text=True)
+    assert "Storyline Dossiers" in html
+    assert "CVE-2026-99999" in html
+    assert "Middle East respiratory syndrome - China" in html

@@ -168,7 +168,8 @@ def gate(draft, selected, sources, chat, payload=None, *, daily_header=None):
         prefix = "" if section in ("big_picture", "paragraph") else "- "
         if section == "what_matters_now":
             story = payload[section][index]["id"]
-            tag = TEMPORAL_TAG.get(sources[story - 1].get("section"))
+            src = sources[story - 1]
+            tag = src.get("temporal_display") or TEMPORAL_TAG.get(src.get("section"))
             if tag:
                 prefix += f"[{tag}] "
         lines.append(prefix + " ".join(sentences))

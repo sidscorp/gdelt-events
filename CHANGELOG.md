@@ -17,6 +17,34 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Candidate: read recent GAL files from the bucket, wait for a held database
+
+**What** — The recent-slot scan reads slots under an hour old from
+`storage.googleapis.com/data.gdeltproject.org/` over HTTPS and older ones from
+`data.gdeltproject.org`, skips slots less than five minutes old, checks that a body from either is a
+gzipped article file before keeping it and writes it atomically. Backfill is unchanged. The topic activity snapshot retries opening the database (up to
+four attempts) when another process holds it.
+**Why** — Dec 26: the usual address answered 404 with `max-age=3600` for the 20:46 file (age 1223 s)
+and the 21:01 file (age 322 s) while the bucket already served both; the 21:01 file decoded to 3,196
+records and the 19:46 bucket file was byte-identical to the one ingested. A request made before
+publication can therefore hide a file for an hour. Logs also showed intermittent Windows
+file-in-use errors at the topic snapshot step after tagging.
+**How it was verified** — Candidate only, not deployed. `tests/test_gal_downloader.py`,
+`test_topic_activity.py` and `test_loader_lock_retry.py` with stubbed requests; no live address was
+contacted by the tests.
+**Files** — `pipeline/gal_downloader.py`, `pipeline/topic_activity.py`,
+`tests/test_gal_downloader.py`, `tests/test_topic_activity.py`
+**Notes** — One request per slot per cycle, as before:
+
+    slot age   0 ..... 5 min ................ 60 min ................ 120 min
+               not asked |  storage bucket        |  data.gdeltproject.org   |
+
+Reading the bucket assumes GDELT keeps it publicly readable, which is not a documented interface. If
+it stops, files still arrive from the usual address once their slot is an hour old, so news is late
+by about that much rather than lost. The five-minute wait is a margin, not a publication guarantee. Only the first record is checked.
+The retry covers opening the database; a file-in-use error while replacing the snapshot file itself
+is not retried.
+
 ## 2026-12-26 — Candidate: discovery keeps its own company registry current (opt-in)
 
 **What** — `build_discovery.py --refresh-registry` derives `discovery-companies.duckdb` from the data
@@ -29,12 +57,16 @@ failed refresh waits an hour before the next attempt.
 the shared file would have changed it for its other consumers.
 **How it was verified** — Candidate only, not deployed. `tests/test_discovery.py`,
 `test_loader_lock_retry.py`, `test_fda_events.py` and `test_methodology_numbers.py` (isolated
-fixtures) and `git diff --check`. A preliminary run of the first version on an isolated Windows copy
-with full row counts took 119.19 s (57.7 s computing, about 61.5 s inserting), too close to the
-limit; the bulk inserts that replaced it have not been re-timed there.
-**Files** — `pipeline/entity_registry.py`, `scripts/build_discovery.py`, `pipeline/gdelt_ingest.py`,
-`tests/test_discovery.py`, `docs/discovery-dev.md`
-**Notes** — Index format 5. `entities.duckdb` is never written by this path. The date shown is the
+fixtures) and `git diff --check`. On an isolated Windows copy with full row counts (a projected
+offline snapshot read twice at the same data version): derivation 65.3 s, against 119.19 s for the
+first version; index build 69.9 s; 328,105 URLs, 8,775 company ids, 590,889 name rows; 384 of 384
+requests through a 4-thread waitress during a reload, median 83.8 ms, max 331.4 ms. Companies and
+aliases were identical apart from timestamps. These are not figures from the development instance.
+**Files** — `pipeline/entity_registry.py`, `scripts/build_discovery.py`,
+`scripts/build_dev_snapshot.py`, `pipeline/gdelt_ingest.py`, `tests/test_discovery.py`,
+`docs/discovery-dev.md`
+**Notes** — Index format 5. `entities.duckdb` is never written by this path. The dev snapshot rebuild
+also re-derives the private registry where both files already exist, and exits 4 if that fails. The date shown is the
 derivation date, not how fresh the SEC and FDA inputs are. A derivation slower than 120 seconds would
 keep failing hourly, so time it by hand before opting in. To roll back, move
 `discovery-companies.duckdb` (and `discovery.sqlite3` to stop all refresh) aside.

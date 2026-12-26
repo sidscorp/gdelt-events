@@ -150,3 +150,35 @@ def test_hourly_boundary_is_counted_once():
     start = topic_activity.add_hourly(data, [{"id": "region", "tag_category": "region"}], topics)
     assert start == "2026-12-01T08:15:00Z"
     assert topics["region"]["hourly"] == [2, 3] + [0] * 165 + [4]
+
+
+HELD = 'IO Error: Cannot open file "x": The process cannot access the file because it is being used by another process.'
+
+
+@pytest.mark.parametrize(("failures", "message", "raises", "waits"), [
+    (2, HELD, False, [1, 2]),
+    (9, HELD, True, [1, 2, 3]),
+    (1, "IO Error: There is not enough space on the disk.", True, []),
+])
+def test_snapshot_waits_only_for_a_held_database(activity, feed, monkeypatch, failures, message, raises, waits):
+    from pipeline import topic_activity
+
+    before = topic_activity.SNAPSHOT.read_bytes()
+    connect, slept, attempts = duckdb.connect, [], []
+
+    def held(*args, **kwargs):
+        attempts.append(1)
+        if len(attempts) <= failures:
+            raise duckdb.IOException(message)
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(topic_activity.duckdb, "connect", held)
+    monkeypatch.setattr(topic_activity.time, "sleep", slept.append)
+    if raises:
+        with pytest.raises(duckdb.IOException):
+            topic_activity.refresh(feed[1])
+        assert topic_activity.SNAPSHOT.read_bytes() == before
+    else:
+        topic_activity.refresh(feed[1])
+        assert topic_activity.SNAPSHOT.read_bytes() != before
+    assert slept == waits and len(attempts) == len(waits) + 1

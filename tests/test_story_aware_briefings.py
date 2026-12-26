@@ -322,6 +322,16 @@ def test_negative_controls_and_syndication_collapse(tmp_path):
     serbia_ret = sm.retrieve_for_stories(tmp_path, [serbia_story], cutoff_at=ref_now)
     assert serbia_ret[28]["accepted"] == [], f"Serbia must never match Zelenskyy ceasefire: {serbia_ret[28]}"
 
+    # 10. Geo-only overlap (SpaceX Starlink in Ukraine vs Christmas ceasefire in Ukraine) -> rejected!
+    v_geo_only = sm.classify_prior_candidate(
+        {"cluster_id": "ceb99b0e9239fb57", "title": "Russia and Ukraine swap accusations over Christmas ceasefire"},
+        {"cluster_id": "c6cdfac6aa25affd", "headline": "Musk's SpaceX says it restricted satellite speeds in Ukraine over drone use",
+         "status": "cited", "edition_at": "2026-12-26 06:00:00"},
+        ref_now=ref_now,
+    )
+    assert v_geo_only["decision"] == "rejected"
+    assert v_geo_only["rejection_reason"] == "geo_only_no_shared_subject"
+
     # 9. Clean anchor trim drops dangling prepositions ("between…")
     trimmed = sm._sanitize_anchor_title(
         "Zelenskyy calls for two-week Christmas ceasefire between Russia and Ukraine", max_len=62

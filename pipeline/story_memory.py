@@ -344,6 +344,13 @@ def _extract_identifiers(text: str | None) -> set[str]:
     return out
 
 
+_GEO_WORD_TOKENS = {
+    w for alias in _GEO_ALIASES for w in re.findall(r"[a-z]{2,}", alias.lower())
+}
+
+
+def _subject_tokens(text: str | None) -> set[str]:
+    return _content_tokens(text) - _GEO_WORD_TOKENS
 def _extract_geos(text: str | None) -> set[str]:
     low = f" {(text or '').lower()} "
     found: set[str] = set()
@@ -362,8 +369,8 @@ def _has_stale_year_in_text(text: str | None, ref_year: int) -> bool:
 
 
 _DANGLING_TAIL = {
-    "a", "an", "and", "as", "at", "between", "by", "for", "from", "in", "into",
-    "of", "on", "or", "over", "the", "to", "with", "amid", "after", "before",
+    "a", "an", "and", "as", "at", "between", "by", "despite", "for", "from", "in",
+    "into", "of", "on", "or", "over", "the", "to", "with", "amid", "after", "before",
     "about", "under", "through", "against", "during", "toward",
 }
 
@@ -982,53 +989,56 @@ def classify_prior_candidate(
                 basis=f"src_geos={sorted(src_geos)} dst_geos={sorted(dst_geos)}",
             )
 
-    # 9. Minimum specificity gate (reject generic-only overlaps like "outbreak" or "warning")
-    # Also require at least one specific anchor shared directly with the prior headline
-    # (not buried only in a prose excerpt) so unrelated stories cannot match on incidental prose.
-    src_title_toks = _content_tokens(src_title)
-    dst_title_toks = _content_tokens(dst_title)
-    headline_anchor_hit = bool(
-        (src_title_toks & dst_title_toks)
-        or (_extract_entities(src_title) & _extract_entities(dst_title))
-        or shared_ids
-        or shared_urls
-    )
-    if not headline_anchor_hit:
-        return _reject(
-            "insufficient",
-            "no_headline_anchor_overlap",
-            score=0.0,
-            basis=f"src_title_toks={sorted(src_title_toks)[:5]} dst_title_toks={sorted(dst_title_toks)[:5]}",
-        )
+    # 9. Minimum specificity gate (reject generic-only overlaps and geo-only overlaps
+    # such as two unrelated Russia/Ukraine stories with no shared subject/event anchor).
+    src_title_subj = _subject_tokens(src_title)
+    dst_title_subj = _subject_tokens(dst_title)
+    shared_title_subj = src_title_subj & dst_title_subj
+    shared_subj_all = _subject_tokens(src_text) & _subject_tokens(dst_text)
+    non_geo_ents = {
+        e for e in shared_ents
+        if not all(w in _GEO_WORD_TOKENS for w in re.findall(r"[a-z]{2,}", e))
+    }
+
+    if not shared_urls and not shared_ids:
+        if not shared_title_subj and not non_geo_ents:
+            reason = "geo_only_no_shared_subject" if shared_geos else "no_headline_anchor_overlap"
+            return _reject(
+                "insufficient",
+                reason,
+                score=0.0,
+                basis=f"geos={sorted(shared_geos)} src_subj={sorted(src_title_subj)[:5]} dst_subj={sorted(dst_title_subj)[:5]}",
+            )
 
     specific_score = (
         (1.0 if shared_urls else 0.0)
         + 0.45 * len(shared_ids)
-        + 0.35 * len(shared_ents)
-        + 0.25 * len(shared_toks)
+        + 0.35 * len(non_geo_ents)
+        + 0.30 * len(shared_title_subj)
+        + 0.15 * len(shared_subj_all - shared_title_subj)
         + 0.20 * len(shared_geos)
     )
     if not shared_urls and not shared_ids:
-        if len(shared_toks) < 2 and len(shared_ents) < 1:
+        if len(shared_title_subj) < 1 and len(non_geo_ents) < 1:
             return _reject(
                 "insufficient",
                 "generic_or_weak_overlap",
                 score=specific_score,
-                basis=f"toks={sorted(shared_toks)} ents={sorted(shared_ents)}",
+                basis=f"subj={sorted(shared_title_subj)} ents={sorted(non_geo_ents)}",
             )
-        if len(shared_toks) < 2 and not shared_geos:
+        if len(shared_subj_all) < 2 and not (shared_geos and shared_title_subj):
             return _reject(
                 "insufficient",
                 "insufficient_specific_anchors",
                 score=specific_score,
-                basis=f"toks={sorted(shared_toks)} ents={sorted(shared_ents)}",
+                basis=f"subj={sorted(shared_subj_all)} geos={sorted(shared_geos)}",
             )
-        if specific_score < 0.70:
+        if specific_score < 0.50:
             return _reject(
                 "insufficient",
                 "below_specificity_threshold",
                 score=specific_score,
-                basis=f"score={specific_score:.2f} toks={sorted(shared_toks)}",
+                basis=f"score={specific_score:.2f} subj={sorted(shared_title_subj)}",
             )
 
     # 10. Repeat-of-same-action check (e.g., chip export bill intent-to-sign repeated)

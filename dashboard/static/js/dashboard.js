@@ -1057,11 +1057,16 @@ async function _loadDailyRecap(view) {
     }
   }
 }
+function _scrollBriefingIntoView() {
+  if (window.scrollY <= 40) return;
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
+}
 function initBriefingTabs() {
   const latest = document.getElementById('latestTab');
   const daily = document.getElementById('dailyRecapTab');
-  latest.addEventListener('click', () => selectBriefingTab(false));
-  daily.addEventListener('click', showDailyRecap);
+  latest.addEventListener('click', () => { selectBriefingTab(false); _scrollBriefingIntoView(); });
+  daily.addEventListener('click', () => { showDailyRecap(); _scrollBriefingIntoView(); });
   // Manual activation keeps arrow navigation free of network requests.
   document.getElementById('briefingTabs').addEventListener('keydown', event => {
     let target;
@@ -1683,12 +1688,25 @@ async function fetchGalFacets() {
 const topicMenu = document.getElementById('topicMenu');
 const siteMenu = document.getElementById('siteMenu');
 const siteHeader = document.querySelector('header');
+const coverageNav = document.querySelector('.coverage-nav');
 const topicsAside = document.getElementById('topics');
 function syncStickyHeaderOffset() {
   if (!siteHeader) return;
-  const h = Math.ceil(siteHeader.getBoundingClientRect().bottom);
-  if (h > 0) document.documentElement.style.setProperty('--sticky-header-h', (h + 6) + 'px');
+  const root = document.documentElement;
+  const headerH = Math.ceil(siteHeader.offsetHeight);
+  const bottom = Math.ceil(siteHeader.getBoundingClientRect().bottom);
+  if (headerH > 0) root.style.setProperty('--header-h', headerH + 'px');
+  if (bottom > 0) root.style.setProperty('--sticky-header-h', (bottom + 6) + 'px');
+  const navH = coverageNav ? Math.ceil(coverageNav.offsetHeight) : 0;
+  if (headerH > 0) root.style.setProperty('--sticky-bar-h', (headerH + navH) + 'px');
 }
+syncStickyHeaderOffset();
+if (typeof ResizeObserver === 'function' && siteHeader) {
+  const ro = new ResizeObserver(syncStickyHeaderOffset);
+  ro.observe(siteHeader);
+  if (coverageNav) ro.observe(coverageNav);
+}
+window.addEventListener('resize', syncStickyHeaderOffset, { passive: true });
 function setTopicMenu(open) {
   if (open) syncStickyHeaderOffset();
   topicMenu.setAttribute('aria-expanded', String(open));

@@ -212,6 +212,10 @@ header h1 span { color: var(--accent-brand); }
   .dashboard-layout { transition: none; }
 }
 .coverage-nav {
+  position: sticky;
+  top: var(--header-h, 4.1rem);
+  z-index: 40;
+  background: var(--bg);
   justify-content: space-between;
   border-bottom: 1px solid var(--border);
   margin-bottom: .85rem;
@@ -237,7 +241,7 @@ header h1 span { color: var(--accent-brand); }
 #topics {
   container: topics / inline-size;
   position: sticky;
-  top: 5.25rem;
+  top: calc(var(--header-h, 4.1rem) + .85rem);
   border-left: 1px solid var(--border);
   padding-left: 1rem;
   min-width: 0;
@@ -702,7 +706,7 @@ body.dark .topic-sparkline canvas { filter: brightness(1.55); }
 #selectedRegion:empty { display: none; }
 .time-pills {
   position: sticky;
-  top: env(safe-area-inset-top, 0);
+  top: var(--sticky-bar-h, 7rem);
   z-index: 10;
   display: flex;
   align-items: center;
@@ -777,7 +781,7 @@ body.dark .topic-sparkline canvas { filter: brightness(1.55); }
   .filter-group { flex-basis: 100%; }
 }
 @media (max-height: 32rem) {
-  .time-pills, #topics { position: static; }
+  .coverage-nav, .time-pills, #topics { position: static; }
   #topicPanel { max-height: none; }
   .source-articles :focus { scroll-margin-top: 1rem; }
 }
@@ -1578,7 +1582,7 @@ body.dark .topic-sparkline canvas { filter: brightness(1.55); }
 .briefing-grid:has(.radar-pane[hidden]) { grid-template-columns: minmax(0, 1fr); }
 .radar-pane.collapsed {
   position: sticky;
-  top: 1rem;
+  top: calc(var(--sticky-bar-h, 7rem) + .75rem);
   align-self: start;
   padding: 0;
   background: transparent;

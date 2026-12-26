@@ -17,6 +17,24 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Sticky Main Stories / Daily Recap tab bar
+
+**What** — Make `.coverage-nav` (`Main Stories` / `Daily Recap` / `Articles ↓`) sticky
+directly beneath the sticky `<header>` (`top: var(--header-h)`, `z-index: 40`), driven by a
+`ResizeObserver`-synced `--header-h` / `--sticky-bar-h` measurement in `dashboard.js?v=47`
+(`dashboard.css?v=45`, `sw.js` `v71`). Clicking `Main Stories` or `Daily Recap` while
+scrolled down smoothly returns to the top of the briefing panel, and `.time-pills` /
+collapsed `.radar-pane` dock cleanly below the combined sticky bar.
+
+**Why** — Readers scrolling down a briefing or article list had to scroll back to the top
+to switch between Main Stories and Daily Recap.
+
+**How it was verified** — Full offline pytest suite (`144 passed`), `node --check`,
+`tests/js/radar_pane.mjs`, and live HTTPS verification on `gdeltmonitor.com`.
+
+**Files** — `dashboard/static/css/dashboard.css`, `dashboard/static/js/dashboard.js`,
+`dashboard/templates/index.html`, `dashboard/static/sw.js`, `CHANGELOG.md`.
+
 ## 2026-12-26 — Viewport-centered site-wide loading indicator
 
 **What** — Add a viewport-centered translucent Tufte loading pill (`#globalLoader` in

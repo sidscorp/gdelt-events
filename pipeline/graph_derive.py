@@ -649,6 +649,25 @@ def build_graph(data_dir: Path, *, days: int = 14, use_llm: bool = True,
     gcon = gs.connect(data_dir)
     try:
         gs.create(gcon)
+        # Missing inputs (e.g. absent public_feeds.db) must never overwrite a valid
+        # existing graph with an empty build.
+        if not nodes_map:
+            existing_nodes = gcon.execute("SELECT count(*) FROM nodes").fetchone()[0]
+            if existing_nodes > 0:
+                log.warning(
+                    "Skipping graph replace: 0 nodes derived (existing graph has %d nodes)",
+                    existing_nodes,
+                )
+                return {
+                    "nodes": existing_nodes,
+                    "edges": 0,
+                    "storylines": 0,
+                    "converged": 0,
+                    "uncovered_primary": 0,
+                    "llm_verifications": llm_verifications,
+                    "elapsed_s": round(elapsed, 2),
+                    "skipped_empty": True,
+                }
         gs.replace_graph(
             gcon,
             nodes=list(nodes_map.values()),

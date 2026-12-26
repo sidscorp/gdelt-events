@@ -14,7 +14,7 @@
   <meta name="twitter:image" content="{{ og_image }}">
   {% endif %}
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/event_detail.css?v=3">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/event_detail.css?v=4">{% endblock %}
 {% block content %}
 <main class="ev-wrap">
   <nav class="ev-topbar" aria-label="Breadcrumb">
@@ -255,6 +255,21 @@
         </button>
       {% endfor %}
     </div>
+    {% endif %}
+
+    {% if related_events %}
+    <section class="ev-card ev-card-related" aria-labelledby="related-heading">
+      <h2 id="related-heading" class="ev-section-kicker">Related events</h2>
+      <ul class="ev-related-list">
+        {% for rel in related_events %}
+        <li class="ev-related-item">
+          <span class="ev-related-rel">{{ rel.relation_label }}</span>
+          <a class="ev-related-link" href="{{ rel.href }}">{{ rel.title }}</a>
+          {% if rel.date_fmt %}<time class="ev-related-date" datetime="{{ rel.date_iso }}">{{ rel.date_fmt }}</time>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
     {% endif %}
 
     <section id="timelineSection" aria-labelledby="timeline-heading">

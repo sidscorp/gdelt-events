@@ -454,6 +454,135 @@ def load_primary_records(data_dir: Path | None, cluster_id: str) -> list[dict]:
                 pass
 
 
+def load_related_events(
+    data_dir: Path | None,
+    cluster_id: str,
+    *,
+    duckdb_con=None,
+    from_view: str | None = None,
+    limit: int = 3,
+) -> list[dict]:
+    """Bounded read of verified related events from data/story_memory.db (0 LLM calls).
+
+    Returns at most ``limit`` verified target events (preferring 2) with explicit
+    directional relation labels, clean descriptive titles, and human dates.
+    Suppresses self-links, repeats, duplicates, and dead/unarchived targets.
+    Preserves valid ``?from=<view>`` navigation across event-to-event hops.
+    """
+    if data_dir is None or not cluster_id:
+        return []
+    from pipeline import story_memory as sm
+
+    cid = sm.validate_cluster_id(cluster_id)
+    if not cid:
+        return []
+    sm_path = sm.db_path(data_dir)
+    if not sm_path.exists():
+        return []
+
+    safe_from = ""
+    if from_view:
+        v = find_view(from_view.strip())
+        if v:
+            safe_from = v["id"]
+
+    con = None
+    try:
+        con = sm.connect(data_dir, read_only=True)
+        rows = con.execute(
+            """
+            SELECT src_cluster_id, dst_cluster_id, relation, direction,
+                   forward_label, reverse_label, dst_title, dst_date,
+                   src_title, src_date, built_at
+            FROM connections
+            WHERE decision = 'accepted'
+              AND relation != 'repeat'
+              AND (src_cluster_id = ? OR dst_cluster_id = ?)
+            ORDER BY built_at DESC
+            LIMIT 16
+            """,
+            (cid, cid),
+        ).fetchall()
+    except Exception:
+        return []
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass
+
+    if not rows:
+        return []
+
+    def _resolve_target(target_cid: str) -> tuple[bool, str, str]:
+        """Verify target resolves to live cluster or archived social evidence."""
+        if duckdb_con is not None:
+            try:
+                r = duckdb_con.execute(
+                    "SELECT title, first_seen FROM clusters WHERE cluster_id = ? LIMIT 1",
+                    [target_cid],
+                ).fetchone()
+                if r:
+                    dt = _parse_ts(r[1])
+                    return True, str(r[0] or ""), (dt.strftime("%Y-%m-%d") if dt else "")
+            except Exception:
+                pass
+        try:
+            from social_store import published_context
+            sc = published_context(target_cid)
+            if sc and sc.get("members_json"):
+                dt = _parse_ts(sc.get("first_seen"))
+                return True, str(sc.get("title") or ""), (dt.strftime("%Y-%m-%d") if dt else "")
+        except Exception:
+            pass
+        return False, "", ""
+
+    related: list[dict] = []
+    seen_targets: set[str] = set()
+    for r in rows:
+        outgoing = r["src_cluster_id"] == cid
+        target_cid = sm.validate_cluster_id(r["dst_cluster_id"] if outgoing else r["src_cluster_id"])
+        if not target_cid or target_cid == cid or target_cid in seen_targets:
+            continue
+
+        live, live_title, live_date = _resolve_target(target_cid)
+        if not live:
+            continue
+
+        label = (r["forward_label"] if outgoing else r["reverse_label"]) or "Related event"
+        raw_title = (r["dst_title"] if outgoing else r["src_title"]) or live_title
+        title = sm._sanitize_anchor_title(raw_title, max_len=110) or live_title[:110]
+        if not title:
+            continue
+
+        date_iso = (r["dst_date"] if outgoing else r["src_date"]) or live_date or ""
+        date_fmt = ""
+        if len(date_iso) >= 10:
+            try:
+                dt = datetime.strptime(date_iso[:10], "%Y-%m-%d")
+                date_fmt = f"{dt.strftime('%b')} {dt.day}, {dt.year}"
+            except ValueError:
+                date_fmt = date_iso[:10]
+
+        href = f"/event/{target_cid}" + (f"?from={safe_from}" if safe_from else "")
+        seen_targets.add(target_cid)
+        related.append({
+            "cluster_id": target_cid,
+            "href": href,
+            "title": title,
+            "relation": r["relation"],
+            "relation_label": label,
+            "date_iso": date_iso[:10] if date_iso else "",
+            "date_fmt": date_fmt,
+            "direction": "earlier" if outgoing else "later",
+        })
+        if len(related) >= limit:
+            break
+
+    return related
+
+
 _KIND_LABELS = {
     "initial": "Started",
     "progression": "New turn",

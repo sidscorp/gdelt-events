@@ -297,7 +297,9 @@ def _now_html(view_id):
 
     Returns (html_or_None, generated_at_or_None).
     """
+    from _paths import DATA_DIR
     from briefing import now_cache_key, read_briefing_cache
+    import story_context
     cached = read_briefing_cache(now_cache_key(view_id))
     if not cached or not cached[0]:
         return None, None
@@ -305,7 +307,8 @@ def _now_html(view_id):
              - datetime.strptime(cached[2], "%Y-%m-%d %H:%M:%S")).total_seconds()
     if age_s > 48 * 3600:
         return None, None
-    return _render_briefing_markdown(cached[0], cached[3]), cached[2]
+    briefing_text, _ = story_context.resolve_now_briefing(DATA_DIR, view_id, cached[0])
+    return _render_briefing_markdown(briefing_text, cached[3]), cached[2]
 
 
 def _briefing_html(view_id, hours):
@@ -697,6 +700,8 @@ def event_detail(cluster_id):
     library_unavailable = False
     enriched_topics = []
     members = []
+    related_events = []
+    from_view_arg = (request.args.get("from") or "").strip()
     try:
         con = get_db()
         if con is None:
@@ -711,12 +716,20 @@ def event_detail(cluster_id):
                 cid, rep_url, title, image, size, first_seen, latest_seen, mjson = row
                 members = json.loads(mjson) if mjson else []
                 members, enriched_topics = ec.enrich_members_and_topics(con, cid, members)
+            related_events = ec.load_related_events(
+                DATA_DIR, cluster_id, duckdb_con=con, from_view=from_view_arg
+            )
     except duckdb.Error:
         current_app.logger.warning("Event lookup failed for %s", cluster_id, exc_info=True)
         library_unavailable = True
     finally:
         if con is not None:
             con.close()
+
+    if not related_events and library_unavailable:
+        related_events = ec.load_related_events(
+            DATA_DIR, cluster_id, duckdb_con=None, from_view=from_view_arg
+        )
 
     try:
         social = published_context(cluster_id)
@@ -810,6 +823,7 @@ def event_detail(cluster_id):
         social=social,
         briefing_ctx=briefing_ctx,
         primary_records=primary_records,
+        related_events=related_events,
         unfolded=unfolded,
         has_ai_sequence=has_ai_sequence,
         back_link=back_link,

@@ -202,6 +202,56 @@ body.dark .ev-lead-btn { color: #1a1714; }
   margin-bottom: 1.2rem;
   box-shadow: var(--shadow);
 }
+.ev-card-related {
+  border-left: 3px solid var(--border-strong, var(--border));
+}
+.ev-related-list {
+  list-style: none;
+  margin: .45rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: .55rem;
+}
+.ev-related-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .25rem .6rem;
+  padding-top: .5rem;
+  border-top: 1px solid var(--border);
+}
+.ev-related-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.ev-related-rel {
+  font-size: .72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: var(--accent-brand);
+  white-space: nowrap;
+}
+.ev-related-link {
+  font-family: var(--font-serif);
+  font-size: .98rem;
+  font-weight: 600;
+  color: var(--text);
+  text-decoration: none;
+  flex: 1 1 16rem;
+}
+.ev-related-link:hover,
+.ev-related-link:focus-visible {
+  color: var(--accent-brand);
+  text-decoration: underline;
+}
+.ev-related-date {
+  font-size: .78rem;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 .ev-card-briefing {
   border-left: 3px solid var(--accent-brand);
 }

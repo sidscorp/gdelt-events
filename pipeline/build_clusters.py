@@ -40,9 +40,11 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dashboard"))
 import config  # noqa: E402
 import embedding_store  # noqa: E402
 import cluster_schema  # noqa: E402
+from event_context import is_roundup_article  # noqa: E402
 from source_policy import authority  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -164,9 +166,11 @@ def unit(v):
 
 
 def rep_score(m):
-    # higher is better; earliest published wins so negate the timestamp
+    # higher is better; single-topic stories always outrank multi-story roundups
+    # (e.g. NPR Up First digests), and earliest published breaks ties.
+    not_roundup = 0 if is_roundup_article(m.get("title"), m.get("url")) else 1
     pub = m.get("published_at") or m.get("crawled_at") or 0
-    return (authority(m.get("domain")), 1 if m.get("image") else 0,
+    return (not_roundup, authority(m.get("domain")), 1 if m.get("image") else 0,
             m.get("desclen", 0), -int(pub))
 
 

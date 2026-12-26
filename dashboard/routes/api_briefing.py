@@ -295,10 +295,13 @@ def _now_sources_payload(candidates, selected, evidence, window_start, now=None)
 
 
 def _now_payload(view_id, cached, stale):
+    from _paths import DATA_DIR
+    import story_context
     meta = cached[4]
+    briefing_text, _ = story_context.resolve_now_briefing(DATA_DIR, view_id, cached[0])
     return {
         "product": PRODUCT_NOW,
-        "briefing": cached[0],
+        "briefing": briefing_text,
         "sources": cached[3],
         "article_count": cached[1],
         "generated_at": cached[2],
@@ -547,6 +550,57 @@ def _generate_now(view_id, trigger):
                             json.dumps(sources_payload), len(selected),
                             json.dumps(meta), generated_at, trigger=trigger,
                             product=PRODUCT_NOW)
+
+    # Milestone B/C: optional story-aware enrichment (shadow or on) + durable
+    # publication-history indexing (strictly after retrieval so no lookahead).
+    try:
+        from _paths import DATA_DIR
+        from db import get_db
+        from pipeline import story_memory as _sm
+        import story_context as _sc
+
+        sc_mode, sc_enabled = _sc.is_view_enabled(view_id)
+        if sc_enabled:
+            dcon = None
+            live_checker = None
+            try:
+                dcon = get_db()
+                live_checker = _sc.build_live_target_checker(dcon)
+            finally:
+                if dcon is not None:
+                    dcon.close()
+            _sc.enrich_now_edition(
+                DATA_DIR,
+                view_id=view_id,
+                baseline_briefing=briefing,
+                selected=selected,
+                generated_at=generated_at,
+                cutoff_at=candidate_observed_at,
+                mode=sc_mode,
+                is_live_target=live_checker,
+                chat=_evidence_chat,
+            )
+        # Always index published editions into story_memory.db if the store exists
+        # or story context is enabled, keeping durable history outside replace_graph.
+        if sc_enabled or _sm.db_path(DATA_DIR).exists():
+            sm_con = _sm.connect(DATA_DIR)
+            try:
+                _sm.create(sm_con)
+                _sm.index_edition(
+                    sm_con,
+                    product=PRODUCT_NOW,
+                    view_id=view_id,
+                    generated_at=generated_at,
+                    briefing_text=briefing,
+                    sources=sources_payload,
+                    meta=meta,
+                    article_count=len(selected),
+                )
+            finally:
+                sm_con.close()
+    except Exception:
+        pass
+
     record_now_attempt(view_id, "ok", trigger=trigger)
     if should_update_threads(cache_key, trigger):
         update_threads_async(cache_key, [], briefing)
@@ -870,6 +924,28 @@ def _generate_daily(view_id, recap_date):
                             json.dumps(sources_payload), len(selected),
                             json.dumps(meta), generated_at, trigger="prewarm",
                             product=PRODUCT_DAILY, recap_date=recap_date)
+    try:
+        from _paths import DATA_DIR
+        from pipeline import story_memory as _sm
+        if _sm.db_path(DATA_DIR).exists():
+            sm_con = _sm.connect(DATA_DIR)
+            try:
+                _sm.create(sm_con)
+                _sm.index_edition(
+                    sm_con,
+                    product=PRODUCT_DAILY,
+                    view_id=view_id,
+                    generated_at=generated_at,
+                    briefing_text=briefing,
+                    sources=sources_payload,
+                    meta=meta,
+                    recap_date=recap_date,
+                    article_count=len(selected),
+                )
+            finally:
+                sm_con.close()
+    except Exception:
+        pass
     return briefing, sources_payload, generated_at, meta
 
 

@@ -140,6 +140,7 @@
     <section class="ev-card ev-card-briefing" aria-labelledby="signal-heading">
       <h2 id="signal-heading" class="ev-section-kicker">{{ social.topic_name }} Published Signal</h2>
       <div class="ev-briefing-prose">
+        {% if archived %}<p>This archive shows the reporting saved for this published signal. Live event data is unavailable.</p>{% endif %}
         <p>{{ social.explanation }}</p>
       </div>
       <div class="ev-card-foot">

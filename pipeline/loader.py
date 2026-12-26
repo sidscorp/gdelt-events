@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import zipfile
@@ -142,7 +143,17 @@ def _pid_command_line(pid: int) -> str | None:
         return _CMDLINE_CACHE[pid]
 
     cmd = None
-    if os.name != "nt":
+    if sys.platform == "darwin":  # no /proc there
+        try:
+            result = subprocess.run(
+                ["/bin/ps", "-ww", "-p", str(pid), "-o", "command="],
+                capture_output=True, text=True, errors="replace", timeout=2, check=False,
+            )
+            if result.returncode == 0:
+                cmd = result.stdout.strip() or None
+        except (OSError, subprocess.SubprocessError):
+            cmd = None
+    elif os.name != "nt":
         try:
             raw = Path(f"/proc/{pid}/cmdline").read_bytes()
             cmd = raw.replace(b"\0", b" ").decode("utf-8", "replace").strip() or None

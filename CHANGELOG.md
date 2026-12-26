@@ -17,6 +17,19 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Candidate: name macOS lock holders, label archived signals, reconcile branches
+
+**What** — On macOS the loader now reads a lock holder's command line with `ps`, and an archived
+published signal says it shows saved reporting when live data is unavailable. Reconciles the branches:
+GitHub main `eb82baf`, production `ca7b263` and dev `7cbd450` are all ancestors of merge `f9098db`,
+which restores the two-hour GAL retry and its test and keeps the extra Mac tests.
+**Why** — Two tests failed before this work: the loader looked for `/proc`, which macOS does not have,
+and the archive page only had a badge to say the event was no longer live.
+**How it was verified** — Candidate only, not deployed. `tests/test_loader_lock_retry.py`,
+`tests/test_social.py` and `tests/test_gal_downloader.py`: 21 passed on macOS, including the two that
+failed before, with no assertion changed. `git diff --check` passed. The full suite was not rerun.
+**Files** — `pipeline/loader.py`, `dashboard/templates/event_detail.html`, `CHANGELOG.md`
+
 ## 2026-12-26 — Retry delayed GAL archives for two hours
 
 **What** — Extend scheduled GAL ingestion from a 20-minute scan to a two-hour

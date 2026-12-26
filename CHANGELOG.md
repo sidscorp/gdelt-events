@@ -17,6 +17,20 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Retry delayed GAL archives for two hours
+
+**What** — Extend scheduled GAL ingestion from a 20-minute scan to a two-hour
+window. Use four download workers with short, single attempts; the next
+ingest cycle retries files that were unavailable.
+**Why** — On Dec 26 the article feed went stale for six hours even though
+other GDELT data kept loading. Earlier missing archives were subsequently
+downloadable, but the scheduled task had stopped checking those slots.
+**How it was verified** — 14 Windows pre-production tests passed, including
+a simulated 404 followed by a successful retry outside the old window and
+the existing ingest-cycle tests.
+**Files** — `pipeline/gal_downloader.py`, `pipeline/gdelt_ingest.py`,
+`tests/test_gal_downloader.py`.
+
 ## 2026-12-26 — Candidate: reader pages share the dashboard look, docs refreshed
 
 **What** — `/daily`, the recap page, `/about` and `/methodology` get the dashboard masthead, palette

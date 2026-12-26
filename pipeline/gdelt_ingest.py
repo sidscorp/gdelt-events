@@ -299,10 +299,10 @@ def run_ingest(force_prune: bool = False, prune_days: int | None = None) -> None
 
         # GAL (Global Article List) — broader coverage, no NER. Non-fatal.
         try:
-            from pipeline.gal_downloader import fetch_recent_gal
+            from pipeline.gal_downloader import RECENT_LOOKBACK_MINUTES, fetch_recent_gal
             from pipeline.gal_loader import load_gal_batch
 
-            gal_files = fetch_recent_gal(minutes_back=20)
+            gal_files = fetch_recent_gal(minutes_back=RECENT_LOOKBACK_MINUTES)
             if gal_files:
                 gal_summary = load_gal_batch(
                     gal_files, lock_budget_s=ingest_lock_budget(cycle_started),

@@ -288,6 +288,38 @@ Before touching any frontend template, validate the graph empirically on real da
 
 ---
 
+## Part V — Solving Temporality: Separating Event Time, Publication Time, Discovery Time, and Coverage Waves
+
+A persistent failure mode in news intelligence—even after fixing crawl-window bugs, staleness filters, and server-owned temporal labels—is the **"yesterday's event stamped `NEW` today"** problem. Understanding why this persists requires decomposing a single story into **four distinct timestamps**:
+
+| Timestamp | Formal Name | Meaning | Current Status in GDELT Monitor |
+|---|---|---|---|
+| **$T_{\text{occurred}}$** | Event / Valid Time (Snodgrass) | When the underlying real-world event actually happened (*"on Tuesday"*, *"Dec 23"*) | **Not extracted** for press clusters; authoritative only in primary registries (`public_feeds.db`, `sec.db`, `openFDA`). |
+| **$T_{\text{published}}$** | Document Creation Time (DCT) | When an outlet published its article | Unreliable in GDELT `gal.published_at` (forged/lagged); checked via HTML `<meta>` only for 1-source singletons (`article_freshness.py`). |
+| **$T_{\text{crawled}}$** | Observation / Discovery Time (`clusters.first_seen`) | When GDELT first crawled a member of that *cluster* | Used by `briefing_evidence.py::temporal_label()` as a proxy for $T_{\text{occurred}}$. |
+| **$T_{\text{coverage}}$** | Coverage Wave Time (`clusters.latest_seen`) | Outlets continuing to report, analyze, or syndicate the story today | Drives inclusion in the 24h candidate pool. |
+
+### Why `first_seen >= window_start` Still Mislabels Stories
+
+In `dashboard/briefing_evidence.py`, `temporal_label()` stamps a story `BROKE_IN_WINDOW` (`NEW`) whenever `cluster.first_seen >= window_start`. Even when that check works as coded, three structural mechanisms produce misleading temporality:
+
+1. **Rolling 24h windows cross calendar "yesterday":** At 20:00 local time, an event from 22:00 yesterday satisfies `first_seen >= now - 24h` and receives a `NEW` badge—clashing with the reader's calendar intuition.
+2. **Cluster-split amnesia (TDT vocabulary drift):** When day-2 coverage shifts framing (e.g., *"US signs chip export bill"* on Day 1 → *"Beijing slams chip bill"* or *"Chip stocks react"* on Day 2), embedding clustering spawns a **new cluster** whose `first_seen` is today, erasing the event's Day 1 origin.
+3. **Unresolved relative temporal expressions in text:** News snippets routinely state $T_{\text{occurred}}$ explicitly (*"yesterday"*, *"on Tuesday"*, *"on 18 December"*, *"last week's strike"*), yet nothing resolves those expressions against the article's Document Creation Time (DCT).
+
+### The Authoritative NLP & Knowledge-Graph Solution
+
+In computational linguistics and temporal information retrieval, event-time grounding is formalized by **TimeML / ISO-TimeML (ISO 24617-1)** (*Pustejovsky et al., 2003*), which introduces the **TIMEX3** standard for anchoring event predicates to normalized dates/durations, and operationalized by DCT-anchored taggers such as **HeidelTime** (*Strötgen & Gertz, 2010*).
+
+Combining **TimeML/TIMEX3**, **Snodgrass bitemporality**, and the **OBP Storyline Graph** solves temporality through a four-layer hierarchy (strongest signal wins):
+
+1. **Primary-Record Pinning (Deterministic, Highest Authority):** Whenever a press cluster links in `knowledge_graph.db` to a primary record (`CISA KEV dateAdded`, `Federal Register publication_date`, `WHO DON PublicationDate`, `SEC filing_date`), that primary record pins $T_{\text{occurred}}$ deterministically. Press articles discussing a Dec 22 BIS rule on Dec 25 are immediately known to be **3-day-lag press coverage of a Dec 22 action**, never "breaking today."
+2. **Consolidation-Time Event Date & Coverage Role Extraction (Zero Extra LLM Calls):** The existing consolidation stage in `briefing_evidence.py` already inspects 8 member snippets × 600 chars with their timestamps. Extending its structured JSON output with two fields—`event_date` (ISO date resolved against DCT, plus verbatim `event_date_evidence` phrase) and `coverage_role` (`new_event` | `reaction_followup` | `ongoing_process`)—lets server-owned `temporal_label()` compare **both** $T_{\text{occurred}}$ and `first_seen`.
+3. **Storyline-Level Inheritance (Eliminates Cluster-Split Amnesia):** When a Day-2 reaction cluster attaches to an existing persistent Storyline in `knowledge_graph.db`, it inherits `storyline.first_occurred_at` and is classified as a **Follow-up / Reaction** rather than a brand-new event.
+4. **Calendar-Faithful Reader Labels:** Replace the overloaded `NEW` / `ONGOING` binary with reader-local calendar badges: **`Today`** (occurred today), **`Yesterday · still in coverage`** (occurred yesterday, active press wave today), and **`<Date> · new reaction`** (older event with a concrete new development today).
+
+---
+
 ## Annotated Study & Reading List
 
 Grouped in recommended study order so you can go deep on each pillar:
@@ -314,3 +346,5 @@ Grouped in recommended study order so you can go deep on each pillar:
 15. **Richard T. Snodgrass (1999)** — *Developing Time-Oriented Database Applications in SQL*, Morgan Kaufmann; paired with **W3C PROV-O** (*The PROV Ontology*, W3C Recommendation). *(Canonical reference for bitemporal valid-time vs. transaction-time modeling and formal data lineage.)*
 16. **Willem Robert van Hage et al. (2011)** — *"Design and use of the Simple Event Model (SEM),"* *Journal of Web Semantics*; and **Simon Gottschalk & Elena Demidova (2018)** — *EventKG*. *(Lightweight event-centric graph modeling with minimal semantic commitment.)*
 17. **Darren Edge et al. (Microsoft Research, 2024)** — *"From Local to Global: A Graph RAG Approach to Query-Focused Summarization"*; and **Preston Rasmussen et al. (2025)** — *"Zep: A Temporal Knowledge Graph Architecture for Agent Memory"* (Graphiti). *(Modern LLM-graph paradigms—essential for understanding both bitemporal episodic/semantic layering and where pure-LLM extraction becomes cost- or precision-prohibitive.)*
+18. **James Pustejovsky et al. (2003)** — *"TimeML: Robust Specification of Event and Temporal Expressions in Text"* (AQUAINT; standardized as ISO-TimeML / ISO 24617-1, introducing **TIMEX3**). *(Foundational specification for separating event occurrence time from document creation time and ordering events chronologically.)*
+19. **Jannik Strötgen & Michael Gertz (2010)** — *"HeidelTime: High Quality Rule-Based Extraction and Normalization of Temporal Expressions,"* SemEval-2010 / University of Heidelberg. *(Canonical DCT-anchored temporal tagger for resolving relative news expressions like "yesterday" or "on Tuesday" into ISO dates.)*

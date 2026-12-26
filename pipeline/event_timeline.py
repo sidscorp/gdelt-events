@@ -93,6 +93,16 @@ def _first_sentence(text: str) -> str:
     return out
 
 
+def _non_roundup_articles(arts: list[dict]) -> list[dict]:
+    """Skip multi-topic digest/roundup articles whenever single-topic coverage exists."""
+    try:
+        from event_context import is_roundup_article
+    except Exception:
+        return arts
+    clean = [a for a in arts if not is_roundup_article(a.get("title"), a.get("url"))]
+    return clean or arts
+
+
 # ---------------------------------------------------------------------------
 # Tier 1 — Zero-LLM deterministic extractive per-day arc ($0)
 # ---------------------------------------------------------------------------
@@ -102,7 +112,7 @@ def build_extractive_sequence(days: list[dict]) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for idx, d in enumerate(days):
         day_iso = d.get("date_iso")
-        arts = d.get("articles") or []
+        arts = _non_roundup_articles(d.get("articles") or [])
         if not day_iso or day_iso == "undated" or not arts:
             continue
 
@@ -279,7 +289,8 @@ def summarize_missing_days(
     target_blocks = []
     for d in to_generate:
         di = d["date_iso"]
-        arts = d["articles"]
+        all_arts = d["articles"]
+        arts = _non_roundup_articles(all_arts)
         # Pick up to 6 diverse outlets for the day
         picked = []
         seen_outlets = set()
@@ -297,7 +308,7 @@ def summarize_missing_days(
                     picked.append(a)
                 if len(picked) >= 6:
                     break
-        lines = [f"DAY {di} ({len(arts)} article(s)):"]
+        lines = [f"DAY {di} ({len(all_arts)} article(s)):"]
         for a in picked:
             hl = _clean_headline(a.get("title") or "")
             desc = _first_sentence(a.get("description") or "")
@@ -315,9 +326,15 @@ def summarize_missing_days(
     )
 
     first_day_iso = valid_days[0]["date_iso"]
+    try:
+        from event_context import pick_display_title
+        all_day_arts = [a for d in valid_days for a in (d.get("articles") or [])]
+        clean_story_title = pick_display_title(title, all_day_arts)
+    except Exception:
+        clean_story_title = title
     prompt = (
         f"You are writing a concise day-by-day timeline for a developing news story.\n"
-        f"STORY: {title}\n"
+        f"STORY: {clean_story_title}\n"
         f"FIRST DAY OF STORY: {first_day_iso}\n\n"
         + prior_section
         + "For EACH day below, write ONE plain-English sentence (<= 160 chars) grounded ONLY in the supplied headlines/excerpts.\n"

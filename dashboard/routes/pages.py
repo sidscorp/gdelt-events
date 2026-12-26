@@ -793,10 +793,13 @@ def event_detail(cluster_id):
                 enriched_topics.append({"id": fv["id"], "name": fv["name"]})
                 topic_ids.add(fv["id"])
 
+    display_title = ec.pick_display_title(
+        title, analytics["members_chrono"], briefing_ctx=briefing_ctx
+    )
     cluster = {
         "id": cid,
         "rep_url": rep_url,
-        "title": title or "(untitled event)",
+        "title": display_title,
         "image": image,
         "size": max(int(size or 0), len(analytics["members_chrono"])),
         "shown_count": len(analytics["members_chrono"]),

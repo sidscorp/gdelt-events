@@ -640,3 +640,39 @@ def test_event_detail_related_events_bidirectional_verified_and_missing_db_safe(
         assert "Subsequent development" in body2
         assert 'href="/event/ceb99b0e9239fb57?from=public-health"' in body2
         assert "Back to Public Health" in body2
+
+
+def test_roundup_cleanup_demotes_digests_in_rep_score_timeline_and_display():
+    from pipeline import build_clusters, event_timeline as et
+
+    roundup = {
+        "title": "Holiday travel faces major chaos. And, temporary ceasefire begins in Ukraine, Russia",
+        "url": "https://www.wknofm.org/up-first-npr/2026-12-24/holiday-travel-faces-major-chaos",
+        "domain": "wknofm.org",
+        "outlet": "WKNO FM",
+        "image": "https://img.test/x.jpg",
+        "desclen": 280,
+        "crawled_at": 20261224120100,
+    }
+    single = {
+        "title": "Russia and Ukraine accuse each other of violating Christmas ceasefire",
+        "url": "https://www.wgal.com/article/us-brokered-christmas-truce/74789044",
+        "domain": "wgal.com",
+        "outlet": "WGAL",
+        "image": None,
+        "desclen": 90,
+        "crawled_at": 20261224144600,
+    }
+    assert ec.is_roundup_article(roundup["title"], roundup["url"]) is True
+    assert ec.is_roundup_article(single["title"], single["url"]) is False
+    # Single-topic article must beat higher-desclen/image roundup in cluster rep_score
+    assert build_clusters.rep_score(single) > build_clusters.rep_score(roundup)
+    # Display title fallback replaces roundup title with clean single-topic headline
+    assert ec.pick_display_title(roundup["title"], [roundup, single]) == single["title"]
+    assert ec.pick_display_title(
+        roundup["title"], [roundup], briefing_ctx={"headline": "Russia, Ukraine blame each other for ceasefire violations"}
+    ) == "Russia, Ukraine blame each other for ceasefire violations"
+    # Tier 1 extractive sequence skips roundup when single-topic article exists
+    seq = et.build_extractive_sequence([{"date_iso": "2026-12-24", "articles": [roundup, single]}])
+    assert "Holiday travel" not in seq["2026-12-24"]["summary"]
+    assert "ceasefire" in seq["2026-12-24"]["summary"].lower()

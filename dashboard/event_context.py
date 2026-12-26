@@ -14,6 +14,7 @@ extra LLM calls:
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections import Counter
 from datetime import datetime
@@ -21,6 +22,70 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from views import VIEWS, find_view
+
+_ROUNDUP_URL_RE = re.compile(
+    r"/(?:up-first(?:-npr)?|morning-briefing|evening-briefing|5-things|five-things|"
+    r"news-roundup|daily-digest|daily-roundup|what-to-know)(?:/|$|-)",
+    re.IGNORECASE,
+)
+_ROUNDUP_TITLE_RE = re.compile(
+    r"(?:\.\s+And,\s+|"
+    r"\b(?:5|five|6|six|7|seven|10|ten)\s+things\s+to\s+know\b|"
+    r"\b(?:morning|evening|daily|weekend|midday)\s+(?:briefing|roundup|digest|newsletter)\b|"
+    r"\bwhat\s+to\s+know\s+(?:today|this\s+(?:morning|week|evening))\b|"
+    r"\btop\s+(?:stories|headlines)\s+(?:of|for)\s+(?:the\s+day|today)\b|"
+    r"\bup\s+first\s+briefing\b)",
+    re.IGNORECASE,
+)
+
+
+def is_roundup_article(title: str | None, url: str | None = None) -> bool:
+    """True for multi-topic digest/roundup articles (e.g. NPR Up First, 5 Things to Know)."""
+    if url and _ROUNDUP_URL_RE.search(str(url)):
+        return True
+    if title and _ROUNDUP_TITLE_RE.search(str(title)):
+        return True
+    return False
+
+
+def pick_display_title(
+    raw_title: str | None,
+    members: list[dict] | None,
+    *,
+    briefing_ctx: dict | None = None,
+) -> str:
+    """Return a clean single-topic event title when clusters.title is a multi-story roundup.
+
+    Never alters underlying publisher headlines in the source timeline.
+    """
+    base = (raw_title or "").strip()
+    if base and not is_roundup_article(base):
+        return base
+    # Prefer verified briefing headline when available and non-roundup
+    if isinstance(briefing_ctx, dict):
+        bh = (briefing_ctx.get("headline") or "").strip()
+        if bh and not is_roundup_article(bh):
+            return bh
+    # Fall back to the cleanest non-roundup member title (prefer newest/non-domain outlet)
+    candidates = [
+        m for m in (members or [])
+        if isinstance(m, dict)
+        and (m.get("title") or "").strip()
+        and not is_roundup_article(m.get("title"), m.get("url"))
+    ]
+    if candidates:
+        candidates.sort(
+            key=lambda m: (
+                1 if (m.get("outlet") and "." not in str(m.get("outlet"))) else 0,
+                int(m.get("crawled_at") or 0),
+            ),
+            reverse=True,
+        )
+        t = str(candidates[0]["title"]).strip()
+        if " | " in t:
+            t = t.rsplit(" | ", 1)[0].strip()
+        return t
+    return base or "(untitled event)"
 
 UNCERTAINTY_LABELS = {
     "corroborated": "Corroborated across outlets",

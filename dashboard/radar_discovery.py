@@ -33,6 +33,8 @@ ROWS_PER_BAND = 100
 HISTORY_LIMIT = 80
 STALE_GAP_DAYS = 30
 DEDUP_JACCARD = 0.6
+# Automated directory/mirror domains that emit boilerplate taglines instead of reporting.
+STUB_DOMAINS = frozenset({"securityfocus.com"})
 
 _STOPWORDS = frozenset(
     "the a an to of in on for and or at by from as is s be with its it was are this that".split()
@@ -98,6 +100,8 @@ def _classify_junk(card, published_at):
     domain = _member_domain(card)
     if domain in AGGREGATORS:
         return "aggregator"
+    if domain in STUB_DOMAINS:
+        return "stub"
     if published_at:
         pub = _ts_dt(published_at)
         seen = _ts_dt(card.get("latest_seen") or card.get("sort_key"))

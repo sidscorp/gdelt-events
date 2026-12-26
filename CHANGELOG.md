@@ -17,6 +17,25 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-25 — Drop securityfocus.com stubs and tighten radar Bluesky cross-view dedup
+
+**What** — Add `securityfocus.com` (`PSIRT.COM`) to `radar_discovery.STUB_DOMAINS`
+so boilerplate CVE directory stubs are dropped deterministically, and switch
+`radar_social._is_near_dup` to an overlap coefficient (`>= 0.65`, min 4 shared
+tokens) so asymmetric-length headlines for the same event deduplicate across
+views.
+
+**Why** — The first live Under the Radar Bluesky thread surfaced one bare
+`PSIRT.COM` CVE stub and two cross-view Kinshasa flood headlines whose length
+difference kept Jaccard just under 0.65.
+
+**How it was verified** — Regression tests added to `tests/test_daily_bounds.py`
+and `tests/test_radar_social.py`; full focused radar/social/public-feeds pytest
+suite green.
+
+**Files** — `dashboard/radar_discovery.py`, `pipeline/radar_social.py`,
+`tests/test_daily_bounds.py`, `tests/test_radar_social.py`, `CHANGELOG.md`.
+
 ## 2026-12-25 — Publish grouped Under the Radar Bluesky threads and document public feeds
 
 **What** — Add `pipeline/radar_social.py` to publish one grouped Bluesky thread

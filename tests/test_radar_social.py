@@ -68,15 +68,15 @@ def test_publish_radar_thread_dedups_cross_view_chains_replies_and_is_idempotent
             "url": "/event/c51f856502209625",
         }], gen),
         ("public-health", [{
-            "title": "DR Congo floods kill at least 115 in Kinshasa",
+            "title": "DR Congo floods kill at least 115 in Kinshasa, health ministry warns of possible cholera outbreak",
             "why": "Health ministry warns of possible cholera outbreak.",
             "outlet": "The Star",
             "url": "/event/c746c2af2b3c7fd6",
         }], gen),
-        # Cross-view near-duplicate of Kinshasa floods + one unique singleton
+        # Cross-view asymmetric-length duplicate of Kinshasa floods + one unique singleton
         ("supply-chain-alerts", [
             {
-                "title": "DR Congo floods kill 115 in Kinshasa capital",
+                "title": "Floods kill 115 in Kinshasa, Congo, health ministry says",
                 "why": "Torrential rain floods Kinshasa.",
                 "outlet": "KELO-AM",
                 "url": "/event/c6bd19e90b7daef6",

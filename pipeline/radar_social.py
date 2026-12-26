@@ -52,7 +52,8 @@ MAX_PICKS_PER_THREAD = 18
 MIN_THREAD_GAP_S = 3 * 3600
 ROOT_HIGHLIGHTS_MAX = 4
 DEDUP_LOOKBACK_H = 72
-DEDUP_JACCARD = 0.65
+DEDUP_OVERLAP = 0.65
+DEDUP_MIN_SHARED = 4
 RADAR_MAX_AGE_S = 24 * 3600
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -126,9 +127,13 @@ def _title_key(title: str) -> str:
 
 
 def _is_near_dup(tokens_a: set[str], tokens_b: set[str]) -> bool:
+    """Overlap coefficient catches asymmetric-length rewrites of the same story."""
     if len(tokens_a) < 3 or len(tokens_b) < 3:
         return False
-    return (len(tokens_a & tokens_b) / len(tokens_a | tokens_b)) >= DEDUP_JACCARD
+    shared = len(tokens_a & tokens_b)
+    if shared < DEDUP_MIN_SHARED and min(len(tokens_a), len(tokens_b)) > 3:
+        return False
+    return (shared / min(len(tokens_a), len(tokens_b))) >= DEDUP_OVERLAP
 
 
 def _canonical_pick_url(raw_url: str) -> str | None:

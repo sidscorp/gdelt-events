@@ -132,6 +132,24 @@ def test_radar_drops_stale_recrawl(con, monkeypatch):
     assert any("fresh.test" in r["url"] for r in result)
 
 
+def test_radar_drops_securityfocus_boilerplate_stubs(con, monkeypatch):
+    import radar_discovery
+
+    monkeypatch.setattr(radar_discovery, "_gal_table", lambda *a, **k: "gal_recent")
+    as_of = dt(23, 59)
+    _insert_art(con, "https://www.securityfocus.com/cve/CVE-2026-144980", dt(20),
+                "CVE-2026-144980 - CVSS 8.7 HIGH",
+                "Vulnerability intelligence and regulatory resources for Product Security Incident Response Teams.",
+                "PSIRT.COM")
+    _insert_art(con, "https://infoworld.test/article/1", dt(21),
+                "Critical auth bypass patched in open-source proxy",
+                "Maintainers shipped an emergency security release addressing an unauthenticated bypass.",
+                "InfoWorld")
+    diag = radar_discovery.diagnose(con, "", as_of)
+    assert all("securityfocus.com" not in r["url"] for r in diag["kept"])
+    assert any(d["reason"] == "stub" and "securityfocus.com" in d["url"] for d in diag["dropped"])
+
+
 def test_radar_keeps_recent_gdelt_date_lag(con, monkeypatch):
     # GDELT's published_at ("date") field often lags a real article by a week
     # or two. A ~10-day gap is NOT a stale recrawl and must stay in the pool.

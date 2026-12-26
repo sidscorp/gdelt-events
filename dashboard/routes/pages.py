@@ -641,16 +641,23 @@ def _fmt_event_ts(ts):
 
 @bp.route("/event/<cluster_id>")
 def event_detail(cluster_id):
-    """Persistent, shareable event page: representative + all variants.
+    """Persistent, shareable event intelligence page.
 
-    Renders from the denormalized members_json snapshot so the page survives
-    even after the underlying articles age out of the embedding window.
+    Renders from the denormalized members_json snapshot (so links survive
+    pruning), enriched with gal_recent descriptions, article_tags topics,
+    verified briefing synthesis from users.db, and optional official primary
+    records from knowledge_graph.db. Zero extra LLM calls.
     """
+    from _paths import DATA_DIR
+    import event_context as ec
+    from models import get_user_db
     from social_store import published_context, record_visit
 
     con = None
     row = None
     library_unavailable = False
+    enriched_topics = []
+    members = []
     try:
         con = get_db()
         if con is None:
@@ -661,6 +668,10 @@ def event_detail(cluster_id):
                 "FROM clusters WHERE cluster_id = ?",
                 [cluster_id],
             ).fetchone()
+            if row:
+                cid, rep_url, title, image, size, first_seen, latest_seen, mjson = row
+                members = json.loads(mjson) if mjson else []
+                members, enriched_topics = ec.enrich_members_and_topics(con, cid, members)
     except duckdb.Error:
         current_app.logger.warning("Event lookup failed for %s", cluster_id, exc_info=True)
         library_unavailable = True
@@ -673,10 +684,7 @@ def event_detail(cluster_id):
     except Exception:
         social = None
     archived = False
-    if row:
-        cid, rep_url, title, image, size, first_seen, latest_seen, mjson = row
-        members = json.loads(mjson) if mjson else []
-    elif social:
+    if not row and social:
         try:
             members = json.loads(social["members_json"])
         except (KeyError, TypeError, ValueError):
@@ -691,31 +699,77 @@ def event_detail(cluster_id):
             cid, rep_url, image, size = cluster_id, None, None, len(members)
             title, first_seen, latest_seen = social["title"], social["first_seen"], social["latest_seen"]
     if not row and not archived:
+        back_link = ec.resolve_back_link(request.args.get("from"), request.referrer)
         if library_unavailable:
-            return render_template("event_detail.html", cluster=None,
+            return render_template("event_detail.html", cluster=None, back_link=back_link,
                                    error="Event evidence is temporarily unavailable."), 503, {"Retry-After": "15"}
-        return render_template("event_detail.html", cluster=None,
+        return render_template("event_detail.html", cluster=None, back_link=back_link,
                                error="Event not found"), 404
 
-    members.sort(key=lambda m: m.get("crawled_at") or 0, reverse=True)
-    for m in members:
-        m["when"] = _fmt_event_ts(m.get("crawled_at"))
+    analytics = ec.build_timeline_analytics(
+        members, rep_url=rep_url, first_seen=first_seen, latest_seen=latest_seen
+    )
+    member_urls = {m["url"] for m in analytics["members_chrono"]}
+    if rep_url:
+        member_urls.add(rep_url)
+
+    briefing_ctx = None
+    uc = None
+    try:
+        uc = get_user_db()
+        briefing_ctx = ec.load_briefing_context(uc, cid, member_urls)
+    except Exception:
+        briefing_ctx = None
+    finally:
+        if uc is not None:
+            try:
+                uc.close()
+            except Exception:
+                pass
+
+    primary_records = ec.load_primary_records(DATA_DIR, cid)
+    back_link = ec.resolve_back_link(request.args.get("from"), request.referrer)
+
+    # Merge any briefing-featured views into topic pills if article_tags aged out
+    topic_ids = {t["id"] for t in enriched_topics}
+    if briefing_ctx:
+        for fv in briefing_ctx.get("featured_views") or []:
+            if fv["id"] and fv["id"] not in topic_ids:
+                enriched_topics.append({"id": fv["id"], "name": fv["name"]})
+                topic_ids.add(fv["id"])
+
     cluster = {
         "id": cid,
         "rep_url": rep_url,
         "title": title or "(untitled event)",
         "image": image,
-        "size": size,
-        "first_seen": _fmt_event_ts(first_seen),
-        "latest_seen": _fmt_event_ts(latest_seen),
-        "members": members,
+        "size": max(int(size or 0), len(analytics["members_chrono"])),
+        "shown_count": len(analytics["members_chrono"]),
+        "first_seen": analytics["first_seen_fmt"] or _fmt_event_ts(first_seen),
+        "latest_seen": analytics["latest_seen_fmt"] or _fmt_event_ts(latest_seen),
+        "first_seen_iso": analytics["first_seen_iso"],
+        "latest_seen_iso": analytics["latest_seen_iso"],
+        "span_text": analytics["span_text"],
+        "unique_outlets": analytics["unique_outlets"],
+        "top_outlets": analytics["top_outlets"],
+        "days": analytics["days"],
+        "milestones": analytics["milestones"],
+        "members": analytics["members_latest"],
+        "members_chrono": analytics["members_chrono"],
+        "topics": enriched_topics,
     }
     try:
         record_visit(cluster_id, request.args.get("src", ""))
     except Exception:
         pass  # Attribution must never make an evidence page fail.
     return render_template(
-        "event_detail.html", cluster=cluster, social=social, error=None,
+        "event_detail.html",
+        cluster=cluster,
+        social=social,
+        briefing_ctx=briefing_ctx,
+        primary_records=primary_records,
+        back_link=back_link,
+        error=None,
         archived=archived,
         canonical=f"{CANON_BASE}/event/{cid}",
         og_image=f"{CANON_BASE}/static/og-card.png",

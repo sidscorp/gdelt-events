@@ -428,3 +428,89 @@ def test_dossier_flask_routes_render_from_knowledge_graph(tmp_path, monkeypatch)
     assert "Storyline Dossiers" in html
     assert "CVE-2026-99999" in html
     assert "Middle East respiratory syndrome - China" in html
+
+
+# ---------------------------------------------------------------------------
+# Upgraded /event/<cluster_id> page (event_context + event_detail.html)
+# ---------------------------------------------------------------------------
+def test_event_context_analytics_briefing_and_primary_records(tmp_path):
+    import sqlite3
+    import event_context as ec
+
+    # 1. Timeline grouping & analytics
+    members = [
+        {"url": "https://reuters.test/a", "title": "First report", "outlet": "Reuters",
+         "domain": "reuters.test", "crawled_at": 20261221013100, "description": "Initial vote."},
+        {"url": "https://ap.test/b", "title": "Second report", "outlet": "AP",
+         "domain": "ap.test", "crawled_at": 20261221140000, "description": "More details."},
+        {"url": "https://cnbc.test/c", "title": "Day 2 surge 1", "outlet": "CNBC",
+         "domain": "cnbc.test", "crawled_at": 20261223080000, "description": "Reaction 1."},
+        {"url": "https://reuters.test/d", "title": "Day 2 surge 2", "outlet": "Reuters",
+         "domain": "reuters.test", "crawled_at": 20261223120000, "description": "Reaction 2."},
+        {"url": "https://bbc.test/e", "title": "Day 2 surge 3", "outlet": "BBC",
+         "domain": "bbc.test", "crawled_at": 20261223160000, "description": "Reaction 3."},
+    ]
+    a = ec.build_timeline_analytics(
+        members, rep_url="https://reuters.test/a",
+        first_seen=20261221013100, latest_seen=20261223160000,
+    )
+    assert a["unique_outlets"] == 4
+    assert a["span_text"] == "2d 14h span"
+    assert len(a["days"]) == 2
+    assert a["days"][0]["is_first_day"] is True
+    assert a["days"][1]["is_peak_day"] is True
+    assert a["days"][1]["count"] == 3
+    assert a["milestones"]["origin"]["title"] == "First report"
+    assert a["milestones"]["latest"]["title"] == "Day 2 surge 3"
+
+    # 2. Briefing synthesis lookup from users.db
+    udb = sqlite3.connect(":memory:")
+    udb.row_factory = sqlite3.Row
+    udb.execute(
+        "CREATE TABLE briefing_cache (cache_key TEXT PRIMARY KEY, generated_at TEXT, sources_json TEXT, meta_json TEXT)"
+    )
+    udb.execute(
+        "INSERT INTO briefing_cache VALUES (?, ?, ?, ?)",
+        (
+            "now:ai-defense",
+            "2026-12-26 02:00:00",
+            json.dumps([{
+                "n": 1, "chosen": True, "cluster_id": "cl-mers", "event_url": "/event/cl-mers",
+                "link": "https://news.test/mers", "salience": 4, "uncertainty": "corroborated",
+                "temporal_display": "ONGOING · SINCE DEC 21", "event_date": "2026-12-21",
+                "event_date_evidence": "on Monday, Dec. 21", "new_fact": "New lab results shared.",
+            }]),
+            json.dumps({"payload": {"what_matters_now": [{
+                "id": 1, "headline": "MERS lab findings shared",
+                "what_happened": "China shared lab findings with WHO.",
+                "why_it_matters": "Helps assess transmission risk.",
+            }]}}),
+        ),
+    )
+    bctx = ec.load_briefing_context(udb, "cl-mers", {"https://news.test/mers"})
+    udb.close()
+    assert bctx is not None
+    assert bctx["what_happened"] == "China shared lab findings with WHO."
+    assert bctx["why_it_matters"] == "Helps assess transmission risk."
+    assert bctx["uncertainty_label"] == "Corroborated across outlets"
+    assert bctx["featured_views"][0]["name"] == "AI & Defense"
+
+    # 3. Optional primary record lookup from knowledge_graph.db
+    src_dir = tmp_path / "src"
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    _seed_sample_dbs(src_dir)
+    gd.build_graph(
+        out_dir, days=14, use_llm=False, source_data_dir=src_dir,
+        embed_fn=lambda texts: [[1.0, 0.0] if "mers" in t.lower() else [0.0, 1.0] for t in texts],
+    )
+    primaries = ec.load_primary_records(out_dir, "cl-mers")
+    assert len(primaries) == 1
+    assert primaries[0]["source_label"] == "WHO DON"
+    assert ec.load_primary_records(tmp_path / "nonexistent", "cl-mers") == []
+
+    # 4. Back-link resolution
+    assert ec.resolve_back_link(None, "http://localhost:8016/?view=ai-defense") == {
+        "href": "/?view=ai-defense", "label": "Back to AI & Defense"
+    }
+    assert ec.resolve_back_link(None, None) == {"href": "/", "label": "Back to Dashboard"}

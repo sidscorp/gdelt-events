@@ -1,109 +1,432 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=2">
-  <title>{% if cluster %}{{ cluster.title }}{% else %}Event not found{% endif %} — GDELT Monitor</title>
+{% extends "base.html" %}
+{% block title %}{% if cluster %}{{ cluster.title }}{% else %}Event not found{% endif %} — GDELT Monitor{% endblock %}
+{% block meta %}
   {% if cluster %}
   <link rel="canonical" href="{{ canonical }}">
   <meta property="og:type" content="article">
   <meta property="og:title" content="{{ cluster.title }}">
-  <meta property="og:description" content="{% if social %}{{ social.topic_name }} · {{ social.source_count }} sources. {{ social.explanation }}{% else %}{{ cluster.size }} article{{ '' if cluster.size == 1 else 's' }} — {{ cluster.first_seen }} to {{ cluster.latest_seen }}.{% endif %}">
+  <meta property="og:description" content="{% if briefing_ctx and briefing_ctx.what_happened %}{{ briefing_ctx.what_happened }}{% elif social %}{{ social.topic_name }} · {{ social.source_count }} sources. {{ social.explanation }}{% else %}{{ cluster.size }} article{{ '' if cluster.size == 1 else 's' }} across {{ cluster.unique_outlets }} outlet{{ '' if cluster.unique_outlets == 1 else 's' }} — {{ cluster.first_seen }} to {{ cluster.latest_seen }}.{% endif %}">
   <meta property="og:url" content="{{ canonical }}">
   <meta property="og:image" content="{{ og_image }}">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="{{ cluster.title }}">
-  <meta name="twitter:description" content="{% if social %}{{ social.topic_name }} · {{ social.source_count }} sources. {{ social.explanation }}{% else %}{{ cluster.size }} article{{ '' if cluster.size == 1 else 's' }}.{% endif %}">
+  <meta name="twitter:description" content="{% if briefing_ctx and briefing_ctx.what_happened %}{{ briefing_ctx.what_happened }}{% elif social %}{{ social.topic_name }} · {{ social.source_count }} sources. {{ social.explanation }}{% else %}{{ cluster.size }} article{{ '' if cluster.size == 1 else 's' }} — {{ cluster.first_seen }} to {{ cluster.latest_seen }}.{% endif %}">
   <meta name="twitter:image" content="{{ og_image }}">
   {% endif %}
-  <style>
-    :root {
-      --bg: #14110f; --panel: #1d1916; --border: #34302b;
-      --text: #e9e4dc; --muted: #9a928a; --accent: #d8a657; --link: #7daea3;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0; background: var(--bg); color: var(--text);
-      font-family: -apple-system, Segoe UI, Roboto, sans-serif;
-      line-height: 1.6; font-size: 15px;
-    }
-    .wrap { max-width: 760px; margin: 0 auto; padding: 1.5rem 1.1rem 4rem; }
-    a { color: var(--link); }
-    .back { font-size: 0.8rem; color: var(--muted); text-decoration: none; }
-    .back:hover { color: var(--text); }
-    .event-head { border-bottom: 1px solid var(--border); padding-bottom: 1rem; margin: 0.8rem 0 1.2rem; }
-    .badge {
-      display: inline-block; font-size: 0.72rem; text-transform: uppercase;
-      letter-spacing: 0.05em; color: var(--accent); border: 1px solid var(--accent);
-      border-radius: 3px; padding: 0.1rem 0.45rem; margin-bottom: 0.6rem;
-    }
-    h1 { font-size: 1.5rem; line-height: 1.3; margin: 0.2rem 0 0.5rem; }
-    .meta { color: var(--muted); font-size: 0.82rem; }
-    .rep-link { display: inline-block; margin-top: 0.5rem; font-size: 0.9rem; }
-    .event-img { max-width: 100%; border-radius: 6px; margin: 0.9rem 0; border: 1px solid var(--border); }
-    .signal-note { background: var(--panel); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 5px; padding: 0.8rem 0.9rem; margin: 1rem 0; }
-    .signal-note-label { color: var(--accent); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
-    .signal-note p { margin: 0.3rem 0 0; }
-    .signal-disclosure { color: var(--muted); font-size: 0.74rem; margin-top: 0.35rem; }
-    .variants-title { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 1.4rem 0 0.5rem; }
-    ul.variants { list-style: none; margin: 0; padding: 0; }
-    li.variant { padding: 0.65rem 0; border-bottom: 1px solid var(--border); }
-    .v-outlet { color: var(--accent); font-size: 0.82rem; }
-    .v-when { color: var(--muted); font-size: 0.74rem; margin-left: 0.5rem; }
-    .v-title { display: block; margin-top: 0.15rem; }
-    .empty { color: var(--muted); text-align: center; margin-top: 3rem; }
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <a class="back" href="/">&larr; back to feed</a>
-    {% if not cluster %}
-      <div class="empty">{{ error or "Event not found." }}</div>
-    {% else %}
-      <div class="event-head">
-        <div class="badge">Event · {{ cluster.size }} article{{ '' if cluster.size == 1 else 's' }}</div>
-        <h1>{{ cluster.title }}</h1>
-        <div class="meta">
-          {% if cluster.first_seen == cluster.latest_seen %}
-            {{ cluster.first_seen }}
-          {% else %}
-            First seen {{ cluster.first_seen }} · latest {{ cluster.latest_seen }}
-          {% endif %}
+{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/event_detail.css?v=1">{% endblock %}
+{% block content %}
+<main class="ev-wrap">
+  <nav class="ev-topbar" aria-label="Breadcrumb">
+    <a class="ev-back" href="{{ (back_link.href if back_link else '/') }}">&larr; {{ (back_link.label if back_link else 'Back to Dashboard') }}</a>
+    <a class="ev-brand" href="/">GDELT Monitor</a>
+  </nav>
+
+  {% if not cluster %}
+    <div class="ev-empty">
+      <p>{{ error or "Event not found." }}</p>
+      <p style="margin-top:.75rem;"><a href="/">Return to dashboard</a></p>
+    </div>
+  {% else %}
+    <header class="ev-head">
+      <div class="ev-head-grid">
+        <div>
+          <div class="ev-eyebrow">
+            {% if briefing_ctx and briefing_ctx.temporal_display %}
+              <span class="ev-pill ev-pill-brand">{{ briefing_ctx.temporal_display }}</span>
+            {% else %}
+              <span class="ev-pill ev-pill-brand">Event Storyline</span>
+            {% endif %}
+            {% if briefing_ctx and briefing_ctx.uncertainty_label %}
+              <span class="ev-pill">{{ briefing_ctx.uncertainty_label }}</span>
+            {% endif %}
+            {% if primary_records %}
+              <span class="ev-pill ev-pill-primary">{{ primary_records|length }} Official Record{{ '' if primary_records|length == 1 else 's' }}</span>
+            {% endif %}
+            {% if archived %}
+              <span class="ev-pill">Archived Snapshot</span>
+            {% endif %}
+          </div>
+          <h1 class="ev-title">{{ cluster.title }}</h1>
         </div>
-        {% if cluster.rep_url %}
-          <a class="rep-link" href="{{ cluster.rep_url }}" target="_blank" rel="noopener">Read the lead story &rarr;</a>
+        {% if cluster.image %}
+          <img class="ev-thumb" src="{{ cluster.image }}" alt="" loading="lazy" width="184" height="115">
         {% endif %}
       </div>
-      {% if social %}
-      <div class="signal-note">
-        <div class="signal-note-label">{{ social.topic_name }} signal</div>
+
+      <div class="ev-metrics" aria-label="Coverage statistics">
+        <div>
+          <span class="ev-metric-label">Coverage</span>
+          <span class="ev-metric-val">{{ cluster.size }} article{{ '' if cluster.size == 1 else 's' }}</span>
+          <span class="ev-metric-sub">{{ cluster.unique_outlets }} distinct outlet{{ '' if cluster.unique_outlets == 1 else 's' }}</span>
+        </div>
+        <div>
+          <span class="ev-metric-label">Duration</span>
+          <span class="ev-metric-val">{{ cluster.span_text or 'Single crawl' }}</span>
+          <span class="ev-metric-sub">{{ cluster.days|length }} calendar day{{ '' if cluster.days|length == 1 else 's' }}</span>
+        </div>
+        <div>
+          <span class="ev-metric-label">First tracked</span>
+          <span class="ev-metric-val">
+            {% if cluster.first_seen_iso %}
+              <time datetime="{{ cluster.first_seen_iso }}" data-local-time>{{ cluster.first_seen }}</time>
+            {% else %}
+              {{ cluster.first_seen or '—' }}
+            {% endif %}
+          </span>
+          {% if briefing_ctx and briefing_ctx.event_date %}
+            <span class="ev-metric-sub">Event date: {{ briefing_ctx.event_date }}</span>
+          {% endif %}
+        </div>
+        <div>
+          <span class="ev-metric-label">Latest report</span>
+          <span class="ev-metric-val">
+            {% if cluster.latest_seen_iso %}
+              <time datetime="{{ cluster.latest_seen_iso }}" data-local-time>{{ cluster.latest_seen }}</time>
+            {% else %}
+              {{ cluster.latest_seen or '—' }}
+            {% endif %}
+          </span>
+          {% if cluster.shown_count < cluster.size %}
+            <span class="ev-metric-sub">Showing {{ cluster.shown_count }} of {{ cluster.size }}</span>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="ev-actions-row">
+        {% if cluster.rep_url %}
+          <a class="ev-lead-btn" href="{{ cluster.rep_url }}" target="_blank" rel="noopener">Read lead report &rarr;</a>
+        {% endif %}
+        {% if cluster.topics %}
+          <div class="ev-topics" aria-label="Related topics">
+            {% for t in cluster.topics %}
+              <a class="ev-topic-chip" href="/?view={{ t.id }}">{{ t.name }}</a>
+            {% endfor %}
+          </div>
+        {% endif %}
+      </div>
+    </header>
+
+    {% if briefing_ctx and (briefing_ctx.what_happened or briefing_ctx.why_it_matters) %}
+    <section class="ev-card ev-card-briefing" aria-labelledby="briefing-heading">
+      <h2 id="briefing-heading" class="ev-section-kicker">Briefing Synthesis</h2>
+      <div class="ev-briefing-prose">
+        {% if briefing_ctx.what_happened %}
+          <p>{{ briefing_ctx.what_happened }}</p>
+        {% endif %}
+        {% if briefing_ctx.why_it_matters %}
+          <p class="ev-briefing-why"><strong>Why it matters:</strong> {{ briefing_ctx.why_it_matters }}</p>
+        {% endif %}
+        {% if briefing_ctx.material_change %}
+          <p class="ev-briefing-change"><strong>Latest change:</strong> {{ briefing_ctx.material_change }}</p>
+        {% endif %}
+      </div>
+      <div class="ev-card-foot">
+        <span>From <a href="{{ briefing_ctx.view_href }}">{{ briefing_ctx.view_name }}</a> briefing</span>
+        {% if briefing_ctx.salience %}<span>Salience {{ briefing_ctx.salience }}/5</span>{% endif %}
+        {% if briefing_ctx.event_date_evidence %}<span>Date evidence: &ldquo;{{ briefing_ctx.event_date_evidence }}&rdquo;</span>{% endif %}
+        {% if briefing_ctx.featured_views and briefing_ctx.featured_views|length > 1 %}
+          <span>Also featured in:
+            {% for fv in briefing_ctx.featured_views %}
+              {% if fv.name != briefing_ctx.view_name %}
+                <a href="{{ fv.href }}">{{ fv.name }}</a>{% if not loop.last %}, {% endif %}
+              {% endif %}
+            {% endfor %}
+          </span>
+        {% endif %}
+      </div>
+    </section>
+    {% endif %}
+
+    {% if social %}
+    <section class="ev-card ev-card-briefing" aria-labelledby="signal-heading">
+      <h2 id="signal-heading" class="ev-section-kicker">{{ social.topic_name }} Published Signal</h2>
+      <div class="ev-briefing-prose">
         <p>{{ social.explanation }}</p>
-        <div class="signal-disclosure">
+      </div>
+      <div class="ev-card-foot">
+        <span>
           {% if social.explanation_kind == 'generated' %}AI-assisted summary checked against excerpts from the reporting.
           {% elif social.explanation_kind == 'edited' %}Edited summary of the reporting.
           {% else %}Summary based on the coverage data.{% endif %}
-          This describes news coverage only. It makes no forecast or recommendation.
-        </div>
+          Describes news coverage only; no forecast or recommendation.
+        </span>
       </div>
-      {% endif %}
-      {% if archived %}<p class="meta">Showing the reporting saved for this published signal.</p>{% endif %}
-      {% if cluster.image %}<img class="event-img" src="{{ cluster.image }}" alt="" loading="lazy">{% endif %}
+    </section>
+    {% endif %}
 
-      <div class="variants-title">Showing {{ cluster.members|length }} of {{ cluster.size }} article{{ '' if cluster.size == 1 else 's' }}</div>
-      <ul class="variants">
-        {% for m in cluster.members %}
-          <li class="variant">
-            <span class="v-outlet">{{ m.outlet or m.domain or "source" }}</span>
-            {% if m.when %}<span class="v-when">{{ m.when }}</span>{% endif %}
-            <a class="v-title" href="{{ m.url }}" target="_blank" rel="noopener">{{ m.title or m.url }}</a>
-          </li>
+    {% if primary_records %}
+    <section class="ev-card ev-card-primary" aria-labelledby="primary-heading">
+      <h2 id="primary-heading" class="ev-section-kicker">Authoritative Official Record{{ '' if primary_records|length == 1 else 's' }}</h2>
+      <ul class="ev-primary-list">
+        {% for pr in primary_records %}
+        <li class="ev-primary-item">
+          <a href="{{ pr.url }}" target="_blank" rel="noopener">{{ pr.title }}</a>
+          <div class="ev-primary-meta">
+            <strong>{{ pr.source_label }}</strong>
+            {% if pr.published_date %} · Published {{ pr.published_date }}{% endif %}
+            {% if pr.timing_note %} · {{ pr.timing_note }}{% endif %}
+            {% if pr.severity %} · {{ pr.severity|upper }}{% endif %}
+          </div>
+          {% if pr.summary %}<p class="ev-primary-summary">{{ pr.summary[:260] }}{% if pr.summary|length > 260 %}&hellip;{% endif %}</p>{% endif %}
+          {% if pr.rationale %}<div class="ev-primary-meta">Match basis: {{ pr.rationale }}</div>{% endif %}
+        </li>
         {% endfor %}
       </ul>
-      <div style="margin-top:2rem; font-size:0.78rem; color:var(--muted);">
-        Free, self-funded news monitoring — <a href="https://ko-fi.com/gdeltmonitor" target="_blank" rel="noopener">tip jar</a>
-      </div>
+    </section>
     {% endif %}
-  </div>
-</body>
-</html>
+
+    {% if cluster.days|length > 1 or cluster.milestones.origin %}
+    <section class="ev-arc-grid" aria-label="Coverage trajectory and milestones">
+      <div class="ev-panel">
+        <h2>Coverage by Day (UTC)</h2>
+        <div class="ev-bars" role="list" aria-label="Daily article count">
+          {% for d in cluster.days %}
+            <a class="ev-bar-col{% if d.is_peak_day %} is-peak{% endif %}{% if d.is_first_day %} is-first{% endif %}"
+               href="#day-{{ d.date_iso }}"
+               role="listitem"
+               title="{{ d.label }}: {{ d.count }} article{{ '' if d.count == 1 else 's' }} — jump to day">
+              <span class="ev-bar-count">{{ d.count }}</span>
+              <span class="ev-bar-fill" style="height: {{ d.bar_pct }}%;"></span>
+              <span class="ev-bar-label">{{ d.short_label }}</span>
+            </a>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="ev-panel">
+        <h2>Story Milestones</h2>
+        <ul class="ev-milestones">
+          {% if cluster.milestones.origin %}
+            {% set o = cluster.milestones.origin %}
+            <li class="ev-ms-item ms-origin">
+              <span class="ev-ms-kicker">First tracked · {{ o.when }}</span>
+              <a href="{{ o.url }}" target="_blank" rel="noopener">{{ o.title }}</a>
+              <span class="ev-ms-sub">{{ o.outlet }}</span>
+            </li>
+          {% endif %}
+          {% if cluster.milestones.peak_day %}
+            {% set p = cluster.milestones.peak_day %}
+            <li class="ev-ms-item ms-peak">
+              <span class="ev-ms-kicker">Peak coverage day</span>
+              <a href="#day-{{ p.date_iso }}">{{ p.label }} — {{ p.count }} article{{ '' if p.count == 1 else 's' }}</a>
+              <span class="ev-ms-sub">{{ p.outlet_preview }}</span>
+            </li>
+          {% endif %}
+          {% if cluster.milestones.latest %}
+            {% set l = cluster.milestones.latest %}
+            <li class="ev-ms-item">
+              <span class="ev-ms-kicker">Most recent · {{ l.when }}</span>
+              <a href="{{ l.url }}" target="_blank" rel="noopener">{{ l.title }}</a>
+              <span class="ev-ms-sub">{{ l.outlet }}</span>
+            </li>
+          {% endif %}
+        </ul>
+      </div>
+    </section>
+    {% endif %}
+
+    {% if cluster.top_outlets|length > 1 %}
+    <div class="ev-outlets-bar" role="group" aria-label="Filter coverage by outlet">
+      <span class="ev-outlets-label">Outlets:</span>
+      {% for o in cluster.top_outlets %}
+        <button type="button" class="ev-outlet-chip" data-outlet-filter="{{ o.name }}" aria-pressed="false">
+          {{ o.name }}<strong>{{ o.count }}</strong>
+        </button>
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <section id="timelineSection" aria-labelledby="timeline-heading">
+      <div class="ev-timeline-head">
+        <h2 id="timeline-heading">Coverage Timeline ({{ cluster.shown_count }}{% if cluster.shown_count < cluster.size %} of {{ cluster.size }}{% endif %} article{{ '' if cluster.size == 1 else 's' }})</h2>
+        <div class="ev-controls">
+          <div class="ev-seg" role="group" aria-label="Timeline sort order">
+            <button type="button" id="sortChronoBtn" aria-pressed="true">First &rarr; Latest</button>
+            <button type="button" id="sortLatestBtn" aria-pressed="false">Latest first</button>
+          </div>
+          {% if cluster.days|length > 1 %}
+            <button type="button" id="toggleAllDaysBtn" class="ev-btn-ghost" aria-expanded="false">Expand all</button>
+          {% endif %}
+          {% if cluster.shown_count >= 5 %}
+            <input type="search" id="evFilterInput" class="ev-filter-input" placeholder="Filter outlets or headlines…" aria-label="Filter articles by outlet or keyword">
+          {% endif %}
+        </div>
+      </div>
+      <div id="evFilterStatus" class="ev-filter-status" hidden></div>
+
+      <div id="evDaysContainer" class="ev-days">
+        {% for d in cluster.days %}
+        <details class="ev-day" id="day-{{ d.date_iso }}" data-day-index="{{ loop.index0 }}" {% if d.default_open %}open{% endif %}>
+          <summary>
+            <span class="ev-day-date">{{ d.label }}</span>
+            <span class="ev-day-count" data-day-count="{{ d.count }}">{{ d.count }} article{{ '' if d.count == 1 else 's' }}</span>
+            {% if d.is_first_day and cluster.days|length > 1 %}<span class="ev-day-tag ev-day-tag-origin">First broke</span>{% endif %}
+            {% if d.is_peak_day %}<span class="ev-day-tag">Peak</span>{% endif %}
+            {% if d.is_latest_day and cluster.days|length > 1 %}<span class="ev-day-tag">Latest</span>{% endif %}
+            <span class="ev-day-preview">{{ d.outlet_preview }}</span>
+          </summary>
+          <ul class="ev-art-list">
+            {% for m in d.articles %}
+            <li class="ev-art{% if m.is_origin %} is-origin{% endif %}{% if m.is_rep %} is-rep{% endif %}"
+                data-art-order="{{ loop.index0 }}"
+                data-outlet="{{ m.outlet|lower }}"
+                data-search="{{ (m.outlet ~ ' ' ~ m.title ~ ' ' ~ m.description)|lower }}">
+              <div class="ev-art-meta">
+                <span class="ev-art-outlet">{{ m.outlet }}</span>
+                {% if m.iso %}
+                  <time class="ev-art-time" datetime="{{ m.iso }}" data-local-short>{{ m.when_short }}</time>
+                {% elif m.when %}
+                  <span class="ev-art-time">{{ m.when }}</span>
+                {% endif %}
+                {% if m.is_origin %}<span class="ev-art-badge">Earliest tracked</span>{% endif %}
+                {% if m.is_rep %}<span class="ev-art-badge">Lead story</span>{% endif %}
+              </div>
+              <a class="ev-art-title" href="{{ m.url }}" target="_blank" rel="noopener">{{ m.title }}</a>
+              {% if m.description %}<p class="ev-art-desc">{{ m.description }}</p>{% endif %}
+            </li>
+            {% endfor %}
+          </ul>
+        </details>
+        {% endfor %}
+      </div>
+    </section>
+
+    <footer class="ev-footer">
+      <span>Event ID: <code>{{ cluster.id }}</code></span>
+      <span>Free, self-funded news monitoring — <a href="https://ko-fi.com/gdeltmonitor" target="_blank" rel="noopener">tip jar</a></span>
+    </footer>
+  {% endif %}
+</main>
+{% endblock %}
+
+{% block scripts %}
+{% if cluster %}
+<script>
+(function () {
+  // 1. Add local-timezone hover hints on <time> elements without causing layout shift
+  document.querySelectorAll('time[datetime]').forEach(function (el) {
+    var d = new Date(el.getAttribute('datetime'));
+    if (!isNaN(d.getTime())) {
+      el.title = 'Local time: ' + d.toLocaleString(undefined, {
+        month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit'
+      });
+    }
+  });
+
+  var container = document.getElementById('evDaysContainer');
+  if (!container) return;
+
+  var sortChronoBtn = document.getElementById('sortChronoBtn');
+  var sortLatestBtn = document.getElementById('sortLatestBtn');
+  var toggleAllBtn = document.getElementById('toggleAllDaysBtn');
+  var filterInput = document.getElementById('evFilterInput');
+  var filterStatus = document.getElementById('evFilterStatus');
+  var outletChips = Array.prototype.slice.call(document.querySelectorAll('[data-outlet-filter]'));
+
+  // 2. Chronological (First -> Latest) vs Latest-first toggle
+  function setOrder(latestFirst) {
+    var days = Array.prototype.slice.call(container.querySelectorAll(':scope > details.ev-day'));
+    days.sort(function (a, b) {
+      var ia = parseInt(a.dataset.dayIndex, 10);
+      var ib = parseInt(b.dataset.dayIndex, 10);
+      return latestFirst ? (ib - ia) : (ia - ib);
+    });
+    days.forEach(function (day) {
+      container.appendChild(day);
+      var ul = day.querySelector('.ev-art-list');
+      if (!ul) return;
+      var items = Array.prototype.slice.call(ul.querySelectorAll(':scope > li.ev-art'));
+      items.sort(function (a, b) {
+        var ia = parseInt(a.dataset.artOrder, 10);
+        var ib = parseInt(b.dataset.artOrder, 10);
+        return latestFirst ? (ib - ia) : (ia - ib);
+      });
+      items.forEach(function (li) { ul.appendChild(li); });
+    });
+    if (sortChronoBtn) sortChronoBtn.setAttribute('aria-pressed', String(!latestFirst));
+    if (sortLatestBtn) sortLatestBtn.setAttribute('aria-pressed', String(latestFirst));
+  }
+  if (sortChronoBtn) sortChronoBtn.addEventListener('click', function () { setOrder(false); });
+  if (sortLatestBtn) sortLatestBtn.addEventListener('click', function () { setOrder(true); });
+
+  // 3. Expand / Collapse all days (keeps aria-expanded synced per accessible disclosure pattern)
+  function syncToggleAll() {
+    if (!toggleAllBtn) return;
+    var days = Array.prototype.slice.call(container.querySelectorAll(':scope > details.ev-day:not([hidden])'));
+    var allOpen = days.length > 0 && days.every(function (d) { return d.open; });
+    toggleAllBtn.setAttribute('aria-expanded', String(allOpen));
+    toggleAllBtn.textContent = allOpen ? 'Collapse all' : 'Expand all';
+  }
+  if (toggleAllBtn) {
+    syncToggleAll();
+    toggleAllBtn.addEventListener('click', function () {
+      var expand = toggleAllBtn.getAttribute('aria-expanded') !== 'true';
+      container.querySelectorAll(':scope > details.ev-day:not([hidden])').forEach(function (d) { d.open = expand; });
+      syncToggleAll();
+    });
+    container.addEventListener('toggle', function (e) {
+      if (e.target && e.target.matches('details.ev-day')) syncToggleAll();
+    }, true);
+  }
+
+  // Open target day automatically when clicking a bar chart or peak milestone anchor
+  document.querySelectorAll('a[href^="#day-"]').forEach(function (a) {
+    a.addEventListener('click', function () {
+      var target = document.querySelector(a.getAttribute('href'));
+      if (target && target.tagName === 'DETAILS') target.open = true;
+    });
+  });
+
+  // 4. Instant outlet chip & keyword filter
+  var activeOutlet = '';
+  function applyFilter() {
+    var q = filterInput ? filterInput.value.trim().toLowerCase() : '';
+    var shown = 0, total = 0;
+    container.querySelectorAll(':scope > details.ev-day').forEach(function (day) {
+      var dayShown = 0;
+      day.querySelectorAll(':scope > .ev-art-list > li.ev-art').forEach(function (li) {
+        total++;
+        var okOutlet = !activeOutlet || li.dataset.outlet === activeOutlet;
+        var okText = !q || (li.dataset.search || '').indexOf(q) !== -1;
+        var vis = okOutlet && okText;
+        li.hidden = !vis;
+        if (vis) { shown++; dayShown++; }
+      });
+      day.hidden = dayShown === 0;
+      if ((activeOutlet || q) && dayShown > 0) day.open = true;
+      var cntEl = day.querySelector('[data-day-count]');
+      if (cntEl) {
+        var orig = parseInt(cntEl.dataset.dayCount, 10);
+        cntEl.textContent = (activeOutlet || q)
+          ? (dayShown + ' of ' + orig + ' article' + (orig === 1 ? '' : 's'))
+          : (orig + ' article' + (orig === 1 ? '' : 's'));
+      }
+    });
+    if (filterStatus) {
+      if (activeOutlet || q) {
+        filterStatus.hidden = false;
+        filterStatus.textContent = 'Showing ' + shown + ' of ' + total + ' articles' +
+          (activeOutlet ? ' from ' + activeOutlet : '') + (q ? ' matching "' + q + '"' : '') + '.';
+      } else {
+        filterStatus.hidden = true;
+      }
+    }
+    syncToggleAll();
+  }
+
+  if (filterInput) filterInput.addEventListener('input', applyFilter);
+  outletChips.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var val = (btn.dataset.outletFilter || '').toLowerCase();
+      activeOutlet = (activeOutlet === val) ? '' : val;
+      outletChips.forEach(function (b) {
+        b.setAttribute('aria-pressed', String((b.dataset.outletFilter || '').toLowerCase() === activeOutlet));
+      });
+      applyFilter();
+    });
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,454 @@
+"""Enriched context loader for /event/<cluster_id>.
+
+Assembles everything needed for the Tufte event intelligence page with zero
+extra LLM calls:
+  * DuckDB cluster metadata, member descriptions (from gal_recent), and topic
+    pills (from article_tags -> VIEWS)
+  * Deterministic coverage analytics: span, outlet diversity, daily volume
+    histogram, chronological day buckets, and origin/peak/latest milestones
+  * Verified briefing synthesis from users.db briefing_cache (what_happened,
+    why_it_matters, salience, uncertainty, temporal status, featured views)
+  * Optional authoritative primary records from data/knowledge_graph.db when
+    present and matched to this cluster (gracefully omitted otherwise)
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from views import VIEWS, find_view
+
+UNCERTAINTY_LABELS = {
+    "corroborated": "Corroborated across outlets",
+    "single_source": "Single-outlet report",
+    "party_claim": "Attributed party claim",
+    "disputed": "Disputed reporting",
+}
+
+_CAT_TO_VIEW = {
+    v["tag_category"]: {"id": v["id"], "name": v["name"]}
+    for v in VIEWS
+    if v.get("tag_category")
+}
+
+
+def _parse_ts(ts) -> datetime | None:
+    if not ts:
+        return None
+    s = str(ts).strip()
+    if s.isdigit():
+        s = s.zfill(14)[:14]
+        try:
+            return datetime(
+                int(s[0:4]), int(s[4:6]), int(s[6:8]),
+                int(s[8:10]), int(s[10:12]), int(s[12:14]),
+            )
+        except ValueError:
+            return None
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def _fmt_utc_full(dt: datetime | None) -> str:
+    if dt is None:
+        return ""
+    return f"{dt.strftime('%b')} {dt.day}, {dt.year} · {dt.strftime('%H:%M')} UTC"
+
+
+def _fmt_day_label(dt: datetime) -> str:
+    return f"{dt.strftime('%a, %b')} {dt.day}"
+
+
+def _fmt_day_short(dt: datetime) -> str:
+    return f"{dt.strftime('%b')} {dt.day}"
+
+
+def _fmt_span(first_dt: datetime | None, latest_dt: datetime | None) -> str:
+    if not first_dt or not latest_dt:
+        return ""
+    secs = max(0, int((latest_dt - first_dt).total_seconds()))
+    if secs < 600:
+        return "Single snapshot"
+    hours = secs // 3600
+    mins = (secs % 3600) // 60
+    if hours < 1:
+        return f"{mins}m span"
+    if hours < 24:
+        return f"{hours}h {mins}m span" if mins else f"{hours}h span"
+    days = hours // 24
+    rem_h = hours % 24
+    return f"{days}d {rem_h}h span" if rem_h else f"{days}d span"
+
+
+def _clean_outlet(member: dict) -> str:
+    outlet = (member.get("outlet") or "").strip()
+    dom = (member.get("domain") or "").strip().lower()
+    if outlet and outlet.lower() not in ("unknown", "source"):
+        return outlet
+    if dom:
+        return dom.removeprefix("www.")
+    url = member.get("url") or ""
+    host = urlparse(url).netloc.lower().removeprefix("www.")
+    return host or "Source"
+
+
+def resolve_back_link(from_view: str | None = None, referrer: str | None = None) -> dict:
+    """Return a safe back link preserving the view the reader came from."""
+    vid = (from_view or "").strip()
+    if not vid and referrer:
+        try:
+            parsed = urlparse(referrer)
+            qs = parse_qs(parsed.query)
+            vid = (qs.get("view") or [""])[0].strip()
+        except Exception:
+            vid = ""
+    if vid:
+        v = find_view(vid)
+        if v:
+            return {"href": f"/?view={v['id']}", "label": f"Back to {v['name']}"}
+    return {"href": "/", "label": "Back to Dashboard"}
+
+
+def enrich_members_and_topics(
+    con, cluster_id: str, members: list[dict]
+) -> tuple[list[dict], list[dict]]:
+    """Attach gal_recent descriptions and article_tags topics using an open DuckDB con."""
+    if con is None:
+        return members, []
+
+    # 1. Enrich descriptions from gal_recent (best effort; aged-out rows simply stay empty)
+    urls = list(dict.fromkeys(m.get("url") for m in members if m.get("url")))[:150]
+    desc_by_url: dict[str, str] = {}
+    if urls:
+        try:
+            ph = ",".join("?" for _ in urls)
+            rows = con.execute(
+                f"SELECT url, description FROM gal_recent WHERE url IN ({ph}) AND description IS NOT NULL",
+                urls,
+            ).fetchall()
+            for u, d in rows:
+                if u and d and u not in desc_by_url:
+                    desc_by_url[u] = " ".join(str(d).split())[:260]
+        except Exception:
+            pass
+    for m in members:
+        if not m.get("description") and m.get("url") in desc_by_url:
+            m["description"] = desc_by_url[m["url"]]
+
+    # 2. Topic pills from article_tags
+    topics: list[dict] = []
+    try:
+        t_rows = con.execute(
+            """
+            SELECT t.category, count(DISTINCT t.article_id) AS n
+            FROM article_tags t
+            JOIN cluster_members m ON m.article_url = t.article_id
+            WHERE m.cluster_id = ? AND t.source_type = 'gal'
+            GROUP BY t.category
+            ORDER BY n DESC
+            LIMIT 8
+            """,
+            [cluster_id],
+        ).fetchall()
+        for cat, _n in t_rows:
+            v = _CAT_TO_VIEW.get(cat)
+            if v:
+                topics.append(v)
+    except Exception:
+        pass
+    return members, topics
+
+
+def build_timeline_analytics(
+    members: list[dict], *, rep_url: str | None = None, first_seen=None, latest_seen=None
+) -> dict:
+    """Group members chronologically by UTC day and compute coverage stats & milestones."""
+    # Deduplicate by URL while preserving richest record
+    deduped: list[dict] = []
+    seen_urls: set[str] = set()
+    for raw in members:
+        if not isinstance(raw, dict):
+            continue
+        url = (raw.get("url") or "").strip()
+        if not url or not url.startswith(("https://", "http://")):
+            continue
+        if url in seen_urls:
+            continue
+        seen_urls.add(url)
+        dt = _parse_ts(raw.get("crawled_at"))
+        outlet = _clean_outlet(raw)
+        dom = (raw.get("domain") or urlparse(url).netloc or "").lower().removeprefix("www.")
+        deduped.append({
+            "url": url,
+            "title": (raw.get("title") or url).strip(),
+            "description": (raw.get("description") or "").strip(),
+            "outlet": outlet,
+            "domain": dom,
+            "crawled_at": raw.get("crawled_at") or 0,
+            "dt": dt,
+            "iso": dt.strftime("%Y-%m-%dT%H:%M:%SZ") if dt else "",
+            "when": _fmt_utc_full(dt),
+            "when_short": dt.strftime("%H:%M UTC") if dt else "",
+            "day_key": dt.strftime("%Y-%m-%d") if dt else "undated",
+            "is_rep": bool(rep_url and url == rep_url),
+            "is_origin": False,
+        })
+
+    # Chronological sort (oldest -> newest)
+    chrono = sorted(deduped, key=lambda m: (m["crawled_at"] or 0, m["url"]))
+    if chrono:
+        chrono[0]["is_origin"] = True
+
+    first_dt = _parse_ts(first_seen) or (chrono[0]["dt"] if chrono else None)
+    latest_dt = _parse_ts(latest_seen) or (chrono[-1]["dt"] if chrono else None)
+
+    outlet_counts = Counter(m["outlet"] for m in chrono)
+    top_outlets = [
+        {"name": name, "count": cnt}
+        for name, cnt in outlet_counts.most_common(10)
+    ]
+
+    # Group by UTC day
+    buckets: dict[str, list[dict]] = {}
+    for m in chrono:
+        buckets.setdefault(m["day_key"], []).append(m)
+
+    day_keys = sorted(k for k in buckets if k != "undated")
+    if "undated" in buckets:
+        day_keys.append("undated")
+
+    max_day_count = max((len(buckets[k]) for k in day_keys), default=1) or 1
+    peak_key = max(
+        (k for k in day_keys if k != "undated"),
+        key=lambda k: (len(buckets[k]), k),
+        default=None,
+    )
+
+    days: list[dict] = []
+    total_articles = len(chrono)
+    for idx, k in enumerate(day_keys):
+        arts = buckets[k]
+        dt_day = datetime.strptime(k, "%Y-%m-%d") if k != "undated" else None
+        is_first = idx == 0
+        is_latest = idx == len(day_keys) - 1
+        is_peak = (k == peak_key) and len(day_keys) >= 2
+        day_outlets = list(dict.fromkeys(a["outlet"] for a in arts))
+        preview = ", ".join(day_outlets[:4])
+        if len(day_outlets) > 4:
+            preview += f" +{len(day_outlets) - 4} more"
+        days.append({
+            "date_iso": k,
+            "label": _fmt_day_label(dt_day) if dt_day else "Undated",
+            "short_label": _fmt_day_short(dt_day) if dt_day else "—",
+            "count": len(arts),
+            "bar_pct": max(10, int(round((len(arts) / max_day_count) * 100))),
+            "is_first_day": is_first,
+            "is_latest_day": is_latest,
+            "is_peak_day": is_peak,
+            "outlet_preview": preview,
+            "default_open": bool(total_articles <= 24 or is_first or is_latest or is_peak),
+            "articles": arts,
+        })
+
+    milestones = {
+        "origin": chrono[0] if chrono else None,
+        "latest": chrono[-1] if len(chrono) > 1 else None,
+        "peak_day": next((d for d in days if d["is_peak_day"]), None),
+    }
+
+    return {
+        "members_chrono": chrono,
+        "members_latest": list(reversed(chrono)),
+        "days": days,
+        "unique_outlets": len(outlet_counts),
+        "top_outlets": top_outlets,
+        "span_text": _fmt_span(first_dt, latest_dt),
+        "first_seen_fmt": _fmt_utc_full(first_dt),
+        "latest_seen_fmt": _fmt_utc_full(latest_dt),
+        "first_seen_iso": first_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if first_dt else "",
+        "latest_seen_iso": latest_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if latest_dt else "",
+        "milestones": milestones,
+    }
+
+
+def load_briefing_context(
+    user_db: sqlite3.Connection | None,
+    cluster_id: str,
+    member_urls: set[str] | None = None,
+) -> dict | None:
+    """Pull verified briefing synthesis for this cluster from briefing_cache (0 LLM calls)."""
+    if user_db is None:
+        return None
+    urls = member_urls or set()
+    event_path = f"/event/{cluster_id}"
+    try:
+        rows = user_db.execute(
+            """
+            SELECT cache_key, generated_at, sources_json, meta_json
+            FROM briefing_cache
+            WHERE cache_key LIKE 'now:%'
+            ORDER BY generated_at DESC
+            """
+        ).fetchall()
+    except Exception:
+        return None
+
+    featured_views: list[dict] = []
+    best_synthesis: dict | None = None
+
+    for row in rows:
+        cache_key = row["cache_key"] if isinstance(row, sqlite3.Row) else row[0]
+        gen_at = row["generated_at"] if isinstance(row, sqlite3.Row) else row[1]
+        s_raw = row["sources_json"] if isinstance(row, sqlite3.Row) else row[2]
+        m_raw = row["meta_json"] if isinstance(row, sqlite3.Row) else row[3]
+        try:
+            sources = json.loads(s_raw or "[]")
+        except Exception:
+            continue
+        matched_src = None
+        for s in sources:
+            if not isinstance(s, dict) or not s.get("chosen"):
+                continue
+            if (
+                s.get("cluster_id") == cluster_id
+                or s.get("event_url") == event_path
+                or (s.get("link") and s.get("link") in urls)
+            ):
+                matched_src = s
+                break
+        if matched_src is None:
+            continue
+
+        vid = cache_key.split(":", 1)[1] if ":" in cache_key else ""
+        if vid == "_all":
+            v_info = {"id": "", "name": "Global News", "href": "/", "generated_at": gen_at}
+        else:
+            v = find_view(vid)
+            v_info = {
+                "id": vid,
+                "name": v["name"] if v else vid,
+                "href": f"/?view={vid}",
+                "generated_at": gen_at,
+            }
+        if not any(x["id"] == v_info["id"] for x in featured_views):
+            featured_views.append(v_info)
+
+        if best_synthesis is None:
+            try:
+                meta = json.loads(m_raw or "{}")
+            except Exception:
+                meta = {}
+            payload = (meta.get("payload") or {}) if isinstance(meta, dict) else {}
+            wm = None
+            for item in payload.get("what_matters_now") or []:
+                if isinstance(item, dict) and item.get("id") == matched_src.get("n"):
+                    wm = item
+                    break
+            unc = (matched_src.get("uncertainty") or "").strip().lower()
+            best_synthesis = {
+                "view_name": v_info["name"],
+                "view_href": v_info["href"],
+                "generated_at": gen_at,
+                "headline": (wm or {}).get("headline") or matched_src.get("title") or "",
+                "what_happened": (wm or {}).get("what_happened") or "",
+                "why_it_matters": (wm or {}).get("why_it_matters") or "",
+                "salience": matched_src.get("salience"),
+                "uncertainty": unc,
+                "uncertainty_label": UNCERTAINTY_LABELS.get(unc, ""),
+                "temporal_display": matched_src.get("temporal_display") or "",
+                "temporal_tooltip": matched_src.get("temporal_tooltip") or "",
+                "event_date": matched_src.get("event_date"),
+                "event_date_evidence": matched_src.get("event_date_evidence"),
+                "material_change": matched_src.get("new_fact"),
+            }
+
+    if not best_synthesis and not featured_views:
+        return None
+    result = best_synthesis or {}
+    result["featured_views"] = featured_views
+    return result
+
+
+def load_primary_records(data_dir: Path | None, cluster_id: str) -> list[dict]:
+    """Optional graph hook: return linked official records from knowledge_graph.db if present."""
+    if data_dir is None:
+        return []
+    kg_path = Path(data_dir) / "knowledge_graph.db"
+    if not kg_path.exists():
+        return []
+    con = None
+    try:
+        con = sqlite3.connect(f"file:{kg_path}?mode=ro", uri=True, timeout=5.0)
+        con.row_factory = sqlite3.Row
+        s_rows = con.execute(
+            """
+            SELECT DISTINCT sm.storyline_id, sm.relation, sm.confidence, sm.rationale,
+                   s.lead_lag_hours
+            FROM storyline_members sm
+            JOIN storylines s ON s.storyline_id = sm.storyline_id
+            WHERE sm.node_id = ?
+            """,
+            (f"cl:{cluster_id}",),
+        ).fetchall()
+        if not s_rows:
+            return []
+        records: list[dict] = []
+        seen: set[str] = set()
+        for sr in s_rows:
+            p_rows = con.execute(
+                """
+                SELECT n.node_id, n.title, n.summary, n.url, n.source_label,
+                       n.valid_at, n.meta_json
+                FROM storyline_members pm
+                JOIN nodes n ON n.node_id = pm.node_id
+                WHERE pm.storyline_id = ? AND pm.track = 'primary'
+                ORDER BY COALESCE(pm.occurred_at, n.valid_at) ASC
+                """,
+                (sr["storyline_id"],),
+            ).fetchall()
+            for pr in p_rows:
+                if pr["node_id"] in seen:
+                    continue
+                seen.add(pr["node_id"])
+                try:
+                    meta = json.loads(pr["meta_json"] or "{}")
+                except Exception:
+                    meta = {}
+                ll = sr["lead_lag_hours"]
+                if ll is not None:
+                    if ll >= 0:
+                        timing = f"Official record published {ll:.1f}h ahead of press"
+                    else:
+                        timing = f"Press broke {-ll:.1f}h before official publication"
+                else:
+                    timing = ""
+                records.append({
+                    "title": pr["title"],
+                    "summary": pr["summary"] or "",
+                    "url": pr["url"],
+                    "source_label": pr["source_label"],
+                    "published_date": (pr["valid_at"] or "")[:10],
+                    "lead_lag_hours": ll,
+                    "timing_note": timing,
+                    "relation": sr["relation"],
+                    "confidence": sr["confidence"],
+                    "rationale": sr["rationale"] or "",
+                    "severity": meta.get("severity"),
+                    "cve_id": meta.get("cve_id"),
+                    "agency_or_vendor": meta.get("agency_or_vendor"),
+                })
+        return records
+    except Exception:
+        return []
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:
+                pass

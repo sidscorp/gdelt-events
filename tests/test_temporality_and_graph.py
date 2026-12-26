@@ -557,8 +557,9 @@ def test_daily_recap_temporality_badges_archive_safe_and_event_links():
             "n": 1, "cluster_id": "cl-export", "link": "https://reuters.test/chip",
             "outlet": "Reuters", "title": "House passes AI chip export controls",
             "n_sources": 14,
-            "first_seen": 20261221100000,
-            "latest_seen": 20261226010000,  # later than recap_date -> must clamp to Dec 24
+            "first_seen": 20261224030100,          # day-bounded in-day first_seen
+            "origin_first_seen": 20261221100000,   # true cluster origin -> ONGOING · SINCE DEC 21
+            "latest_seen": 20261226010000,         # later than recap_date -> must clamp to Dec 24
         },
         {
             "n": 2, "cluster_id": "cl-new", "link": "https://ap.test/storm",

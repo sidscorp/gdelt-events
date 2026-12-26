@@ -2748,6 +2748,25 @@ def _fetch_daily_events(view_id, recap_date):
                 "first_seen": c.get("first_seen") or c.get("sort_key"),
                 "latest_seen": c.get("latest_seen") or c.get("sort_key"),
             })
+        # _window_events day-bounds first_seen to [start_ts, end_ts], so fetch
+        # each cluster's real origin timestamp (clusters.first_seen) to tell
+        # genuinely NEW stories apart from multi-day ONGOING stories.
+        cids = sorted({e["cluster_id"] for e in events if e.get("cluster_id")})
+        if cids:
+            try:
+                ph = ",".join("?" for _ in cids)
+                origin_rows = con.execute(
+                    f"SELECT cluster_id, first_seen FROM clusters WHERE cluster_id IN ({ph})",
+                    cids,
+                ).fetchall()
+                origin_map = {r[0]: r[1] for r in origin_rows if r[1]}
+                for e in events:
+                    cid = e.get("cluster_id")
+                    ofs = origin_map.get(cid)
+                    if ofs and int(ofs) <= end_ts:
+                        e["origin_first_seen"] = ofs
+            except Exception as exc:
+                req_log.debug("daily origin_first_seen lookup skipped: %s", exc)
     except BriefingGenerationError:
         raise
     except Exception as e:

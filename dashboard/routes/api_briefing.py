@@ -746,6 +746,9 @@ def _daily_sources_payload(events, selected, recap_date, *, user_db=None):
         n = s.get("n") or (i + 1)
         cid = s.get("cluster_id")
         ev_calc = dict(s)
+        origin_fs = s.get("origin_first_seen") or s.get("first_seen")
+        if origin_fs:
+            ev_calc["first_seen"] = origin_fs
         raw_ls = s.get("latest_seen")
         try:
             ls_int = int(raw_ls) if raw_ls is not None and str(raw_ls).strip() else None
@@ -775,7 +778,7 @@ def _daily_sources_payload(events, selected, recap_date, *, user_db=None):
             "section": label,
             "temporal_display": display,
             "temporal_tooltip": tooltip,
-            "first_seen": str(s.get("first_seen") or "") or None,
+            "first_seen": str(origin_fs or "") or None,
             "latest_seen": str(ev_calc.get("latest_seen") or "") or None,
         })
     return payload

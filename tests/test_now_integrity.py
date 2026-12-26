@@ -948,3 +948,50 @@ def test_a_topic_feed_has_no_reach_requirement(run):
         writer(item(1, "Battery testing rule"), item(2, "Infusion pumps recalled")), view="Medical Devices")
     assert [s["n"] for s in sources if s["chosen"]] == [1, 2]
     assert "individual arrests" not in calls[0]
+
+
+# --- retitled milestones -----------------------------------------------------
+
+ARCHIVED = {"at": "2026-12-25 10:00:00",
+            "title": "Florida chimpanzee becomes the first to receive a lifesaving pacemaker | Texarkana Gazette"}
+RETITLED = report("Meet Roger, the first chimpanzee to receive a lifesaving pacemaker",
+                  "Roger is recovering well, keepers say in an interview.")
+
+
+def test_a_retitled_first_matches_a_fingerprint_without_a_summary():
+    assert ni.same_event(ARCHIVED, RETITLED) and ni.same_event(RETITLED, ARCHIVED)
+    assert ni.same_event({"headline": ARCHIVED["title"].split(" | ")[0]}, RETITLED)
+    ev = {"material_change": None}
+    ni.gate(RETITLED, ev, [ARCHIVED], None, NOW)
+    assert ev["_repeat"]
+
+
+@pytest.mark.parametrize("title", [
+    "Meet Roger, the second chimpanzee to receive a lifesaving pacemaker",
+    "Meet Roger, the first chimpanzee not to receive a lifesaving pacemaker",
+    "Meet Roger, the first chimpanzee given a pacemaker",
+    "Meet Roger, the chimpanzee to receive a lifesaving pacemaker",
+    "Texas chimpanzee is the first to receive a lifesaving pacemaker",
+    "Meet the first chimpanzee in Japan to receive a lifesaving pacemaker",
+])
+def test_another_or_a_different_milestone_is_not_matched(title):
+    assert not ni.same_event(ARCHIVED, {"title": title})
+
+
+@pytest.mark.parametrize(("a", "b"), [
+    ("Meet Alex, the first chimpanzee to receive a lifesaving pacemaker",
+     "Meet Taylor, the first chimpanzee to receive a lifesaving pacemaker"),
+    ("France becomes the first country to ban disposable electronic cigarettes",
+     "Belgium becomes the first country to ban disposable electronic cigarettes nationwide"),
+    ("Hospital performs first 2 lifesaving pacemaker transplants on chimpanzees",
+     "Hospital performs first 3 lifesaving pacemaker transplants on chimpanzees"),
+])
+def test_two_firsts_by_different_people_places_or_counts_stay_apart(a, b):
+    assert not ni.same_event({"title": a}, {"title": b})
+
+
+def test_the_prompts_forbid_inferred_titles_and_recounted_milestones(run):
+    _, calls, _ = run([story("a", "Ferry service resumes across the eastern strait")], picks(1),
+                      [fact(1)], writer(item(1, "Ferry resumes")))
+    assert "older milestone" in calls[0] and "older milestone" in calls[1]
+    assert all("Never expand abbreviations" in prompt for prompt in calls[1:])

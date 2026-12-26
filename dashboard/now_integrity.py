@@ -134,7 +134,7 @@ def same_event(a, b):
             # The same headline over a different count is a different report.
             and not _clash(_counts(a.get("description")), _counts(b.get("description")))):
         return True
-    return _same_summary(a, b) or _same_report(a, b)
+    return _same_summary(a, b) or _same_report(a, b) or _same_milestone(a, b)
 
 
 _DATELINE = re.compile(
@@ -241,6 +241,39 @@ def _figures(text):
 
 def _clash(a, b):
     return bool(a and b and not (a <= b or b <= a))
+
+
+# Words that introduce a milestone without saying which one.
+_INTRODUCTORY = frozenset("meet first know known becom become becomes receive receives".split())
+_REPEATED = frozenset("second third fourth next another".split())
+
+
+def _same_milestone(a, b):
+    """Two headlines announcing the same "first" in different words.
+
+    Needs no summary, so it also works against old publication fingerprints.
+    """
+    titles = [_headline_text(r.get("title") or r.get("headline"), r.get("outlet")) for r in (a, b)]
+    words = [set(_words(t)) for t in titles]
+    if not all("first" in w and not w & _REPEATED for w in words):
+        return False
+    if (_clash(_counts(titles[0]), _counts(titles[1]))
+            or bool(words[0] & _NEGATIONS) != bool(words[1] & _NEGATIONS)):
+        return False
+    # Different people introduced, or each naming somewhere or someone the other does not.
+    met = [{m.casefold() for m in re.findall(r"\b[Mm]eet\s+([A-Z][\w’'-]*)", t)} - _ARTICLES for t in titles]
+    if all(met) and met[0] != met[1]:
+        return False
+    only = [{w.casefold() for w in re.findall(r"\b[A-Z][^\W\d_]*", title)}
+            - words[1 - i] - _ARTICLES - _INTRODUCTORY - met[i]
+            for i, title in enumerate(titles)]
+    if all(only):
+        return False
+    forms = [{_stem(w): w for w in _words(t) if w not in _FILLER and len(w) >= 3} for t in titles]
+    shared = forms[0].keys() & forms[1].keys()
+    anchors = [s for s in shared if s not in _INTRODUCTORY and min(len(f[s]) for f in forms) >= 8]
+    others = shared - set(anchors) - (_INTRODUCTORY - {"receive", "receives"})
+    return len(anchors) >= 2 and len(anchors) + len(others) >= 3
 
 
 def corroborates_any(group, record):

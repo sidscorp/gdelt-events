@@ -56,6 +56,12 @@ warnings and chip trade rules were rejected for stating no consequence. The fact
 that a warning covering an area, a binding restriction, a change in access to treatment or a service
 disruption is itself the effect to state, without speculating further. The checks in code are
 unchanged. This wording has not been run live.
+**False novelty and invention** — A retitled report of an already published "first" (a chimpanzee's
+pacemaker) was treated as new, and a live model expanded an abbreviation into an institution and
+called a president "former". Two headlines announcing the same "first" now match without a summary,
+unless they name different people or places or differ in count; the prompts forbid inferred titles,
+institutions and expansions, and exclude interviews recounting older milestones. Scripted tests only.
+The headline rule is English and literal, and the prompt rules are instructions, not checks.
 **Files** — `dashboard/briefing_evidence.py`, `dashboard/templates/methodology.html`,
 `tests/test_now_integrity.py`, `tests/test_briefing_now_routes.py`
 **Notes** — No new model stage. Expect shorter and more often quiet briefings. A reply that omits the

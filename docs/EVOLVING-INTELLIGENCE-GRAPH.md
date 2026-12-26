@@ -2,6 +2,10 @@
 
 > [!NOTE]
 > **Purpose of this report:** Synthesize how three mature disciplines—the **Intelligence Community (IC)**, **Decision Science**, and **Information Science**—solve the problem of fusing heterogeneous primary records (regulatory rules, vulnerability advisories, disease outbreak bulletins, corporate filings) with high-volume global news streams into a continuously evolving, verifiable knowledge graph for human sensemaking. Every framework is grounded in authoritative literature and mapped directly to the existing `gdeltmonitor.com` data estate (`gdelt.duckdb`, `public_feeds.db`, `sec.db`, `users.db`).
+>
+> **Implementation status (2026-12-26, dev `:8016` on branch `kg-and-temporality-proto`):**
+> - **Prototype A (Derived KG + `/dossier`):** Implemented in `pipeline/graph_schema.py`, `pipeline/graph_derive.py`, `dashboard/routes/dossier.py`, `dashboard/templates/dossier.html`. Live 14-day derivation against prod data (read-only) produced 5/5 verified converged storylines (0 false positives) and 18 uncovered primary actions in 35.8s using exact CVE joins + topic-scoped Ollama embeddings + 1 batched Venice Private verification call.
+> - **Prototype B (Four-Timestamp Temporality + Upgraded `/event/<cluster_id>` + Two-Tier Day Sequences):** Implemented in `dashboard/briefing_evidence.py`, `dashboard/event_context.py`, `pipeline/event_timeline.py`, `dashboard/models.py::event_day_summaries`, `dashboard/routes/pages.py`, `dashboard/templates/event_detail.html`, and `dashboard/static/js/markdown.js`. Live on dev `:8016`; production `:8015` remains at `6ff1069` pending promotion approval.
 
 ---
 

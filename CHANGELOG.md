@@ -17,34 +17,65 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
-## 2026-12-26 — Prototype derived knowledge graph (/dossier) and four-timestamp temporality (dev)
+## 2026-12-26 — Dev-staged prototypes: four-timestamp temporality, upgraded /event/ page, two-tier day-by-day sequences, sticky header, and derived KG (/dossier)
 
-**What** — Add two prototypes on the isolated dev branch:
-1. Derived SQLite knowledge graph (`pipeline/graph_schema.py`, `pipeline/graph_derive.py`)
-   joining immutable official records (`data/public_feeds.db`) with GDELT press clusters
-   via deterministic exact-CVE links, topic-scoped Ollama embeddings (`nomic-embed-text:v1.5`),
-   and one batched Venice Private LLM edge-verification call, served read-only at
-   `/dossier` and `/api/dossier` as Two-Track Storyline Dossiers (Converged timelines +
-   Uncovered Primary Actions).
-2. Four-timestamp event temporality in `dashboard/briefing_evidence.py` and
-   `dashboard/routes/api_briefing.py`: adds `CURRENT TIME` UTC plus `event_date`,
-   `event_date_evidence`, and `coverage_role` to the existing consolidation prompt (zero
-   extra LLM calls), adds server-owned `PRIOR_EVENT_COVERAGE` + `temporal_display()` so
-   prior-day events still in coverage today render `YESTERDAY · FOLLOW-UP` /
-   `EVENT MMM DD · STILL IN COVERAGE` instead of `NEW`, and tightens writer Rule 6 and
-   `what_changed` validation.
+**What** — Built and staged five cohesive upgrades on the isolated dev instance (`:8016`,
+branch `kg-and-temporality-proto`; production `:8015` untouched at `6ff1069`):
+1. **Four-timestamp event temporality (`dashboard/briefing_evidence.py`, `dashboard/routes/api_briefing.py`,
+   `dashboard/routes/pages.py`, `dashboard/static/js/markdown.js`):** Anchors consolidation to
+   `CURRENT TIME` UTC plus per-article crawl dates and extracts `event_date`, `event_date_evidence`,
+   and `coverage_role` inside the existing consolidation call (zero extra LLM calls). Adds
+   server-owned `PRIOR_EVENT_COVERAGE`, strict 24h cap for `NEW` (even on widened 72h quiet
+   views), future-date rejection, weekday-consistency validation, `first_seen` clamping on
+   ongoing clusters, and honest `REPORTED MMM DD` badges for static singletons. Renders every
+   temporal badge as a clickable pill linking to `/event/<cluster_id>` (or source article) with a
+   clean below-pill Tufte hover card explaining what is happening on that specific story.
+2. **Upgraded `/event/<cluster_id>` intelligence page (`dashboard/event_context.py`,
+   `dashboard/routes/pages.py`, `dashboard/templates/event_detail.html`,
+   `dashboard/static/css/event_detail.css`):** Moves the event page onto `base.html` (unified
+   light/dark Tufte theme + smart back-link to originating topic), adds verified Summary from
+   `briefing_cache`, optional Authoritative Official Record callout from `knowledge_graph.db`,
+   clickable daily coverage bar chart, story milestones, outlet filter chips, chronological/latest
+   sort toggle, keyword filter, and accessible native `<details>` day accordions with `gal_recent`
+   excerpts.
+3. **Two-tier "How It Unfolded" day-by-day sequence (`pipeline/event_timeline.py`,
+   `dashboard/models.py::event_day_summaries`):** Tier 1 computes a deterministic novel-sentence
+   highlight per day at \$0 for every multi-day event; Tier 2 stores frozen append-only 1-sentence
+   AI progressions per `(cluster_id, day_iso)` in `users.db` (past days frozen forever and passed
+   as context so later days state only what shifted or honestly mark `Continued`, ~\$0.05–\$0.10/mo).
+   Latest AI progressions also feed straight back into briefing badge hover cards.
+4. **Sticky header, mid-scroll Topics sheet, and PWA spacing (`dashboard/static/css/base.css`,
+   `dashboard/static/css/dashboard.css`, `dashboard/static/js/dashboard.js`, `sw.js` `v66`):**
+   Sticky masthead with extra `@media (display-mode: standalone)` + `env(safe-area-inset-top)`
+   breathing room; mid-scroll `Topics` button opens a viewport-docked sheet directly below the
+   sticky bar on compact/PWA viewports and keeps the desktop Topics rail/tab traveling with scroll.
+5. **Derived knowledge graph prototype (`pipeline/graph_schema.py`, `pipeline/graph_derive.py`,
+   `dashboard/routes/dossier.py`, `dashboard/templates/dossier.html`):** Joins `public_feeds.db`
+   with GDELT press via deterministic exact-CVE links, topic-scoped local Ollama embeddings
+   (`nomic-embed-text:v1.5`), and one batched Venice Private verifier call into
+   `data/knowledge_graph.db` (dev read-only against prod 14d data: 5/5 converged storylines, 0 false
+   positives, 18 uncovered primary actions in 35.8s), served read-only at `/dossier` and `/api/dossier`.
 
-**Why** — Validate both cross-source knowledge-graph storyline fusion and event-time vs
-reporting-time separation on real recent data on dev `:8016` before deciding what to
-promote to production.
+**Why** — Solve the recurring temporal mismatch (prior-day events and 65h widened-window stories
+being stamped `NEW`), turn bare `/event/<id>` link lists into real chronological story dossiers
+with day-by-day progression arcs, keep topic navigation accessible mid-scroll in PWA/mobile, and
+validate cross-source primary+press linking before deciding what to promote to production.
 
-**How it was verified** — 119/119 offline pytest tests pass (including 10 new tests in
-`tests/test_temporality_and_graph.py`), plus live dev `:8016` staging and replay verification.
+**How it was verified** — `144/144` offline pytest tests pass (including `tests/test_temporality_and_graph.py`
+and `tests/test_event_timeline.py`), JS syntax checks green (`dashboard.js`, `markdown.js`, `sw.js`),
+and live dev `:8016` verification across 20 cached `Now` views, 12 multi-day AI timeline clusters
+(46 frozen days), `/event/` SSR checks, and `/api/dossier` (prod `:8015` verified untouched at `200`).
 
-**Files** — `pipeline/graph_schema.py`, `pipeline/graph_derive.py`,
-`dashboard/routes/dossier.py`, `dashboard/templates/dossier.html`, `dashboard/app.py`,
+**Files** — `pipeline/graph_schema.py`, `pipeline/graph_derive.py`, `pipeline/event_timeline.py`,
+`dashboard/app.py`, `dashboard/models.py`, `dashboard/event_context.py`,
 `dashboard/briefing_evidence.py`, `dashboard/briefing_entailment.py`,
-`dashboard/routes/api_briefing.py`, `tests/test_temporality_and_graph.py`, `CHANGELOG.md`.
+`dashboard/routes/api_briefing.py`, `dashboard/routes/pages.py`, `dashboard/routes/dossier.py`,
+`dashboard/templates/index.html`, `dashboard/templates/event_detail.html`,
+`dashboard/templates/dossier.html`, `dashboard/static/css/base.css`,
+`dashboard/static/css/dashboard.css`, `dashboard/static/css/event_detail.css`,
+`dashboard/static/js/dashboard.js`, `dashboard/static/js/markdown.js`, `dashboard/static/sw.js`,
+`tests/test_temporality_and_graph.py`, `tests/test_event_timeline.py`,
+`docs/EVOLVING-INTELLIGENCE-GRAPH.md`, `CHANGELOG.md`.
 
 ## 2026-12-25 — Drop securityfocus.com stubs and tighten radar Bluesky cross-view dedup
 

@@ -1,9 +1,10 @@
 """Deterministic editorial gates for the Now briefing. Pure functions, no I/O.
 
-All of it errs toward "not new": two reports are merged only on an identical
-link or cluster or on the same words in the same order, and a change is kept
-only when one sentence of a newer, unseen report says it in the same words and
-order. That is a filter on wording and timestamps, not proof that something
+All of it errs toward "not new". Reports are merged on an identical link or
+cluster, on the same headline words in the same order, on summaries that plainly
+retell one occurrence, or on a model's reference that the words and figures bear
+out. A change is kept only when one sentence of a newer, unseen report says it in
+the same words and order. That is a filter on wording and timestamps, not proof that something
 happened.
 """
 import re
@@ -26,8 +27,20 @@ _SUFFIX = re.compile(r"\s+[-|–—]\s+([^-|–—]+)$")
 # Generic words that mark a trailing segment as a publisher name.
 _OUTLET_WORDS = frozenset("""
 news times post gazette daily weekly tribune journal herald press network radio tv
-online wire magazine chronicle observer standard globe mail media com
+online wire magazine chronicle observer standard globe mail media com fm am
 """.split())
+# A broadcast frequency or call letters.
+_STATION = re.compile(r"\b(?:\d{2,3}\.\d|[KW][A-Z]{3})\b")
+# Words that do not make a shared phrase say anything.
+_PLAIN = frozenset("of to his her their its he she it they them him by with from on at in and or but who".split())
+# Capitalised, but naming neither a person nor a place.
+_CALENDAR = frozenset("""
+monday tuesday wednesday thursday friday saturday sunday january february march april may june
+july august september october november december
+""".split())
+_DATES = re.compile(
+    r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december)"
+    r"\s+\d{1,2}\b|\b(?:19|20)\d\d\b|\b\d{1,2}:\d\d\b", re.I)
 _NEGATIONS = frozenset("""
 not no never none without denied denies deny denying rejected rejects reject refused
 refuses refuse failed fails fail cannot
@@ -69,16 +82,26 @@ def _words(text):
 def _content(text, outlet=None):
     """Significant words of a headline or summary, in order, without a publisher suffix."""
     text = str(text or "").strip()
+    head, bar, tail = text.partition(" | ")
+    if bar and _is_publisher(tail, outlet):
+        words = [w for w in _words(head) if w not in _FILLER]
+        if len(words) >= 4:
+            return words
     suffix = _SUFFIX.search(text)
     if suffix:
         tail = _words(suffix[1])
-        publisher = tail == _words(outlet) or bool(set(tail) & _OUTLET_WORDS)
-        if (publisher and len(tail) <= 4 and not set(tail) & _POLARITY
-                and not any(c.isdigit() for c in suffix[1])):
-            head = [w for w in _words(text[:suffix.start()]) if w not in _FILLER]
-            if len(head) >= 4:
-                return head
+        if len(tail) <= 4 and _is_publisher(suffix[1], outlet) and not any(c.isdigit() for c in suffix[1]):
+            words = [w for w in _words(text[:suffix.start()]) if w not in _FILLER]
+            if len(words) >= 4:
+                return words
     return [w for w in _words(text) if w not in _FILLER]
+
+
+def _is_publisher(tail, outlet):
+    words = _words(tail)
+    if len(words) > 8 or set(words) & _POLARITY:
+        return False
+    return words == _words(outlet) or bool(set(words) & _OUTLET_WORDS or _STATION.search(tail))
 
 
 def _numbers(words):
@@ -106,10 +129,66 @@ def same_event(a, b):
     for key in ("link", "cluster_id"):
         if a.get(key) and a.get(key) == b.get(key):
             return True
-    if any(_same_headline(a.get(x), b.get(y), a.get("outlet"), b.get("outlet"))
-           for x in ("title", "headline") for y in ("title", "headline")):
+    if (any(_same_headline(a.get(x), b.get(y), a.get("outlet"), b.get("outlet"))
+            for x in ("title", "headline") for y in ("title", "headline"))
+            # The same headline over a different count is a different report.
+            and not _clash(_counts(a.get("description")), _counts(b.get("description")))):
         return True
-    return _same_summary(a, b)
+    return _same_summary(a, b) or _same_report(a, b)
+
+
+_DATELINE = re.compile(
+    r"^.{0,80}?\b(?:January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"\s+\d{1,2},?\s+\d{4}\s+")
+
+
+def _headline_text(title, outlet):
+    """A title without the publisher named after its first bar."""
+    head, bar, tail = str(title or "").partition(" | ")
+    return head if bar and _is_publisher(tail, outlet) else str(title or "")
+
+
+def _summary_text(description, outlet):
+    """A summary without a leading dateline, only when that dateline names its publisher."""
+    text = str(description or "")
+    dateline = _DATELINE.match(text)
+    if dateline and outlet and str(outlet).casefold() in dateline[0].casefold():
+        return text[dateline.end():]
+    return text
+
+
+def _same_report(a, b):
+    """Two source summaries that plainly describe one occurrence under different headlines.
+
+    Records without a summary, such as old publication fingerprints, are never compared this way.
+    """
+    body_a, body_b = (_summary_text(r.get("description"), r.get("outlet"))[:600] for r in (a, b))
+    if not body_a or not body_b:
+        return False
+    titles = [_headline_text(r.get("title") or r.get("headline"), r.get("outlet")) for r in (a, b)]
+    text_a, text_b = f"{titles[0]} {body_a}", f"{titles[1]} {body_b}"
+    shared = _distinctive(text_a) & _distinctive(text_b)
+    if len(shared) < 4 or _conflicts([titles[0], body_a], [titles[1], body_b]):
+        return False
+    title_a, title_b = (_distinctive(t) for t in titles)
+    if (len(shared) >= 9 and sum(len(w) >= 6 for w in shared) >= 3 and len(title_a & title_b) >= 2
+            and _figures(text_a) & _figures(text_b)):
+        return True
+    anchors = [w for w in shared & _distinctive(body_a) & _distinctive(body_b) & (title_a | title_b)
+               if len(w) >= 9]
+    return len(anchors) >= 2 and bool(_phrases(body_a) & _phrases(body_b))
+
+
+def _phrases(text):
+    """Runs of four words that carry at least two words of substance."""
+    words = _words(text)
+    return {run for run in zip(words, words[1:], words[2:], words[3:])
+            if sum(w not in _FILLER | _PLAIN for w in run) >= 2}
+
+
+def _counts(text):
+    """Figures that are not dates or times."""
+    return _figures(_DATES.sub(" ", str(text or "")))
 
 
 def dedupe(items):
@@ -164,13 +243,19 @@ def _clash(a, b):
     return bool(a and b and not (a <= b or b <= a))
 
 
+def corroborates_any(group, record):
+    """``record`` agrees with a report already merged into this story and contradicts none."""
+    mine = _figures(f"{record.get('title') or ''} {record.get('description') or ''}")
+    return (any(corroborates(member, record) for member in group)
+            and not any(_clash(_figures(f"{m.get('title') or ''} {m.get('description') or ''}"), mine)
+                        for m in group))
+
+
 def corroborates(a, b):
     """Enough in common to believe a model that two records are one occurrence."""
     text_a, text_b = (f"{r.get('title') or ''} {r.get('description') or ''}" for r in (a, b))
     shared = _distinctive(text_a) & _distinctive(text_b)
-    # Stock summary sentences share words on their own, so the headlines must overlap too.
-    if (len(shared) < 2 or not any(len(w) >= 6 for w in shared)
-            or not _distinctive(a.get("title")) & _distinctive(b.get("title"))):
+    if len(shared) < 2 or not any(len(w) >= 6 for w in shared):
         return False
     if (_clash(_figures(a.get("title")), _figures(b.get("title")))
             or _clash(_figures(text_a), _figures(text_b))):
@@ -180,38 +265,58 @@ def corroborates(a, b):
         return False
     stems_a, stems_b = ({w[:len(stem)] for w in words for pair in _OPPOSITES for stem in pair
                          if w.startswith(stem)} for words in (title_a, title_b))
-    return not any((x in stems_a and y in stems_b) or (y in stems_a and x in stems_b)
-                   for x, y in _OPPOSITES)
+    if any((x in stems_a and y in stems_b) or (y in stems_a and x in stems_b)
+           for x, y in _OPPOSITES):
+        return False
+    # Stock summary sentences share words on their own, so without a shared headline word
+    # the whole reports have to overlap substantially.
+    return bool(_distinctive(a.get("title")) & _distinctive(b.get("title"))) or recalls(a, b)
 
 
 def recalls(event, record):
     """Enough in common to believe a model that ``event`` was already published as ``record``."""
-    ours = [event.get("title"), event.get("description")]
-    theirs = [record.get(k) for k in ("headline", "title", "text", "description")]
+    ours, theirs = ([_headline_text(r.get("headline"), r.get("outlet")),
+                     _headline_text(r.get("title"), r.get("outlet")), r.get("text"),
+                     _summary_text(r.get("description"), r.get("outlet"))] for r in (event, record))
+    ours = [ours[1], ours[3]]
     text_a, text_b = (" ".join(str(t) for t in texts if t) for texts in (ours, theirs))
     shared = _distinctive(text_a) & _distinctive(text_b)
     if len(shared) < 4 or sum(len(w) >= 6 for w in shared) < 2:
         return False
+    return not _conflicts(ours, theirs)
+
+
+def _conflicts(ours, theirs):
+    """Different figures, opposite outcomes, or different people or places."""
+    text_a, text_b = (" ".join(str(t) for t in texts if t) for texts in (ours, theirs))
     words_a, words_b = set(_words(text_a)), set(_words(text_b))
     if _clash(_figures(text_a), _figures(text_b)) or bool(words_a & _NEGATIONS) != bool(words_b & _NEGATIONS):
-        return False
+        return True
     if any((any(w.startswith(x) for w in words_a) and any(w.startswith(y) for w in words_b)
             and not any(w.startswith(y) for w in words_a)) for pair in _OPPOSITES
            for x, y in (pair, pair[::-1])):
-        return False
-    # Each side naming someone or somewhere the other never mentions is a different story.
-    return not (_names(ours) - words_b and _names(theirs) - words_a)
+        return True
+    # Each side naming a place, or a someone, that the other never mentions is another story.
+    only_a = {role for role, name in _names(ours) if name not in words_b}
+    return bool(only_a & {role for role, name in _names(theirs) if name not in words_a})
 
 
 def _names(texts):
-    """Capitalised words inside a sentence. Title-case headlines say nothing about names."""
+    """(role, name) for capitalised words inside a sentence. Title-case text says nothing."""
     names = set()
     for text in texts:
         for sentence in re.split(r"(?<=[.!?])\s+", str(text or "")):
-            rest = re.findall(r"[^\W\d_]+", re.sub(r"[’']s\b", "", sentence))[1:]
-            capitals = [w for w in rest if w[0].isupper()]
-            if len(capitals) * 2 <= len(rest):
-                names.update(w.casefold() for w in capitals)
+            words = re.findall(r"[^\W\d_]+", re.sub(r"[’']s\b", "", sentence))
+            if sum(w[0].isupper() for w in words[1:]) * 2 > len(words) - 1:
+                continue
+            role = "other"
+            for index, word in enumerate(words):
+                low = word.casefold()
+                if index and word[0].isupper():
+                    if low not in _CALENDAR:
+                        names.add((role, low))
+                elif low not in ("the", "a", "an", "of"):
+                    role = "place" if low in ("in", "at", "near") else "other"
     return names
 
 

@@ -258,13 +258,149 @@ def test_a_named_earlier_item_needs_more_than_two_shared_words():
                           dict(old, text="It cost 90 million."))
 
 
+# --- frozen audit reports ----------------------------------------------------
+
+def report(title, description):
+    return {"title": title, "description": description}
+
+
+CHIMP = report("Florida chimpanzee becomes the first to receive a lifesaving pacemaker",
+               "An aging chimpanzee in Florida has become the first of his species to get a lifesaving "
+               "pacemaker, according to the doctors who completed the operation.")
+CHIMP_RETOLD = report("A Chimp\u2019s New Beat",
+                      "A chimpanzee named Roger becomes the first of his species to receive a leadless "
+                      "pacemaker, offering new hope for treating heart disease in great apes.")
+HORMUZ = [
+    report("Two ships catch fire after projectile strikes in Strait of Hormuz",
+           "Two commercial vessels caught fire after unidentified projectiles struck them in separate "
+           "incidents in the Strait of Hormuz on Sunday, December 20"),
+    report("Two Vessels Struck, Set Ablaze in Hormuz",
+           "Two vessels were struck by unknown projectiles in the Strait of Hormuz, sparking fires on "
+           "board both ships on Sunday"),
+    report("Strait of Hormuz Latest: Two More Ships Struck and Set Ablaze",
+           "Two commercial vessels were hit by unidentified projectiles and caught fire in the Strait "
+           "of Hormuz, according to UKMTO"),
+]
+MINES = [
+    report("Four More Tankers Catch Fire After Striking Naval Mine in Strait of Hormuz, Iran Army Says",
+           "Iran's Army said four additional oil tankers caught fire overnight after striking naval "
+           "mines in a restricted area east of the Strait of Hormuz."),
+    report("Two oil tankers struck sea mines in Strait of Hormuz",
+           "Two oil tankers struck sea mines in the Strait of Hormuz and caught fire on Sunday."),
+]
+
+
+@pytest.mark.parametrize(("a", "b"), [(CHIMP, CHIMP_RETOLD), (HORMUZ[0], HORMUZ[1]),
+                                      (HORMUZ[0], HORMUZ[2]), (HORMUZ[1], HORMUZ[2])])
+def test_frozen_retellings_are_one_event_without_a_model(a, b):
+    assert ni.same_event(a, b) and ni.same_event(b, a)
+    assert ni.recalls(a, b) and ni.corroborates(a, b)
+
+
+@pytest.mark.parametrize("other", MINES + [
+    report("Texas chimpanzee receives pacemaker",
+           "A chimpanzee in Texas has become the first of his species to get a pacemaker."),
+    report("Chimpanzee pacemaker plan abandoned",
+           "A chimpanzee will not become the first of his species to receive a pacemaker."),
+    report("Zoo chimpanzee gets a new home",
+           "An aging chimpanzee in Florida has moved, according to the doctors who completed checks."),
+])
+def test_lookalikes_stay_separate(other):
+    assert not any(ni.same_event(source, other) for source in [CHIMP, CHIMP_RETOLD] + HORMUZ)
+
+
+# Rows as captured, publisher suffix, dateline and truncation included.
+ROW_9 = dict(report(CHIMP["title"] + " | Texarkana Gazette", CHIMP["description"]), outlet="Texarkana Gazette")
+ROW_31 = dict(CHIMP_RETOLD)
+ROW_6 = dict(report(
+    HORMUZ[0]["title"],
+    "ASM, Philippine Canadian Inquirer December 21, 2026 Two commercial vessels caught fire after "
+    "unidentified projectiles struck them in separate incidents in the Strait of Hormuz on Sunday, "
+    "December 20, raising [\u2026]"), outlet="Philippine Canadian Inquirer")
+ROW_18 = report(
+    "Two Vessels Struck, Set Ablaze in Hormuz",
+    'Two vessels were struck by "unknown" projectiles in the Strait of Hormuz, sparking fires on board '
+    "both ships on Sunday, the British maritime agency UKMTO said. Since the start of the Middle East "
+    "war in late February, Teh")
+
+
+@pytest.mark.parametrize(("a", "b"), [(ROW_9, ROW_31), (ROW_6, ROW_18)], ids=["rows 9/31", "rows 6/18"])
+def test_captured_rows_are_one_event(a, b):
+    assert ni.same_event(a, b) and ni.same_event(b, a)
+    assert ni.recalls(a, b) and ni.recalls(b, a)
+
+
+def test_only_a_dateline_naming_the_publisher_is_removed():
+    body = "Police in Leeds arrested a man on March 3, 2026 after the fire."
+    assert ni._summary_text(body, "Wire") == body == ni._summary_text(body, None)
+    assert ni._summary_text(ROW_6["description"], ROW_6["outlet"]).startswith("Two commercial vessels")
+    assert ni._summary_text(ROW_6["description"], "Another Paper") == ROW_6["description"]
+
+
+def test_reports_without_a_summary_are_not_compared_loosely():
+    assert not ni.same_event(HORMUZ[0], {"title": HORMUZ[1]["title"]})
+
+
+def test_a_station_after_the_bar_is_not_part_of_the_headline():
+    title = "Senate passes the water infrastructure funding bill"
+    body = "Lawmakers approved the measure late on Tuesday."
+    for tail in ("105.9 - KNRS", "News Radio 1040", "KNRS"):
+        assert ni.same_event(report(f"{title} | {tail}", body), report(title, body)), tail
+    assert not ni.same_event({"title": f"{title} | Veto expected"}, {"title": title})
+
+
+def test_an_identical_headline_over_a_different_count_is_not_the_same_report():
+    title = "Maker recalls infusion pumps over battery fault"
+    assert not ni.same_event(report(title, "The maker recalled 20 lots."), report(title, "The maker recalled 25 lots."))
+    assert ni.same_event(report(title, "Announced December 20: 25 lots."), report(title, "Announced December 21: 25 lots."))
+
+
+def test_frozen_vessel_reports_reach_the_writer_once(run):
+    events = [dict(story(str(i), r["title"]), description=r["description"]) for i, r in enumerate(HORMUZ)]
+    _, calls, (_, _, sources, _) = run(events, picks(1, 2, 3), [fact(1)], writer(item(1, "Two ships struck")))
+    assert "STORY 2" not in calls[1] and "STORY 3" not in calls[1]
+    assert [s["n"] for s in sources if s["chosen"]] == [1]
+
+
+def test_a_merged_report_stands_for_its_story_in_a_widened_window(run):
+    reports = [report("Dock workers approve new contract", "Dock workers approved a new contract."),
+               report("Port labour deal approved by dock union",
+                      "Dock workers approved a contract covering crane operators at the port."),
+               report("Crane operators win port agreement", "Crane operators at the port are covered.")]
+    assert not ni.corroborates(reports[0], reports[2])
+    events = [dict(story(str(i), r["title"], hours=30, first=40), description=r["description"])
+              for i, r in enumerate(reports)]
+    consolidation = [fact(1), dict(fact(2), same_event_as=1), dict(fact(3), same_event_as=2)]
+    _, _, (_, meta, sources, _) = run(events, picks(1, 2, 3), consolidation)
+    assert meta["widened"] and [s["n"] for s in sources if s["chosen"]] == [1]
+
+
+def test_a_widened_window_does_not_list_what_was_already_briefed(run):
+    run.previous([OLD])
+    events = [story("dredge", BASE, hours=30, first=40),
+              story("new", "Library reopens after a long roof replacement project", hours=30, first=40)]
+    _, _, (briefing, meta, sources, _) = run(events, picks(1, 2), [fact(1), fact(2)])
+    assert "Library reopens" in briefing and BASE not in briefing
+    assert [s["n"] for s in sources if s["chosen"]] == [2]
+    assert [(r["n"], r["why"]) for r in meta["gate_rejections"]] == [
+        (1, "previously briefed; not repeated in earlier coverage")]
+
+    run.previous([OLD])
+    _, _, (briefing, _, sources, _) = run(events[:1], picks(1), [fact(1)])
+    assert "widened to the last 72 hours" in briefing and BASE not in briefing
+    assert not any(s["chosen"] for s in sources)
+
+
 # --- cross-title repeats and memory ------------------------------------------
 
 @pytest.mark.parametrize("named", [1, None], ids=["model names it", "model does not"])
 def test_a_retitled_report_of_a_published_procedure_is_not_news(run, named):
     run.previous([{"title": "Florida chimpanzee receives pacemaker", "description": PROCEDURE,
                    "link": "https://site.test/chimp", "cluster_id": "chimp"}])
-    retold = story("retold", "Heart device fitted to sanctuary ape", description=PROCEDURE)
+    # Overlapping enough for the model's reference to be believed, not to be matched without one.
+    retold = story("retold", "Heart device fitted to sanctuary ape",
+                   description="Specialists say the chimpanzee's pacemaker, implanted by veterinary "
+                               "cardiologists in Florida, is working well for the sanctuary.")
     written = writer(item(1, "Ape gets heart device"))
     _, calls, (briefing, meta, _, _) = run([retold], picks(1), [dict(fact(1), prior_story=named)], written)
     assert "1. Florida chimpanzee receives pacemaker" in calls[1]

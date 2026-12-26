@@ -1525,17 +1525,20 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
     copies = []
     if gated:
         # The fact stage may name a paraphrased copy; the two sources still have to agree.
-        kept, merged = [], {}
+        kept, merged, reports = [], {}, {}
         for c in selected:
             target = evidence[c["n"]]["same_event_as"]
             target = merged.get(target, target)
             original = next((k for k in kept if k["n"] == target), None)
-            if original is not None and now_integrity.corroborates(original, c):
+            # An already merged report stands for its story too.
+            if original is not None and now_integrity.corroborates_any(reports[target], c):
                 merged[c["n"]] = target
+                reports[target].append(c)
                 copies.append((target, c))
                 meta["gate_rejections"].append(_rejection(c, f"same event as story {target}"))
             else:
                 kept.append(c)
+                reports[c["n"]] = [c]
         selected = kept
     selected = sort_by_salience(selected, evidence)
     if gated:
@@ -1554,7 +1557,11 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
             if n and 0 < n <= len(numbered) and now_integrity.recalls(c, numbered[n - 1]):
                 evidence[holder]["_repeat"] = True
         if hours > WINDOW_HOURS:
-            earlier = [c for c in selected if c.get("link") or c.get("url")][:3]
+            meta["gate_rejections"] += [
+                _rejection(c, "previously briefed; not repeated in earlier coverage")
+                for c in selected if evidence[c["n"]]["_repeat"]]
+            earlier = [c for c in selected
+                       if not evidence[c["n"]]["_repeat"] and (c.get("link") or c.get("url"))][:3]
             for c in earlier:
                 evidence[c["n"]].update(material_change=None, change_url=None)
             return _quiet_result(view_name, hours, window_start, meta, prompts,

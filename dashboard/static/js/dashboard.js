@@ -1674,7 +1674,15 @@ async function fetchGalFacets() {
 
 const topicMenu = document.getElementById('topicMenu');
 const siteMenu = document.getElementById('siteMenu');
+const siteHeader = document.querySelector('header');
+const topicsAside = document.getElementById('topics');
+function syncStickyHeaderOffset() {
+  if (!siteHeader) return;
+  const h = Math.ceil(siteHeader.getBoundingClientRect().bottom);
+  if (h > 0) document.documentElement.style.setProperty('--sticky-header-h', (h + 6) + 'px');
+}
 function setTopicMenu(open) {
+  if (open) syncStickyHeaderOffset();
   topicMenu.setAttribute('aria-expanded', String(open));
   if (open) siteMenu.setAttribute('aria-expanded', 'false');
 }
@@ -1687,6 +1695,16 @@ siteMenu.addEventListener('click', () => {
   setTopicMenu(false);
   siteMenu.setAttribute('aria-expanded', String(siteMenu.getAttribute('aria-expanded') !== 'true'));
 });
+// Dismiss the floating Topics sheet on outside click when in compact mode.
+document.addEventListener('click', (event) => {
+  if (!topicMenu.offsetWidth || topicMenu.getAttribute('aria-expanded') !== 'true') return;
+  if (topicsAside && topicsAside.contains(event.target)) return;
+  if (topicMenu.contains(event.target)) return;
+  setTopicMenu(false);
+});
+window.addEventListener('resize', () => {
+  if (topicMenu.getAttribute('aria-expanded') === 'true') syncStickyHeaderOffset();
+}, { passive: true });
 // Keep server-rendered navigation links visible until both buttons work.
 topicMenu.hidden = false;
 siteMenu.hidden = false;

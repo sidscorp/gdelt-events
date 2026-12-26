@@ -455,7 +455,7 @@ def test_event_context_analytics_briefing_and_primary_records(tmp_path):
         first_seen=20261221013100, latest_seen=20261223160000,
     )
     assert a["unique_outlets"] == 4
-    assert a["span_text"] == "2d 14h span"
+    assert a["span_text"] == "2d 14h"
     assert len(a["days"]) == 2
     assert a["days"][0]["is_first_day"] is True
     assert a["days"][1]["is_peak_day"] is True

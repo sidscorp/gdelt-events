@@ -14,7 +14,7 @@
   <meta name="twitter:image" content="{{ og_image }}">
   {% endif %}
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/event_detail.css?v=1">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/event_detail.css?v=2">{% endblock %}
 {% block content %}
 <main class="ev-wrap">
   <nav class="ev-topbar" aria-label="Breadcrumb">
@@ -35,7 +35,7 @@
             {% if briefing_ctx and briefing_ctx.temporal_display %}
               <span class="ev-pill ev-pill-brand">{{ briefing_ctx.temporal_display }}</span>
             {% else %}
-              <span class="ev-pill ev-pill-brand">Event Storyline</span>
+              <span class="ev-pill ev-pill-brand">{{ 'Developing Story' if cluster.days|length > 1 else 'News Event' }}</span>
             {% endif %}
             {% if briefing_ctx and briefing_ctx.uncertainty_label %}
               <span class="ev-pill">{{ briefing_ctx.uncertainty_label }}</span>
@@ -66,7 +66,7 @@
           <span class="ev-metric-sub">{{ cluster.days|length }} calendar day{{ '' if cluster.days|length == 1 else 's' }}</span>
         </div>
         <div>
-          <span class="ev-metric-label">First tracked</span>
+          <span class="ev-metric-label">First reported</span>
           <span class="ev-metric-val">
             {% if cluster.first_seen_iso %}
               <time datetime="{{ cluster.first_seen_iso }}" data-local-time>{{ cluster.first_seen }}</time>
@@ -109,7 +109,7 @@
 
     {% if briefing_ctx and (briefing_ctx.what_happened or briefing_ctx.why_it_matters) %}
     <section class="ev-card ev-card-briefing" aria-labelledby="briefing-heading">
-      <h2 id="briefing-heading" class="ev-section-kicker">Briefing Synthesis</h2>
+      <h2 id="briefing-heading" class="ev-section-kicker">Summary</h2>
       <div class="ev-briefing-prose">
         {% if briefing_ctx.what_happened %}
           <p>{{ briefing_ctx.what_happened }}</p>
@@ -118,15 +118,13 @@
           <p class="ev-briefing-why"><strong>Why it matters:</strong> {{ briefing_ctx.why_it_matters }}</p>
         {% endif %}
         {% if briefing_ctx.material_change %}
-          <p class="ev-briefing-change"><strong>Latest change:</strong> {{ briefing_ctx.material_change }}</p>
+          <p class="ev-briefing-change"><strong>Latest development:</strong> {{ briefing_ctx.material_change }}</p>
         {% endif %}
       </div>
       <div class="ev-card-foot">
         <span>From <a href="{{ briefing_ctx.view_href }}">{{ briefing_ctx.view_name }}</a> briefing</span>
-        {% if briefing_ctx.salience %}<span>Salience {{ briefing_ctx.salience }}/5</span>{% endif %}
-        {% if briefing_ctx.event_date_evidence %}<span>Date evidence: &ldquo;{{ briefing_ctx.event_date_evidence }}&rdquo;</span>{% endif %}
         {% if briefing_ctx.featured_views and briefing_ctx.featured_views|length > 1 %}
-          <span>Also featured in:
+          <span>Also covered in:
             {% for fv in briefing_ctx.featured_views %}
               {% if fv.name != briefing_ctx.view_name %}
                 <a href="{{ fv.href }}">{{ fv.name }}</a>{% if not loop.last %}, {% endif %}
@@ -169,7 +167,6 @@
             {% if pr.severity %} · {{ pr.severity|upper }}{% endif %}
           </div>
           {% if pr.summary %}<p class="ev-primary-summary">{{ pr.summary[:260] }}{% if pr.summary|length > 260 %}&hellip;{% endif %}</p>{% endif %}
-          {% if pr.rationale %}<div class="ev-primary-meta">Match basis: {{ pr.rationale }}</div>{% endif %}
         </li>
         {% endfor %}
       </ul>
@@ -179,7 +176,7 @@
     {% if cluster.days|length > 1 or cluster.milestones.origin %}
     <section class="ev-arc-grid" aria-label="Coverage trajectory and milestones">
       <div class="ev-panel">
-        <h2>Coverage by Day (UTC)</h2>
+        <h2>Coverage by Day</h2>
         <div class="ev-bars" role="list" aria-label="Daily article count">
           {% for d in cluster.days %}
             <a class="ev-bar-col{% if d.is_peak_day %} is-peak{% endif %}{% if d.is_first_day %} is-first{% endif %}"
@@ -200,7 +197,7 @@
           {% if cluster.milestones.origin %}
             {% set o = cluster.milestones.origin %}
             <li class="ev-ms-item ms-origin">
-              <span class="ev-ms-kicker">First tracked · {{ o.when }}</span>
+              <span class="ev-ms-kicker">First reported · {{ o.when }}</span>
               <a href="{{ o.url }}" target="_blank" rel="noopener">{{ o.title }}</a>
               <span class="ev-ms-sub">{{ o.outlet }}</span>
             </li>
@@ -279,7 +276,7 @@
                 {% elif m.when %}
                   <span class="ev-art-time">{{ m.when }}</span>
                 {% endif %}
-                {% if m.is_origin %}<span class="ev-art-badge">Earliest tracked</span>{% endif %}
+                {% if m.is_origin %}<span class="ev-art-badge">Earliest report</span>{% endif %}
                 {% if m.is_rep %}<span class="ev-art-badge">Lead story</span>{% endif %}
               </div>
               <a class="ev-art-title" href="{{ m.url }}" target="_blank" rel="noopener">{{ m.title }}</a>

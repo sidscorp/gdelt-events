@@ -74,16 +74,16 @@ def _fmt_span(first_dt: datetime | None, latest_dt: datetime | None) -> str:
         return ""
     secs = max(0, int((latest_dt - first_dt).total_seconds()))
     if secs < 600:
-        return "Single snapshot"
+        return "Single update"
     hours = secs // 3600
     mins = (secs % 3600) // 60
     if hours < 1:
-        return f"{mins}m span"
+        return f"{mins} min"
     if hours < 24:
-        return f"{hours}h {mins}m span" if mins else f"{hours}h span"
+        return f"{hours}h {mins}m" if mins else f"{hours}h"
     days = hours // 24
     rem_h = hours % 24
-    return f"{days}d {rem_h}h span" if rem_h else f"{days}d span"
+    return f"{days}d {rem_h}h" if rem_h else f"{days}d"
 
 
 def _clean_outlet(member: dict) -> str:

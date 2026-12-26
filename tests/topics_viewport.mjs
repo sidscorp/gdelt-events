@@ -31,20 +31,32 @@ const views = GROUPS.flatMap((group, g) => Array.from({ length: 9 }, (_, i) => {
   return { id, name, group, description: 'Synthetic' };
 }));
 const found = (extra = {}) => ({
-  start: '2026-12-22T00:00:00Z', end: '2026-12-25T23:45:00Z', entities: [], registry: [], topics: [],
+  // Old on purpose, so the index always reads as a snapshot.
+  start: '2025-12-22T00:00:00Z', end: '2025-12-25T23:45:00Z', entities: [], registry: [], topics: [],
   stories: [], matched: 0, truncated: false, ...extra,
 });
 const hitStory = (title, url, extra = {}) => ({
   title, url, stamp: '2026-12-24T14:05:00Z', outlet: 'Wire', cluster: null,
   matched_in: 'title', excerpt: '', ...extra,
 });
+const MEDTRONIC = {
+  id: 'sec:1613103', name: 'Medtronic plc', symbol: 'MDT', exchange: 'NYSE', lookup: 'MEDTRONIC',
+  via: 'Company name', as_of: '2026-12-20',
+};
 const SEARCHES = {
+  mdt: found({
+    companies: [{ ...MEDTRONIC, via: 'Ticker' }, { ...MEDTRONIC, id: 'sec:0', name: 'Unnamed Holdings', lookup: '' }],
+    matched: 1,
+    stories: [hitStory('Unrelated MDT timetable', 'https://news.test/mdt')],
+    related: [{ name: 'Acme Clinic', kind: 'Organization', stories: 2 },
+      { name: 'Acme Sprint', kind: 'Unverified name', stories: 2 }],
+  }),
   med: found({
     registry: ['Medtronic', 'Medtronic Sofamor Danek'],
     entities: [{ name: 'Medtronic', kind: 'Organization', documents: 2 }],
   }),
   medtronic: found({
-    registry: ['Medtronic'], matched: 500, truncated: true,
+    companies: [MEDTRONIC], registry: ['Medtronic'], matched: 500, truncated: true,
     entities: [
       { name: 'Medtronic', kind: 'Organization', documents: 2 },
       { name: 'Medtronic Diabetes', kind: 'Organization', documents: 1 },
@@ -104,7 +116,7 @@ async function route(route, stub) {
     if (q === 'boom') return route.fulfill({ status: 503, json: { error: 'x' } });
     if (q === 'slow') await new Promise(resolve => setTimeout(resolve, 900));
     // An aborted request can no longer be answered.
-    return route.fulfill({ json: SEARCHES[q] || found() }).catch(() => {});
+    return route.fulfill({ json: SEARCHES[q.toLowerCase()] || found() }).catch(() => {});
   }
   if (url.pathname === '/api/topic_activity') {
     stub.requests.push(url.searchParams);
@@ -486,6 +498,33 @@ async function discovery(width, height) {
   assert.ok(overflow <= 0, `${at} no sideways scroll: ${overflow}`);
   await stories.last().evaluate(el => el.scrollIntoView({ block: 'center' }));
   assert.ok(await hit(stories.last()), `${at} coverage reachable`);
+
+  assert.equal(await block('Company matches').locator('button').count(), 0, `${at} already the lookup`);
+  assert.equal(await page.locator('.discovery-stale').textContent(), 'Index through Dec 25, 2025, 23:45 UTC · snapshot', at);
+
+  await search.fill('MDT');
+  const company = block('Company matches');
+  await company.waitFor();
+  assert.equal(await company.locator('.discovery-note').textContent(),
+    'Registry suggestions only. Article counts still match “MDT”.', at);
+  assert.equal(await company.locator('button').count(), 1, `${at} no search without a usable name`);
+  assert.equal(await company.locator('span.discovery-chip').first().textContent(),
+    'Medtronic plcMDT · NYSE · Ticker · Registry 2026-12-20', at);
+  assert.deepEqual(await stories.allTextContents(), ['Unrelated MDT timetable'], `${at} literal search kept`);
+  const mentioned = block('Also mentioned');
+  assert.deepEqual(await mentioned.locator('button').allTextContents(),
+    ['Acme ClinicOrganization · 2 matching reports', 'Acme SprintUnverified name · 2 matching reports'], at);
+  assert.match(await mentioned.locator('.discovery-note').last().textContent(), /^Unverified name: GDELT classified/, at);
+  assert.equal(await block('Companies, people & places').count(), 0, at);
+  assert.ok(await page.locator('#topics').evaluate(el => el.scrollWidth <= el.clientWidth), `${at} company width`);
+  await company.getByRole('button', { name: 'Search “Medtronic”', exact: true }).click();
+  assert.equal(await search.inputValue(), 'Medtronic', `${at} explicit company search`);
+  assert.ok(await page.locator('#topics').isVisible(), at);
+  await page.getByRole('link', { name: 'Pump event' }).waitFor();
+  assert.equal(await page.getByText('Unrelated MDT timetable').count(), 0, `${at} old results replaced`);
+  assert.equal(stub.searches.at(-1), 'Medtronic', at);
+  await search.fill('medtronic');
+  await block('Recent coverage').waitFor();
 
   // Re-rendering the topic list must not repeat the search.
   const sent = stub.searches.length;

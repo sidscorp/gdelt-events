@@ -18,6 +18,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
@@ -62,6 +63,8 @@ INGEST_CYCLE_TARGET_S = 540.0
 INGEST_LOCK_RESERVE_S = 240.0
 INGEST_LOCK_WAIT_WANT_S = 240.0
 FDA_EVENTS_TIMEOUT_S = 180.0
+DISCOVERY_TIMEOUT_S = 180
+DISCOVERY_MIN_BUDGET_S = 90
 DEFER_EXIT_CODE = 3  # non-zero: a deferral is not success (see #42)
 
 
@@ -202,6 +205,44 @@ def _fda_diagnostics(stderr: bytes | None) -> str:
     return (stderr or b"")[-4096:].decode("utf-8", errors="replace").strip()
 
 
+def _child_python() -> tuple[str, dict]:
+    """Interpreter and environment for a worker that a timeout must really stop."""
+    python = sys.executable
+    env = os.environ.copy()
+    if sys.platform == "win32" and python != sys._base_executable:
+        # As in multiprocessing.popen_spawn_win32, target the interpreter
+        # directly so a timeout kills the worker, bypassing the venv launcher.
+        env["__PYVENV_LAUNCHER__"] = python
+        python = sys._base_executable
+    return python, env
+
+
+def _refresh_discovery(cycle_started: float) -> None:
+    """Rebuild the search index where a first build has opted this data directory in."""
+    log = logging.getLogger("gdelt_ingest")
+    if not (DATA_DIR / "discovery.sqlite3").is_file():
+        return
+    remaining = min(DISCOVERY_TIMEOUT_S,
+                    int(INGEST_CYCLE_TARGET_S - (time.monotonic() - cycle_started) - 15))
+    if remaining < DISCOVERY_MIN_BUDGET_S:
+        log.info("Discovery refresh deferred: %ds left in this cycle", max(remaining, 0))
+        return
+    python, env = _child_python()
+    try:
+        # The staging directory goes with anything a killed build leaves in it.
+        with tempfile.TemporaryDirectory(prefix="discovery-staging-", dir=DATA_DIR) as staging:
+            subprocess.run(
+                [python, "-X", "utf8", str(_REPO_ROOT / "scripts" / "build_discovery.py"),
+                 "--data-dir", str(DATA_DIR), "--if-changed", "--staging-dir", staging],
+                env=env, capture_output=True, timeout=remaining, check=True,
+            )
+    except subprocess.CalledProcessError as exc:
+        log.error("Discovery refresh failed (non-fatal), exit %d: %s",
+                  exc.returncode, _fda_diagnostics(exc.stderr))
+    except Exception:
+        log.exception("Discovery refresh failed (non-fatal)")
+
+
 def _run_fda_events(cycle_started: float) -> None:
     """Keep a DuckDB fail-fast or a stalled OpenFDA request inside the worker."""
     log = logging.getLogger("gdelt_ingest")
@@ -212,13 +253,7 @@ def _run_fda_events(cycle_started: float) -> None:
         return
 
     log.info("FDA events starting (timeout %.1fs)", timeout)
-    python = sys.executable
-    env = os.environ.copy()
-    if sys.platform == "win32" and python != sys._base_executable:
-        # As in multiprocessing.popen_spawn_win32, target the interpreter
-        # directly so a timeout kills the writer, bypassing the venv launcher.
-        env["__PYVENV_LAUNCHER__"] = python
-        python = sys._base_executable
+    python, env = _child_python()
     try:
         result = subprocess.run(
             [python, "-X", "utf8", "-m", "pipeline.fda_events",
@@ -370,6 +405,9 @@ def run_ingest(force_prune: bool = False, prune_days: int | None = None) -> None
                 _run_fda_events(cycle_started)
             except Exception:
                 log.exception("FDA events failed (non-fatal)")
+
+        # Not gated on data_changed, so a failed or deferred refresh is retried.
+        _refresh_discovery(cycle_started)
 
         log.info("Ingest complete in %.1fs", time.monotonic() - cycle_started)
 

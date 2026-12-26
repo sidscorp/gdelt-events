@@ -47,6 +47,7 @@ import datetime as dt
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import time
 
@@ -189,6 +190,18 @@ def build(days, dry_run=False):
             log.info("  %s.%s window: %s .. %s", t, col, lo, hi)
     finally:
         con.close()
+
+    # An existing search index opted this directory in; rebuild it from the new slice.
+    if os.path.exists(os.path.join(DEV_DATA, "discovery.sqlite3")):
+        builder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "build_discovery.py")
+        # No timeout: this is an offline job, and abandoning a builder does not stop it.
+        try:
+            subprocess.run([sys.executable, "-X", "utf8", builder, "--data-dir", DEV_DATA,
+                            "--if-changed"], check=True)
+        except (OSError, subprocess.SubprocessError) as e:
+            log.error("new slice is in place but the search index was not rebuilt; "
+                      "the previous index remains: %s", e)
+            return 4
 
     log.info("done in %.1fs, %d rows total", time.time() - t0, sum(counts.values()))
     return 0

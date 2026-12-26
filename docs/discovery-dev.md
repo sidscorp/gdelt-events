@@ -1,60 +1,92 @@
-# Discovery search: development acceptance
+# Discovery search: development preview
 
-Development only. The index is a snapshot: it does not update as articles arrive, and nothing
-schedules a rebuild. Production is not wired up.
+A development preview, not a production feature. Do not build an index in the production data
+directory: building one is what opts a directory into automatic refresh.
 
-## Build
+## What it shows
+
+From the All tab of the Topics panel, three or more characters search:
+
+- **Articles** from the 72 hours ending at the newest indexed article, titles and summaries, all
+  languages. Matching is on ordered word tokens (`GLP-1` also matches `GLP 1`). The query is never
+  rewritten or expanded.
+- **Company matches** from the entity registry: an exact ticker, company name or registry alias.
+  A suggestion with its registry date and an explicit button to search that name.
+- **Names** GDELT extracted, the FDA device registry, related topics and **Also mentioned**: names
+  in matching reports from at least two outlets. A "person" whose name is, or begins with, a registry
+  company name of four or more characters is kept and labelled **Unverified name**. The label is set
+  when the index is built, so it is the same for every query.
+
+## Build and refresh
+
+First build, by hand, which also opts the directory in:
 
     python scripts/build_discovery.py --data-dir <dev data dir>
 
-Reads `gdelt.duckdb` read-only and writes `discovery.sqlite3` beside it. A failed build leaves the
-previous index in place. On Windows the final replace fails while a request holds the old file open;
-run it again, or stop the dev dashboard first. Record build time, file size and a few response times.
+After that:
 
-## A1: Check in the Topics panel, All tab
+- Ingest rebuilds it at the end of a cycle when the directory has an index and at least 90 seconds
+  of the cycle remain (at most 180 seconds). A failure or deferral is logged, never fails ingest,
+  and is retried next cycle.
+- The dev snapshot rebuild runs the builder again after swapping in a new slice. If that fails the
+  script exits non-zero and the previous index stays.
+- `--if-changed` skips the build when the database, entity registry and data version are unchanged.
 
-[Open the development dashboard](http://rainbow-boi:8016/?hours=3) and press Cmd/Ctrl+K.
-The Dec 22–25 article index is separate from the newer activity preview and Now headlines.
-Pass if readers can find coverage without knowing a category, understand why each suggestion
-appears, and clear or replace a query without stale results. No saved searches or entity pages.
+Each build reads DuckDB read-only, copies the 72-hour window into temporary tables, writes a new
+SQLite file and replaces the old one only when complete. Nothing is updated in place. On Windows the
+replace is retried while a request holds the old file open, then given up until the next run.
 
-Dec 26 dev baseline (`23f7d8a`): 335,047 indexed URLs; 253,526,016 bytes on disk; build
-40.6 seconds including SSH. One HTTP request per example from the Mac took 59–99 ms
-excluding the 250 ms typing delay. This is a smoke check, not a load test.
+**Two different times.** The panel's dates come from the reporting in the index, not from when it
+was built. An index whose newest article is more than 90 minutes old is labelled a snapshot. A
+successful build from stale data is still stale. The registry date on a company match is when the
+registry was built.
 
-Results depend on the slice. Judge the labels and the claims, not particular counts.
+## Measured so far
 
-1. `Medtronic`: the FDA registry block says it is not article counts and offers Medical Devices and
-   FDA. Expect 3 article matches, 19 separate organization document mentions and no tagged
-   topic overlap on this snapshot. A prefix such as `Medtr` lists
-   names without offering either topic as a registry association.
-2. `Anthropic`: related topics are ones observed on matching articles. Extracted-name counts are
-   separate from the article count. Expect 474 matches, 119 AI Sector and 38 AI Governance
-   & Regulation. Check an article link. Topic links open the full topic, not a filtered feed.
-3. `Claude`: ambiguous on purpose. People, companies and places stay as separate names; nothing says
-   they are the same entity or that Claude means Anthropic.
-4. `GLP-1`: matches the phrase with or without the hyphen; no expansion to drug names.
-   Expect 23 matches. Open the Mindy Kaling event and check it has a story page.
-5. `zzqxv`: a clear "no stories or names match" line, and no "no matching topics" beside it.
-6. Fast replace: type one name, then quickly another. Only the second name's results appear.
+The first full-slice index (before the 72-hour window) on the dev data: 335,047 URLs, 253,526,016
+bytes, built in 40.6 seconds including SSH, with single requests from the Mac taking 59–99 ms
+excluding the 250 ms typing delay. The 72-hour build, its size, the refresh inside an ingest cycle
+and query latency with the newer tables have not been measured. Record them on the first refresh.
+
+## Check in the Topics panel
+
+[Open the development dashboard](http://rainbow-boi:8016/?hours=3) and press Cmd/Ctrl+K. Judge
+labels and claims, not particular counts.
+
+These are examples, not special cases: try companies from other sectors and expect the same rules.
+
+1. A device maker, for example `Medtronic`: the FDA registry block says it is not article counts. A
+   prefix lists names without offering either topic as a registry association. A product GDELT
+   called a person shows as an unverified name.
+2. A ticker, for example `MDT`: a company suggestion with its registry date. Results still match the
+   ticker until you press the search button.
+3. An ambiguous word, for example `Claude`: people, companies and places stay separate names.
+4. `GLP-1`: matches with or without the hyphen; no expansion to drug names.
+5. `zzqxv`: a clear "no stories or names match" line.
+6. Type one name, then quickly another. Only the second name's results appear.
 7. Two characters shows a hint. Clearing the field removes the results.
 8. Following and Trending keep their own scope and say that All searches stories and names.
-9. Phone width (320px and 390px): results scroll inside the sheet, no sideways scroll, and Close
-   resets the search.
-10. In the isolated fixture only, simulate a missing index: the panel reports search as
-    unavailable and topic filtering still works. Do not modify the shared dev index.
+9. At 320px and 390px, results scroll inside the sheet with no sideways scroll; Close resets.
 
 ## Limits
 
-- Literal phrase match on titles and summaries, all languages. No stemming, fuzzy match or aliases.
+- No stemming, fuzzy match or alias expansion for articles.
 - Topic counts and truncation apply to the newest 500 matching articles.
-- Name suggestions are prefix matches. Only the first 80 names alphabetically under a prefix are
-  ranked, so a short, common prefix can miss a frequent name.
+- Name suggestions are prefix matches. Extracted labels are not verified identities.
+- "Unverified name" only compares full registry company names. A product named after a brand, alias
+  or ticker, or with no company name in it, can still show as a person. A real person whose name
+  begins with a company's name (a one-word company that is also a first name) is labelled too.
+- Company suggestions need an exact key and show at most five. A missing registry file means none.
+- "Also mentioned" counts matching reports, not distinct events, and states no relationship. Reports
+  with no known outlet and copies of a report are left out.
+- Listings, quote pages and roundups are recognised by address path, a few English headline phrases
+  and roundup patterns. Others, including other languages, are not recognised. Long headlines that
+  repeat the query rank low even when they are genuine.
 - A query that exceeds 0.7s reports search as unavailable.
-- Extracted labels are not verified identities. For example, the dev data calls
-  “Medtronic Hugo” a person. Review name quality and result relevance before any rollout.
+- A build killed by its timeout can leave DuckDB spill files in `duckdb_tmp`.
 
 ## Rollback
 
-Redeploy the previous dashboard files and restart the dev dashboard. The index is a separate file
-that older code never reads; remove it when no longer wanted.
+Remove `discovery.sqlite3` from the data directory to stop automatic refresh; the panel then reports
+search as unavailable while topic filtering works. To remove the feature, redeploy the previous
+dashboard, pipeline and script files and restart the dev dashboard. Older code never reads the file.

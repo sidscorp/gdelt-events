@@ -34,7 +34,7 @@ An event has a shareable permalink that gathers the outlets covering it. Some ev
 
 Briefings are read from cache, with numbered citations back to sources. The configured model and briefing schedule are documented on [Methodology](https://gdeltmonitor.com/methodology).
 
-Development only: search across stories and names from the Topics panel needs an offline index and is not wired up in production. See [docs/discovery-dev.md](docs/discovery-dev.md). Features described here may be ahead of the production site until released; [CHANGELOG.md](CHANGELOG.md) marks candidates.
+Development preview only: searching stories and names from the Topics panel needs an index of the latest 72 hours, built once by hand for a data directory and refreshed from then on. It is not enabled in production. See [docs/discovery-dev.md](docs/discovery-dev.md). Features described here may be ahead of the production site until released; [CHANGELOG.md](CHANGELOG.md) marks candidates.
 
 ## Documentation
 
@@ -43,7 +43,7 @@ Development only: search across stories and names from the Topics panel needs an
 | [/methodology](https://gdeltmonitor.com/methodology) | How stories are selected, ranked, summarized and measured |
 | [dashboard/PAGEVIEWS.md](dashboard/PAGEVIEWS.md) | What reader analytics records and for how long |
 | [docs/PUBLIC-FEEDS.md](docs/PUBLIC-FEEDS.md) | The official public-feeds sidecar |
-| [docs/discovery-dev.md](docs/discovery-dev.md) | Development acceptance for story and name search |
+| [docs/discovery-dev.md](docs/discovery-dev.md) | Development preview of story and name search: build, refresh, limits, rollback |
 | [tests/README.md](tests/README.md) | Test layers and how to run them |
 | [CHANGELOG.md](CHANGELOG.md) | Why each change was made and how it was verified |
 

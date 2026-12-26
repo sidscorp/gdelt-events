@@ -2750,6 +2750,12 @@ function discoveryButton(parent, label, detail, action) {
   parent.appendChild(button);
 }
 
+function noteUnverified(block, entries) {
+  if (!entries.some(entry => entry.kind === 'Unverified name')) return;
+  block.appendChild(el('p', 'discovery-note',
+    'Unverified name: GDELT classified it as a person, but the name also matches or starts with a company name.'));
+}
+
 function searchFor(name) {
   topicSearch.value = name;
   // The clicked button is about to go. Don't raise a touch keyboard for it.
@@ -2769,7 +2775,10 @@ function renderDiscovery(query, data) {
   const topics = data.topics.filter(topic => viewsById[topic.id]);
   const stories = data.stories.filter(storyHref);
   const firm = data.registry.find(name => name.toLowerCase() === needle);
-  const found = stories.length || topics.length || data.entities.length || data.registry.length;
+  const companies = data.companies || [];
+  const related = data.related || [];
+  const found = companies.length || stories.length || topics.length ||
+    data.entities.length || data.registry.length;
   const status = document.getElementById('discoveryStatus');
   if (!found) status.textContent = `No stories or names match “${query}” in this window.`;
   else if (!data.matched) status.textContent = 'No article titles or summaries match. Names are listed below.';
@@ -2780,7 +2789,30 @@ function renderDiscovery(query, data) {
   const range = from === to ? from : `${from}–${to.startsWith(from.slice(0, 4)) ? to.slice(4) : to}`;
   const scope = el('p', 'discovery-scope', `${range} · All languages · titles & summaries`);
   document.getElementById('discoveryResults').appendChild(scope);
+  if (Date.now() - Date.parse(data.end) > 90 * 60000) {
+    const older = new Date(data.end).getUTCFullYear() !== new Date().getUTCFullYear();
+    const through = discoveryDate(data.end, {
+      ...(older && { year: 'numeric' }), hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    });
+    document.getElementById('discoveryResults').appendChild(
+      el('p', 'discovery-note discovery-stale', `Index through ${through} UTC · snapshot`));
+  }
 
+  if (companies.length) {
+    const block = discoveryBlock('Company matches',
+      `Registry suggestions only. Article counts still match “${query}”.`);
+    for (const company of companies) {
+      discoveryButton(block, company.name, [
+        company.symbol, company.exchange, company.via, company.as_of && `Registry ${company.as_of}`,
+      ].filter(Boolean).join(' · '), null);
+      const term = company.lookup || '';
+      if (term.length < 3 || term.length > 80 || term.toLowerCase() === needle) continue;
+      // The registry's lookup form is normalised; borrow the company's capitals.
+      const lookup = company.name.toLowerCase().startsWith(term.toLowerCase())
+        ? company.name.slice(0, term.length) : term;
+      discoveryButton(block, `Search “${lookup}”`, '', () => searchFor(lookup));
+    }
+  }
   if (topics.length) {
     const block = discoveryBlock('Related topics', 'Tags on matching articles. Opens the full topic.');
     for (const topic of topics) {
@@ -2808,8 +2840,21 @@ function renderDiscovery(query, data) {
         // Already searched, or longer than a query may be.
         entity.name.toLowerCase() === needle || entity.name.length > 80 ? null : () => searchFor(entity.name));
     }
+    noteUnverified(block, data.entities);
   }
-  if (!stories.length) return;
+  if (stories.length) renderDiscoveryStories(stories);
+  if (related.length) {
+    const block = discoveryBlock('Also mentioned',
+      'GDELT names in matching coverage from multiple outlets. Not verified relationships.');
+    for (const entry of related) {
+      discoveryButton(block, entry.name, `${entry.kind} · ${entry.stories} matching reports`,
+        entry.name.length > 80 ? null : () => searchFor(entry.name));
+    }
+    noteUnverified(block, related);
+  }
+}
+
+function renderDiscoveryStories(stories) {
   const block = discoveryBlock('Recent coverage');
   const list = el('ol');
   for (const story of stories) {

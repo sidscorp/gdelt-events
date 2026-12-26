@@ -1,7 +1,10 @@
 """Discovery index build and search on a small isolated DuckDB."""
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import duckdb
 import pytest
@@ -187,6 +190,383 @@ def test_missing_broken_and_empty_index(client, tmp_path):
         build(tmp_path)
     assert (tmp_path / "discovery.sqlite3").read_bytes() == b"previous index"
     assert not list(tmp_path.glob("discovery-*.tmp"))
+
+
+def make_registry(path):
+    """entities.duckdb: one live Medtronic, a dead namesake and a shared ticker."""
+    live = "2026-12-20 04:00:00"
+    with duckdb.connect(str(path / "entities.duckdb")) as con:
+        con.execute("CREATE TABLE entity_registry(entity_id VARCHAR, canonical_name VARCHAR, "
+                    "norm_name VARCHAR, cik BIGINT, tickers VARCHAR[], exchange VARCHAR, "
+                    "live BOOLEAN, built_at TIMESTAMP)")
+        con.executemany("INSERT INTO entity_registry VALUES (?,?,?,?,?,?,?,?)", [
+            ("sec:1613103", "Medtronic plc", "MEDTRONIC", 1613103, ["MDT"], "NYSE", True, live),
+            ("sec:2", "MEDTRONIC INC", "MEDTRONIC", 2, ["MDTX"], "NYSE", False, live),
+            ("fda:3", "Medtronic Private", "MEDTRONIC", None, [], None, True, live),
+            ("sec:4", "Alpha Systems", "ALPHA SYSTEMS", 4, ["AMBI", "ALSY"], "Nasdaq", True, live),
+            ("sec:5", "Beta Systems", "BETA SYSTEMS", 5, ["AMBI"], None, True, live),
+        ])
+        con.execute("CREATE TABLE entity_alias(entity_id VARCHAR, alias VARCHAR, "
+                    "norm_alias VARCHAR, tier VARCHAR, auto_join BOOLEAN)")
+        con.executemany("INSERT INTO entity_alias VALUES (?,?,?,?,?)", [
+            ("sec:1613103", "Medtronic Public", "MEDTRONIC", "T1_NAME_SINGLE", True),
+            ("sec:1613103", "Covidien", "COVIDIEN", "T2_SUCCESSOR", True),
+            ("sec:1613103", "Unjoined Name", "UNJOINED NAME", "T1_NAME_DISTINCT", False),
+            ("sec:1613103", "Fuzzy Name", "FUZZY NAME", "T3_FUZZY", True),
+        ])
+
+
+def add_source_rows(path, statements):
+    with duckdb.connect(str(path / "gdelt.duckdb")) as con:
+        for sql, rows in statements:
+            con.executemany(sql, rows)
+
+
+def rebuild(client, tmp_path):
+    from build_discovery import build
+
+    build(tmp_path)
+
+    def search(q):
+        response = client.get("/api/discovery", query_string={"q": q})
+        assert response.status_code == 200, response.json
+        return response.json
+
+    return search
+
+
+def test_companies_need_an_exact_key_and_change_no_counts(client, tmp_path):
+    make_data(tmp_path, [gal("https://d.test/1", "MDT timetable for the metro", minute=1),
+                         gal("https://d.test/2", "Medtronic results due", minute=2)])
+    make_registry(tmp_path)
+    search = rebuild(client, tmp_path)
+
+    ticker = search("mdt")
+    assert ticker["companies"] == [{
+        "id": "sec:1613103", "name": "Medtronic plc", "symbol": "MDT", "exchange": "NYSE",
+        "lookup": "MEDTRONIC", "via": "Ticker", "as_of": "2026-12-20"}]
+    # The article search stays literal: the company adds no stories.
+    assert ticker["matched"] == 1 and titles(ticker) == ["MDT timetable for the metro"]
+    for query, via in [("medtronic", "Company name"), ("Medtronic  PLC", "Company name"),
+                       ("covidien", "Registry alias")]:
+        assert [(c["id"], c["via"], c["symbol"]) for c in search(query)["companies"]] == [
+            ("sec:1613103", via, "MDT")], query
+    for query in ("medtronic pl", "medtroni", "mdtx", "unjoined name", "fuzzy name",
+                  "medtronic private"):
+        assert search(query)["companies"] == [], query
+    assert [(c["name"], c["symbol"], c["exchange"]) for c in search("ambi")["companies"]] == [
+        ("Alpha Systems", "AMBI", "Nasdaq"), ("Beta Systems", "AMBI", "")]
+
+
+def test_index_without_the_newer_tables_still_answers(client, tmp_path):
+    make_data(tmp_path)
+    search = rebuild(client, tmp_path)
+    with sqlite3.connect(tmp_path / "discovery.sqlite3") as con:
+        con.execute("DROP TABLE companies")
+        con.execute("DROP TABLE mentions")
+    result = search("medtronic")
+    assert result["companies"] == [] and result["related"] == [] and result["matched"] == 2
+
+
+def test_corrupt_registry_keeps_the_previous_index(client, tmp_path):
+    make_data(tmp_path)
+    (tmp_path / "discovery.sqlite3").write_bytes(b"previous index")
+    (tmp_path / "entities.duckdb").write_bytes(b"not a database" * 100)
+    from build_discovery import build
+
+    with pytest.raises(duckdb.Error):
+        build(tmp_path)
+    assert (tmp_path / "discovery.sqlite3").read_bytes() == b"previous index"
+    assert not list(tmp_path.glob("discovery-*.tmp"))
+
+
+def test_frequent_names_past_the_first_eighty_are_still_suggested(client, tmp_path):
+    make_data(tmp_path)
+    rows = [(f"z{i}", f"Zed Alpha {i:03},1", None, None) for i in range(100)]
+    rows += [(f"y{i}", "Zed Zulu,1", None, None) for i in range(3)]
+    add_source_rows(tmp_path, [("INSERT INTO gkg VALUES (?,?,?,?)", rows)])
+    result = rebuild(client, tmp_path)("zed")
+    assert result["entities"][0] == {"name": "Zed Zulu", "kind": "Organization", "documents": 3}
+    assert len(result["entities"]) == 5
+
+
+def test_reporting_outranks_listings_quote_pages_and_roundups(client, tmp_path):
+    make_data(tmp_path, [
+        gal("https://e.test/news/1", "Gadgets fall as traders react in stock markets", minute=1),
+        gal("https://e.test/news/2", "Sector update", "Gadgets makers guided higher.", minute=2),
+        gal("https://e.test/news/3", "Regulator opens an inquiry into gadgets",
+            "Buy now pay later plans and free shipping offers are under review.", minute=3),
+        gal("https://e.test/news/4", "5 things to know about gadgets", minute=4),
+        gal("https://e.test/shop/5", "Gadgets: Buy now", minute=5),
+        gal("https://e.test/quotes/6", "Gadgets", minute=6),
+        gal("https://e.test/news/7", "Gadgets cheap gadgets best gadgets deals on every model "
+            "for all homes this season", minute=7),
+    ])
+    result = rebuild(client, tmp_path)("gadgets")
+    assert result["matched"] == 7
+    assert [s["url"].removeprefix("https://e.test/") for s in result["stories"]] == [
+        "news/3", "news/1", "news/2", "news/7", "quotes/6"]
+
+
+def test_near_copies_collapse_unless_a_figure_differs(client, tmp_path):
+    base = "Medtronic recalls insulin pumps after reports of battery faults in hospitals across the country"
+    units = "Medtronic says the fix will reach all affected patients in the coming weeks covering {} devices"
+    make_data(tmp_path, [
+        gal("https://f.test/1", base, minute=1),
+        gal("https://f.test/2", base + " today", minute=2),
+        gal("https://f.test/3", units.format(100), minute=3),
+        gal("https://f.test/4", units.format(200), minute=4),
+    ])
+    result = rebuild(client, tmp_path)("medtronic")
+    assert titles(result) == [units.format(200), units.format(100), base + " today"]
+
+
+def test_related_names_need_separate_stories_and_outlets(client, tmp_path):
+    make_data(tmp_path, [
+        gal("https://g.test/1", "Medtronic trial starts", minute=1, outlet="Alpha"),
+        gal("https://g.test/2", "Medtronic wins approval", minute=2, outlet="Beta"),
+        gal("https://g.test/3", "Medtronic expands", minute=3, outlet="Alpha"),
+        gal("https://g.test/4", "Medtronic merger talk", minute=4, outlet="Gamma"),
+        gal("https://g.test/5", "Medtronic merger rumour", minute=5, outlet="Delta"),
+        gal("https://g.test/6", "Unrelated story", minute=6, outlet="Beta"),
+    ])
+    add_source_rows(tmp_path, [
+        ("INSERT INTO clusters VALUES (?)", [("cmerge",)]),
+        ("INSERT INTO cluster_members VALUES (?,?)",
+         [("https://g.test/4", "cmerge"), ("https://g.test/5", "cmerge")]),
+        ("INSERT INTO gkg VALUES (?,?,?,?)", [
+            ("https://g.test/1", "Acme Clinic,1;Acme Clinic,50;Same Outlet,2;Medtronic Group,3;A 1 2,4",
+             "Jane Roe,5", ""),
+            ("https://g.test/2", "ACME Clinic,1;Medtronic Group,3;A 1 2,4", "Jane Roe,9", ""),
+            ("https://g.test/3", "Same Outlet,2", None, ""),
+            ("https://g.test/4", "Same Cluster,2", None, ""),
+            ("https://g.test/5", "Same Cluster,2", None, ""),
+            ("https://g.test/6", "Once Matched,2", None, ""),
+            ("https://g.test/1", "Once Matched,2", None, ""),
+        ]),
+    ])
+    assert rebuild(client, tmp_path)("medtronic")["related"] == [
+        {"name": "ACME Clinic", "kind": "Organization", "stories": 2},
+        {"name": "Jane Roe", "kind": "Person", "stories": 2},
+    ]
+
+
+def test_person_names_that_start_like_a_company_are_kept_and_labelled(client, tmp_path):
+    make_data(tmp_path, [gal("https://h.test/1", "Medtronic and Claude", minute=1, outlet="Alpha"),
+                         gal("https://h.test/2", "Claude tours Medtronic", minute=2, outlet="Beta")])
+    people = "Claude Monet,1;Medtronic Hugo,2;Medtronic,3"
+    add_source_rows(tmp_path, [("INSERT INTO gkg VALUES (?,?,?,?)", [
+        (url, "Claude,1", people, "") for url in ("https://h.test/1", "https://h.test/2")
+    ])])
+    make_registry(tmp_path)
+    search = rebuild(client, tmp_path)
+    kinds = lambda q: {e["name"]: e["kind"] for e in search(q)["entities"]}
+    # An organization called Claude says nothing about whether Claude Monet is a person.
+    assert kinds("claude")["Claude Monet"] == "Person" and kinds("claude")["Claude"] == "Organization"
+    for query in ("medtr", "Medtronic Hugo"):
+        assert kinds(query)["Medtronic Hugo"] == "Unverified name", query
+    assert [(r["name"], r["kind"]) for r in search("medtronic")["related"]] == [
+        ("Claude", "Organization"), ("Claude Monet", "Person")]
+    assert [(r["name"], r["kind"]) for r in search("tours")["related"]] == []
+    assert ("Medtronic Hugo", "Unverified name") in [
+        (r["name"], r["kind"]) for r in search("claude")["related"]]
+
+
+def test_the_same_rules_apply_to_any_company_and_sector(client, tmp_path):
+    make_data(tmp_path, [
+        gal("https://k.test/1", "CSM Harvest report on Cascade", minute=1, outlet="Alpha"),
+        gal("https://k.test/2", "Why CSM and Harvest matter", minute=2, outlet="Beta"),
+    ])
+    make_registry(tmp_path)
+    live = "2026-12-20 04:00:00"
+    with duckdb.connect(str(tmp_path / "entities.duckdb")) as con:
+        con.executemany("INSERT INTO entity_registry VALUES (?,?,?,?,?,?,?,?)", [
+            ("sec:20", "Cascade Motors Inc", "CASCADE MOTORS", 20, ["CSM", "CSMX"], "NYSE", True, live),
+            ("sec:21", "Harvest Foods Co", "HARVEST FOODS", 21, ["HVF"], "Nasdaq", True, live),
+        ])
+        con.execute("INSERT INTO entity_alias VALUES "
+                    "('sec:20','Cascade Auto','CASCADE AUTO','T1_NAME_DISTINCT',TRUE)")
+    people = ("Cascade Motors Sprint,1;Cascade Motors,2;Cascade Robbins,3;Cascade Auto Smith,4;"
+              "CSMX Jones,5;Harvest Foods Crunch,6;Harvest Moon,7")
+    add_source_rows(tmp_path, [("INSERT INTO gkg VALUES (?,?,?,?)", [
+        (url, "Cascade Motors,1", people, "1#Cascade Mountains#US#US##0#0#x#7")
+        for url in ("https://k.test/1", "https://k.test/2")
+    ])])
+    search = rebuild(client, tmp_path)
+
+    assert [(c["id"], c["via"]) for c in search("csm")["companies"]] == [("sec:20", "Ticker")]
+    assert [(c["id"], c["via"]) for c in search("cascade motors")["companies"]] == [("sec:20", "Company name")]
+    expected = {
+        ("Cascade Motors Sprint", "Unverified name"), ("Cascade Motors", "Unverified name"),
+        ("Cascade Motors", "Organization"), ("Cascade Auto Smith", "Person"),
+        ("Cascade Mountains", "Place"), ("Cascade Robbins", "Person"),
+    }
+    for query in ("casc", "cascade"):
+        found = {(e["name"], e["kind"]) for e in search(query)["entities"]}
+        assert found <= expected and len(found) == 5, query
+    assert [(e["name"], e["kind"]) for e in search("cascade robbins")["entities"]] == [
+        ("Cascade Robbins", "Person")]
+    for name, kind in [("harvest foods crunch", "Unverified name"), ("harvest moon", "Person"),
+                       ("csmx jones", "Person"), ("cascade motors sprint", "Unverified name")]:
+        assert [e["kind"] for e in search(name)["entities"]] == [kind], name
+    related = {(r["name"], r["kind"]) for r in search("why csm")["related"] + search("csm")["related"]}
+    assert ("Cascade Motors", "Unverified name") in related
+    assert not any(kind == "Person" and name.startswith("Cascade Motors") for name, kind in related)
+
+
+def test_a_company_name_that_is_also_its_ticker_still_casts_doubt(client, tmp_path):
+    make_data(tmp_path)
+    make_registry(tmp_path)
+    with duckdb.connect(str(tmp_path / "entities.duckdb")) as con:
+        con.execute("INSERT INTO entity_registry VALUES "
+                    "('sec:30','Pine Holdings','PINE',30,['PINE'],'NYSE',TRUE,'2026-12-20 04:00:00')")
+    add_source_rows(tmp_path, [("INSERT INTO gkg VALUES (?,?,?,?)", [("u9", None, "Pine Valley,1", "")])])
+    search = rebuild(client, tmp_path)
+    assert [(c["id"], c["via"]) for c in search("pine")["companies"]] == [("sec:30", "Ticker")]
+    assert [(e["name"], e["kind"]) for e in search("pine valley")["entities"]] == [
+        ("Pine Valley", "Unverified name")]
+
+
+def test_copies_and_unknown_outlets_are_not_co_mention_evidence(client, tmp_path):
+    base = "Medtronic recalls insulin pumps after reports of battery faults in hospitals across the country"
+    make_data(tmp_path, [
+        gal("https://i.test/1", base, minute=1, outlet="Alpha"),
+        gal("https://i.test/2", base + " today", minute=2, outlet="Beta"),
+        gal("https://i.test/3", "Medtronic shares move", minute=3, outlet="Alpha"),
+        gal("https://i.test/4", "Medtronic names a chair", minute=4, outlet=None, domain=None),
+        gal("https://i.test/5", "Medtronic opens a lab", minute=5, outlet="Unknown"),
+    ])
+    add_source_rows(tmp_path, [("INSERT INTO gkg VALUES (?,?,?,?)", [
+        ("https://i.test/1", "Copied Name,1", None, ""),
+        ("https://i.test/2", "Copied Name,1", None, ""),
+        ("https://i.test/3", "Blank Outlet,1", None, ""),
+        ("https://i.test/4", "Blank Outlet,1", None, ""),
+        ("https://i.test/5", "Blank Outlet,1", None, ""),
+    ])])
+    assert rebuild(client, tmp_path)("medtronic")["related"] == []
+
+
+def article(url, stamp, title="Medtronic update"):
+    return (url, stamp, "wire.test", "Wire", f"{title} {url[-1]}", "")
+
+
+def test_window_is_the_72_hours_before_the_newest_article(client, tmp_path):
+    make_data(tmp_path, [article("https://j.test/a", 20261225120000),
+                         article("https://j.test/b", 20261222120000),
+                         article("https://j.test/c", 20261222115959)])
+    with duckdb.connect(str(tmp_path / "gdelt.duckdb")) as con:
+        con.execute("ALTER TABLE gkg ADD COLUMN V1DATE BIGINT")
+        con.execute("DELETE FROM gkg")
+        con.executemany("INSERT INTO gkg VALUES (?,?,?,?,?)", [
+            ("u1", "Zed Inside,1", None, "", 20261222120000),
+            ("u2", "Zed Before,1", None, "", 20261222115959),
+            ("u3", "Zed After,1", None, "", 20261225120001),
+        ])
+    search = rebuild(client, tmp_path)
+    result = search("medtronic")
+    assert result["matched"] == 2
+    assert result["start"] == "2026-12-22T12:00:00Z" and result["end"] == "2026-12-25T12:00:00Z"
+    assert [e["name"] for e in search("zed")["entities"]] == ["Zed Inside"]
+
+
+def test_recent_table_is_preferred(client, tmp_path):
+    make_data(tmp_path)
+    with duckdb.connect(str(tmp_path / "gdelt.duckdb")) as con:
+        con.execute("CREATE TABLE gal_recent AS SELECT * FROM gal WHERE url='https://a.test/6'")
+    search = rebuild(client, tmp_path)
+    assert search("glp-1")["matched"] == 1 and search("medtronic")["matched"] == 0
+
+
+def test_unchanged_inputs_skip_and_failures_keep_the_old_index(client, tmp_path, monkeypatch):
+    import build_discovery
+
+    make_data(tmp_path)
+    index = tmp_path / "discovery.sqlite3"
+    build_discovery.build(tmp_path, if_changed=True)
+    first = index.stat()
+    build_discovery.build(tmp_path, if_changed=True)
+    assert (index.stat().st_ino, index.stat().st_mtime_ns) == (first.st_ino, first.st_mtime_ns)
+
+    add_source_rows(tmp_path, [("INSERT INTO gal VALUES (?,?,?,?,?,?)",
+                                [gal("https://a.test/new", "Medtronic new story", minute=30)])])
+    build_discovery.build(tmp_path, if_changed=True)
+    assert client.get("/api/discovery?q=medtronic").json["matched"] == 3
+
+    good = index.read_bytes()
+    (tmp_path / "data_version.txt").write_text("2")
+    with monkeypatch.context() as patch:
+        def change_source(*_):
+            (tmp_path / "data_version.txt").write_text("3")
+            return set()
+
+        patch.setattr(build_discovery, "_companies", change_source)
+        with pytest.raises(RuntimeError, match="changed during build"):
+            build_discovery.build(tmp_path, if_changed=True)
+    add_source_rows(tmp_path, [("DELETE FROM gkg WHERE V2DOCUMENTIDENTIFIER=?", [("u1",)])])
+    with duckdb.connect(str(tmp_path / "gdelt.duckdb")) as con:
+        con.execute("ALTER TABLE gkg RENAME TO gkg_gone")
+    with pytest.raises(duckdb.Error):
+        build_discovery.build(tmp_path, if_changed=True)
+    assert index.read_bytes() == good
+    assert not list(tmp_path.glob("discovery-*.tmp"))
+
+
+def test_replace_waits_for_a_reader_to_let_go(tmp_path, monkeypatch):
+    import build_discovery
+
+    real, attempts, waits = build_discovery.os.replace, [], []
+
+    def busy_twice(source, target):
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise PermissionError("in use")
+        real(source, target)
+
+    monkeypatch.setattr(build_discovery.os, "replace", busy_twice)
+    monkeypatch.setattr(build_discovery.time, "sleep", waits.append)
+    make_data(tmp_path)
+    assert build_discovery.build(tmp_path).is_file()
+    assert waits == [0.25, 0.25]
+
+
+def test_ingest_refreshes_only_an_existing_index_within_its_budget(tmp_path, monkeypatch, caplog):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from pipeline import gdelt_ingest as ingest
+
+    worker = Mock()
+    elapsed = [100.0]
+    monkeypatch.setattr(ingest, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(ingest.subprocess, "run", worker)
+    monkeypatch.setattr(ingest, "time", SimpleNamespace(monotonic=lambda: elapsed[0]))
+    caplog.set_level("INFO", logger="gdelt_ingest")
+
+    ingest._refresh_discovery(0.0)
+    worker.assert_not_called()
+
+    (tmp_path / "discovery.sqlite3").write_bytes(b"index")
+    ingest._refresh_discovery(0.0)
+    command = worker.call_args.args[0]
+    assert command[command.index("--data-dir") + 1] == str(tmp_path) and "--if-changed" in command
+    staging = Path(command[command.index("--staging-dir") + 1])
+    assert staging.parent == tmp_path and not staging.exists()
+    assert worker.call_args.kwargs["timeout"] == 180 and worker.call_args.kwargs["check"] is True
+
+    elapsed[0] = 400.0
+    ingest._refresh_discovery(0.0)
+    assert worker.call_args.kwargs["timeout"] == 125
+
+    elapsed[0] = 440.0
+    ingest._refresh_discovery(0.0)
+    assert worker.call_count == 2 and "Discovery refresh deferred" in caplog.text
+
+    elapsed[0] = 100.0
+    for error in (subprocess.TimeoutExpired("build", 180), OSError("cannot start"),
+                  subprocess.CalledProcessError(1, "build", stderr=b"no room on disk")):
+        worker.side_effect = error
+        ingest._refresh_discovery(0.0)
+    assert caplog.text.count("Discovery refresh failed (non-fatal)") == 3
+    assert "no room on disk" in caplog.text
+    assert not list(tmp_path.glob("discovery-staging-*"))
 
 
 @pytest.fixture(autouse=True)

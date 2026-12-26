@@ -17,6 +17,29 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Candidate: evidenced company suggestions and a 72-hour discovery index (dev only)
+
+**What** — Discovery suggests a registry company for an exact ticker, name or alias, without changing
+the search. Reporting ranks ahead of listings, quote pages and roundups; near-identical headlines show
+once; an "Also mentioned" list shows names found at two or more outlets. A "person" that is or begins
+with a registry company name is kept and labelled "Unverified name". The index now covers 72 hours,
+is replaced atomically, and is refreshed by ingest and the dev snapshot rebuild once a data directory
+has one.
+**Why** — A ticker or company name gave no company, product listings outranked reporting, a product was
+listed as a person, and the index only changed when someone rebuilt it by hand. The rules apply to
+every company and query; none names a particular one.
+**How it was verified** — Candidate only, not deployed. `tests/test_discovery.py`,
+`test_loader_lock_retry.py`, `test_methodology_numbers.py` and `test_fda_events.py` (isolated fixtures), `CHANNEL=chrome node tests/topics_viewport.mjs`, `node --check` and `git diff --check`.
+Not yet run on real data: build time, index size, ingest-cycle cost and query latency are unmeasured.
+**Files** — `scripts/build_discovery.py`, `scripts/build_dev_snapshot.py`, `pipeline/gdelt_ingest.py`,
+`dashboard/discovery.py`, `dashboard/static/js/dashboard.js`, `dashboard/static/sw.js`,
+`dashboard/templates/index.html`, `dashboard/templates/methodology.html`, `tests/test_discovery.py`,
+`tests/topics_viewport.mjs`, `docs/discovery-dev.md`, `README.md`
+**Notes** — JS v56, shell v81, index format 3. No new service or schedule, and the live database is only read. Ingest
+refreshes only a directory that already has an index: do not build one in the production data directory.
+The interpreter-selection code that lets a timeout stop a Windows worker is now shared with the FDA
+events step. See `docs/discovery-dev.md`.
+
 ## 2026-12-26 — Candidate: name macOS lock holders, label archived signals, reconcile branches
 
 **What** — On macOS the loader now reads a lock holder's command line with `ps`, and an archived

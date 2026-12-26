@@ -50,8 +50,12 @@ been checked.
 holiday retail footfall report in Global News, with "suspect arrested" and "decline in retail
 footfall" accepted as consequences. The Global scope now rejects these kinds of story, and the fact
 stage returns who is directly affected: individual and local are dropped, sector needs salience 4.
-A missing value fails the run. Topic feeds have no such requirement. This iteration has scripted
-tests only; it has not been run live.
+A missing value fails the run. Topic feeds have no such requirement.
+**Third iteration** — Live development runs of that version (`af731d3`) were all quiet: county flood
+warnings and chip trade rules were rejected for stating no consequence. The fact stage is now told
+that a warning covering an area, a binding restriction, a change in access to treatment or a service
+disruption is itself the effect to state, without speculating further. The checks in code are
+unchanged. This wording has not been run live.
 **Files** — `dashboard/briefing_evidence.py`, `dashboard/templates/methodology.html`,
 `tests/test_now_integrity.py`, `tests/test_briefing_now_routes.py`
 **Notes** — No new model stage. Expect shorter and more often quiet briefings. A reply that omits the

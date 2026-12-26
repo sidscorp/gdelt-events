@@ -17,6 +17,41 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Deep-link Bluesky Under the Radar posts directly to `/?tab=radar`
+
+**What** — Update `pipeline/radar_social.py::build_root_post` so both the rich-text facet
+URI and the external preview card URI point to `https://gdeltmonitor.com/?tab=radar` (keeping
+the visible `gdeltmonitor.com` label and per-reply evidence/source links unchanged), and add
+first-paint SSR + client `?tab=radar` deep-link support across `dashboard/routes/pages.py`,
+`dashboard/templates/index.html`, `dashboard/static/js/dashboard.js?v=50`, and
+`dashboard/static/sw.js` (`gdelt-shell-v74`). Supports global (`/?tab=radar`) and curated
+topics (`/?view=public-health&tab=radar`), preserves unrelated query params, hash, and
+`history.state` on tab switches via `history.replaceState`, cleans unsupported/invalid `tab`
+params back to Main Stories, keeps ordinary `/` visits on Main Stories, and avoids duplicate
+`/api/radar` fetches on cold load and `popstate`.
+
+**Why** — Bluesky Under the Radar root posts previously linked to `/`, dropping readers onto
+Main Stories instead of the Under the Radar tab they clicked through to read.
+
+**How it was verified** — Added failing-first regression assertions in
+`tests/test_radar_social.py`, `tests/test_ssr_server.py`, `tests/js/offline_home.mjs`, and
+new `tests/js/radar_deeplink.mjs` (4 failed before; 59/59 targeted pytest + all JS checks
+green after), inspected fake Bluesky root facet + embed URIs offline (no live test post),
+and verified cold load, topic deep link, ordinary `/`, empty/503/unsupported states,
+keyboard nav, `popstate`, desktop `1440×900` and mobile `375×812` in Playwright against an
+isolated local Flask server with synthetic fixtures.
+
+**Files** — `pipeline/radar_social.py`, `dashboard/routes/pages.py`,
+`dashboard/templates/index.html`, `dashboard/static/js/dashboard.js`,
+`dashboard/static/sw.js`, `tests/test_radar_social.py`, `tests/test_ssr_server.py`,
+`tests/test_briefing_decoupling.py`, `tests/js/offline_home.mjs`,
+`tests/js/radar_deeplink.mjs`, `CHANGELOG.md`.
+
+**Notes** — Historical Bluesky root posts carrying only `/` remain unchanged (ordinary `/`
+visits are not redirected). Dashboard `?tab=radar` support is deployed before/with the
+updated publisher; rollback reverts `pipeline/radar_social.py` first while keeping reader
+`?tab=radar` support active.
+
 ## 2026-12-26 — Elevate Under the Radar to a sticky tab with live count & add Daily Recap date badge
 
 **What** — Promote Under the Radar from a side pane/vertical rail to a peer tab inside the

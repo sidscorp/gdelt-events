@@ -17,6 +17,24 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Topics and reader release rehearsal (not production)
+
+**What** — Runtime `af018db` brings together the Topics explorer, search, reading settings,
+recap archive, guides, discovery refresh and ingestion fixes below. Search requires separate opt-in.
+**Why** — The original viewport failure and a one-hour feed gap both left readers without usable
+news. The first registry rebuild also came within one second of its timeout.
+**How it was verified** — 767 offline tests passed, one skipped, 36 deselected; lint, 11 JS files,
+Topics viewport and Chrome browser smoke passed. The isolated replay loaded 24,472 GAL rows from
+15 archives with zero load errors. After restoring the slice key, the tagger scanned 7,805 English
+rows, recorded 3,033 matches and published 19 topic series. The dev index held 338,134 URLs through
+21:01 UTC and 8,775 searchable company IDs. All 20 endpoint and 25 live query checks passed on
+that snapshot, including the original one-hour English check. Rehearsed installation and reversal
+of the 25 runtime paths on a separate copy. See `docs/discovery-dev.md` for the separate scale run.
+**Files** — Runtime paths in `git diff --name-only ca7b263 af018db -- dashboard pipeline scripts`;
+`tests/e2e_smoke.mjs` now checks Main Stories, the optional Radar tab and Daily Recap in order.
+**Notes** — JS v57, dashboard CSS v53, service worker v82. No production scheduler run or release
+is implied. No account migrations. Keep the last known good registry and index together on rollback.
+
 ## 2026-12-26 — Candidate: keep the tagger's key in the development slice
 
 **What** — `build_dev_snapshot.py` restores the `(category, source_type)` primary key on `tag_state`

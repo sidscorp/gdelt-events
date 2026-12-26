@@ -61,7 +61,31 @@ _WIRE_PATTERNS = {
     "dpa": ("dpa", "dpa-international"),
 }
 
-_GENERIC_TOKENS = {
+_STOPWORDS = {
+    "the", "and", "for", "are", "but", "not", "you", "all", "can", "had", "her",
+    "was", "one", "our", "out", "day", "get", "has", "him", "his", "how", "its",
+    "let", "may", "new", "now", "old", "see", "two", "way", "who", "did", "own",
+    "say", "she", "too", "use", "via", "yet", "set", "run", "put", "top", "try",
+    "per", "off", "nor", "few", "got", "saw", "won", "also", "been", "both",
+    "each", "even", "ever", "from", "full", "give", "goes", "good", "have",
+    "here", "into", "just", "keep", "know", "less", "like", "long", "look",
+    "made", "many", "more", "most", "much", "must", "name", "near", "next",
+    "once", "only", "onto", "over", "part", "past", "real", "said", "same",
+    "seen", "self", "show", "some", "soon", "such", "sure", "take", "tell",
+    "than", "that", "them", "then", "they", "this", "thus", "told", "took",
+    "true", "turn", "upon", "used", "very", "want", "well", "went", "were",
+    "what", "when", "whom", "wide", "will", "with", "your", "across", "among",
+    "become", "becomes", "behind", "beyond", "cannot", "coming", "either",
+    "enough", "except", "facing", "failed", "fails", "finds", "given", "gives",
+    "going", "great", "having", "inside", "issued", "itself", "likely", "limits",
+    "making", "nearly", "needed", "others", "really", "remain", "remains",
+    "seeking", "seeks", "seems", "shown", "taking", "things", "though",
+    "trying", "unlike", "wanted", "would", "could", "should", "there", "these",
+    "those", "their", "where", "which", "while", "about", "after", "again",
+    "against", "before", "being", "below", "between", "under", "until", "above",
+}
+
+_GENERIC_TOKENS = _STOPWORDS | {
     "about", "after", "again", "against", "agency", "alert", "alerts", "amid",
     "among", "announced", "announces", "another", "around", "article", "articles",
     "authorities", "authority", "back", "because", "been", "before", "being",
@@ -290,7 +314,7 @@ def _content_tokens(text: str | None) -> set[str]:
     out = set()
     for w in words:
         w = w.strip("'-")
-        if len(w) < 3 or w.isdigit() or w in _GENERIC_TOKENS:
+        if len(w) < 4 or w.isdigit() or w in _GENERIC_TOKENS:
             continue
         out.add(w)
     return out
@@ -1026,14 +1050,14 @@ def classify_prior_candidate(
                 score=specific_score,
                 basis=f"subj={sorted(shared_title_subj)} ents={sorted(non_geo_ents)}",
             )
-        if len(shared_subj_all) < 2 and not (shared_geos and shared_title_subj):
+        if len(shared_title_subj) < 2 and not (shared_title_subj and (shared_geos or non_geo_ents)):
             return _reject(
                 "insufficient",
                 "insufficient_specific_anchors",
                 score=specific_score,
-                basis=f"subj={sorted(shared_subj_all)} geos={sorted(shared_geos)}",
+                basis=f"subj={sorted(shared_title_subj)} geos={sorted(shared_geos)} ents={sorted(non_geo_ents)}",
             )
-        if specific_score < 0.50:
+        if specific_score < 0.70:
             return _reject(
                 "insufficient",
                 "below_specificity_threshold",

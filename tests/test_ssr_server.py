@@ -132,11 +132,13 @@ def test_first_paint_enables_radar_pane_for_all_curated_views(client, warm, view
     text = client.get(f"/?view={view}").get_data(as_text=True)
     marker = text.split('id="radarPilot"', 1)[1].split(">", 1)[0]
     assert "hidden" in marker  # graduated from pilot; no pilot banner shown
-    pane = text.split('id="radarPane"', 1)[1].split(">", 1)[0]
-    assert "hidden" not in pane
+    tab = text.split('id="radarTab"', 1)[1].split(">", 1)[0]
+    assert "hidden" not in tab
     assert ">Main Stories</button>" in text
-    assert "Under the radar" in text
-    assert 'id="radarCollapse"' in text
+    assert "Under the Radar" in text
+    assert 'id="radarPanel"' in text
+    assert 'id="radarTeaser"' in text
+    assert 'id="dailyRecapTabDate"' in text
 
 
 def test_radar_api_rejects_unknown_views(client, warm):

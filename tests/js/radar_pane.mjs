@@ -49,16 +49,20 @@ function makeEl(tag = 'div') {
 }
 
 function makeEnv(fetchImpl, storage = new Map()) {
-  const pane = makeEl('aside');
-  const collapse = makeEl('button');
+  const tabCount = makeEl('span');
+  const teaser = makeEl('button');
+  const age = makeEl('span');
+  const topicName = makeEl('span');
   const list = makeEl('ol');
   const empty = makeEl('div');
   const foot = makeEl('div');
   const pilot = makeEl('p');
   pilot.dataset = { views: JSON.stringify(['', 'semiconductors']) };
   const elements = {
-    radarPane: pane,
-    radarCollapse: collapse,
+    radarTabCount: tabCount,
+    radarTeaser: teaser,
+    radarAge: age,
+    radarTopicName: topicName,
     radarList: list,
     radarEmpty: empty,
     radarFoot: foot,
@@ -71,35 +75,24 @@ function makeEnv(fetchImpl, storage = new Map()) {
   const ctx = vm.createContext({
     AbortController, Date, Math, String, JSON, console, encodeURIComponent,
     localStorage, fetch: fetchImpl,
+    currentViewName: () => 'Semiconductors',
     document: {
       getElementById(id) { return elements[id] || null; },
       createElement(tag) { return makeEl(tag); },
     },
   });
   vm.runInContext(block, ctx);
-  return { ctx, pane, collapse, list, empty, foot, storage };
+  return { ctx, tabCount, teaser, age, topicName, list, empty, foot, storage };
 }
 
-// 1. Collapse/expand, localStorage, preventScroll, and descriptive collapsed label
-const storage = new Map();
-const env = makeEnv(async () => ({ ok: true, json: async () => ({ picks: [] }) }), storage);
-env.ctx.initRadarPane();
-assert.equal(env.pane.classList.contains('collapsed'), false);
-assert.equal(env.collapse.getAttribute('aria-expanded'), 'true');
-env.collapse.fire('click');
-assert.equal(env.pane.classList.contains('collapsed'), true);
-assert.equal(env.collapse.getAttribute('aria-expanded'), 'false');
-assert.equal(env.collapse.focusedOpts.preventScroll, true);
-assert.match(env.collapse.getAttribute('aria-label'), /Niche developments Main Stories may have missed/);
-assert.equal(storage.get('gdelt-radar-collapsed'), '1');
-
-// 2. Safe URL guard
+// 1. Safe URL guard
+const env = makeEnv(async () => ({ ok: true, json: async () => ({ picks: [] }) }));
 assert.equal(env.ctx.radarItemUrl('/event/c_123'), '/event/c_123');
 assert.equal(env.ctx.radarItemUrl('https://example.test/a'), 'https://example.test/a');
 assert.equal(env.ctx.radarItemUrl('javascript:alert(1)'), '#');
 assert.equal(env.ctx.radarItemUrl('//evil.test/x'), '#');
 
-// 3. Editorial rendering + external link target="_blank" + race cancellation
+// 2. Editorial rendering + live tab count badge + Main Stories teaser + race cancellation
 let resolvers = [];
 const raceEnv = makeEnv((url, opts) => new Promise((resolve, reject) => {
   opts?.signal?.addEventListener('abort', () => {
@@ -115,7 +108,6 @@ assert.equal(raceEnv.empty.hidden, false);
 assert.match(raceEnv.empty.textContent, /Loading/);
 
 const p2 = raceEnv.ctx.renderRadar('');
-// First fetch aborted; second resolves with editorial picks
 resolvers[1].resolve({
   ok: true,
   json: async () => ({
@@ -141,6 +133,10 @@ resolvers[1].resolve({
 });
 await Promise.all([p1, p2]);
 assert.equal(raceEnv.list.children.length, 2);
+assert.equal(raceEnv.tabCount.textContent, '2');
+assert.equal(raceEnv.tabCount.hidden, false);
+assert.equal(raceEnv.teaser.hidden, false);
+assert.match(raceEnv.teaser.innerHTML, /2 niche developments/);
 const extLink = raceEnv.list.children[0].children[0];
 assert.equal(extLink.target, '_blank');
 assert.equal(extLink.rel, 'noopener noreferrer');
@@ -149,10 +145,20 @@ const intLink = raceEnv.list.children[1].children[0];
 assert.equal(intLink.target, undefined);
 assert.match(raceEnv.foot.textContent, /Editorial/);
 
-// 4. Error resets lastRadarView so retry is possible
+// 3. Empty picks shows count=0 (muted) and hides teaser
+const emptyEnv = makeEnv(async () => ({ ok: true, json: async () => ({ mode: 'editorial', picks: [] }) }));
+await emptyEnv.ctx.renderRadar('semiconductors');
+assert.equal(emptyEnv.tabCount.textContent, '0');
+assert.equal(emptyEnv.tabCount.classList.contains('is-empty'), true);
+assert.equal(emptyEnv.teaser.hidden, true);
+assert.doesNotMatch(emptyEnv.foot.textContent, /pilot/i);
+
+// 4. Error resets lastRadarView and hides count/teaser so retry is possible
 const errEnv = makeEnv(async () => ({ ok: false, status: 503 }));
 vm.runInContext("lastRadarView = 'semiconductors'", errEnv.ctx);
 await errEnv.ctx.renderRadar('semiconductors');
 assert.equal(vm.runInContext('lastRadarView', errEnv.ctx), null);
+assert.equal(errEnv.tabCount.hidden, true);
+assert.equal(errEnv.teaser.hidden, true);
 assert.match(errEnv.empty.textContent, /unavailable/);
 console.log(JSON.stringify({ radar_pane: 'ok' }));

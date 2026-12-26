@@ -349,6 +349,20 @@ def _feed_groups(cards, hours, zone):
     return groups.items()
 
 
+def _latest_daily_tab_date(view_id):
+    """Short 'Dec 25' label for the newest ready Daily Recap of view_id (read-only SQLite)."""
+    try:
+        from briefing import daily_archive_page as _archive_page
+        page = _archive_page(view_id or "", 1)
+        dates = page.get("dates") or []
+        if not dates:
+            return None
+        dt = datetime.strptime(dates[0], "%Y-%m-%d")
+        return f"{dt.strftime('%b')} {dt.day}"
+    except Exception:
+        return None
+
+
 @bp.route("/")
 def index():
     view, hours = _resolve_view_hours()
@@ -408,6 +422,7 @@ def index():
         ssr_briefing_generated_at=briefing_generated_at,
         ssr_view=initial_view,
         ssr_view_name=view["name"] if view else None,
+        ssr_daily_date=_latest_daily_tab_date(view_id) if ssr_ok else None,
         radar_views=UNDER_THE_RADAR_VIEWS,
         ssr_hours=hours,
     ))

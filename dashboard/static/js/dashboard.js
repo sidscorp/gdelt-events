@@ -887,8 +887,65 @@ async function prefetchCombo(view, hours) {
 // Daily Recap loads the latest stored day on demand. Selecting Latest reveals
 // the same Now panel, even if the read-only recap request is still in flight.
 const _dailyRecapCache = new Map();
+const _dailyTabDateCache = new Map();
+let _dailyTabDateView = null;
+let _dailyTabDateSeq = 0;
 let _dailyRecapRequest = null;
 let _dailyRecapGeneration = 0;
+
+function _fmtRecapTabDate(isoDate) {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return '';
+  const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const mo = parseInt(isoDate.slice(5, 7), 10) - 1;
+  const dy = parseInt(isoDate.slice(8, 10), 10);
+  return (mo >= 0 && mo < 12 && dy >= 1) ? `${months[mo]} ${dy}` : isoDate;
+}
+function _setDailyTabDate(isoDate) {
+  const el = document.getElementById('dailyRecapTabDate');
+  const tab = document.getElementById('dailyRecapTab');
+  if (!el) return;
+  const label = _fmtRecapTabDate(isoDate);
+  if (label) {
+    el.textContent = label;
+    el.hidden = false;
+    if (tab) tab.title = `Latest completed UTC Daily Recap (${isoDate})`;
+  } else {
+    el.textContent = '';
+    el.hidden = true;
+    if (tab) tab.title = 'Daily Recap (completed UTC day)';
+  }
+}
+async function refreshDailyTabDate(view) {
+  const key = _dailyViewKey(view);
+  if (_dailyTabDateView === key && _dailyTabDateCache.has(key)) {
+    _setDailyTabDate(_dailyTabDateCache.get(key));
+    return;
+  }
+  _dailyTabDateView = key;
+  const cachedRecap = _dailyRecapCache.get(key);
+  if (cachedRecap && cachedRecap.data && cachedRecap.data.recap_date) {
+    _dailyTabDateCache.set(key, cachedRecap.data.recap_date);
+    _setDailyTabDate(cachedRecap.data.recap_date);
+    return;
+  }
+  if (_dailyTabDateCache.has(key)) {
+    _setDailyTabDate(_dailyTabDateCache.get(key));
+    return;
+  }
+  const seq = ++_dailyTabDateSeq;
+  try {
+    const resp = await fetch('/api/daily_archive?limit=1&view=' + encodeURIComponent(view || ''));
+    if (!resp.ok) return;
+    const archive = await resp.json();
+    if (seq !== _dailyTabDateSeq) return;
+    const latest = archive.recaps?.find(recap => recap.view === (view || ''));
+    const iso = latest ? latest.recap_date : '';
+    _dailyTabDateCache.set(key, iso);
+    if (_dailyViewKey(((typeof state !== 'undefined' && state.view) || '')) === key) {
+      _setDailyTabDate(iso);
+    }
+  } catch (_) {}
+}
 
 function _dailyViewKey(view) { return view || '_all'; }
 function _dailyArchiveHref(view) {
@@ -911,15 +968,22 @@ function _dailyLocalDateTime(stamp) {
     return stamp + ' UTC';
   }
 }
-function selectBriefingTab(daily) {
+let _activeBriefingTab = 'latest'; // 'latest' | 'radar' | 'daily'
+function selectBriefingTab(modeOrDaily) {
+  const mode = (modeOrDaily === true) ? 'daily' : (modeOrDaily === false ? 'latest' : (modeOrDaily || 'latest'));
+  _activeBriefingTab = mode;
   const latestTab = document.getElementById('latestTab');
+  const radarTab = document.getElementById('radarTab');
   const dailyTab = document.getElementById('dailyRecapTab');
-  latestTab.setAttribute('aria-selected', String(!daily));
-  dailyTab.setAttribute('aria-selected', String(daily));
-  latestTab.tabIndex = daily ? -1 : 0;
-  dailyTab.tabIndex = daily ? 0 : -1;
-  document.getElementById('briefingPanel').hidden = daily;
-  document.getElementById('dailyRecapPanel').hidden = !daily;
+  const latestPanel = document.getElementById('briefingPanel');
+  const radarPanel = document.getElementById('radarPanel');
+  const dailyPanel = document.getElementById('dailyRecapPanel');
+  if (latestTab) { latestTab.setAttribute('aria-selected', String(mode === 'latest')); latestTab.tabIndex = mode === 'latest' ? 0 : -1; }
+  if (radarTab) { radarTab.setAttribute('aria-selected', String(mode === 'radar')); radarTab.tabIndex = mode === 'radar' ? 0 : -1; }
+  if (dailyTab) { dailyTab.setAttribute('aria-selected', String(mode === 'daily')); dailyTab.tabIndex = mode === 'daily' ? 0 : -1; }
+  if (latestPanel) latestPanel.hidden = mode !== 'latest';
+  if (radarPanel) radarPanel.hidden = mode !== 'radar';
+  if (dailyPanel) dailyPanel.hidden = mode !== 'daily';
   syncPageTitle();
 }
 
@@ -965,7 +1029,7 @@ function resetDailyRecap() {
     _dailyRecapRequest.controller.abort();
     _dailyRecapRequest = null;
   }
-  selectBriefingTab(false);
+  if (_activeBriefingTab === 'daily') selectBriefingTab('latest');
   const panel = document.getElementById('dailyRecapPanel');
   panel.dataset.view = '';
   document.getElementById('dailyRecapFullPage').hidden = true;
@@ -1039,6 +1103,8 @@ async function _loadDailyRecap(view) {
     }
     const entry = { latest, data, readAt: Date.now() };
     _dailyRecapCache.set(key, entry);
+    _dailyTabDateCache.set(key, data.recap_date || '');
+    _setDailyTabDate(data.recap_date || '');
     _paintDailyRecap(view, entry);
   } catch (err) {
     if (!current() || err.name === 'AbortError') return;
@@ -1062,21 +1128,38 @@ function _scrollBriefingIntoView() {
   const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
 }
+function showRadarTab() {
+  selectBriefingTab('radar');
+  const view = (typeof state !== 'undefined' && state.view) || '';
+  if (lastRadarView !== view) {
+    lastRadarView = view;
+    renderRadar(view, { showLoader: true });
+  }
+}
 function initBriefingTabs() {
   const latest = document.getElementById('latestTab');
+  const radar = document.getElementById('radarTab');
   const daily = document.getElementById('dailyRecapTab');
-  latest.addEventListener('click', () => { selectBriefingTab(false); _scrollBriefingIntoView(); });
+  const teaser = document.getElementById('radarTeaser');
+  latest.addEventListener('click', () => { selectBriefingTab('latest'); _scrollBriefingIntoView(); });
+  if (radar) radar.addEventListener('click', () => { showRadarTab(); _scrollBriefingIntoView(); });
   daily.addEventListener('click', () => { showDailyRecap(); _scrollBriefingIntoView(); });
+  if (teaser) teaser.addEventListener('click', () => { showRadarTab(); _scrollBriefingIntoView(); });
   // Manual activation keeps arrow navigation free of network requests.
   document.getElementById('briefingTabs').addEventListener('keydown', event => {
+    const visibleTabs = [latest, radar, daily].filter(t => t && !t.hidden);
+    if (!visibleTabs.length) return;
+    const idx = visibleTabs.indexOf(event.target);
     let target;
     switch (event.key) {
       case 'ArrowLeft':
-      case 'ArrowRight':
-        target = event.target === latest ? daily : latest;
+        target = visibleTabs[(idx - 1 + visibleTabs.length) % visibleTabs.length];
         break;
-      case 'Home': target = latest; break;
-      case 'End': target = daily; break;
+      case 'ArrowRight':
+        target = visibleTabs[(idx + 1) % visibleTabs.length];
+        break;
+      case 'Home': target = visibleTabs[0]; break;
+      case 'End': target = visibleTabs[visibleTabs.length - 1]; break;
       default: return;
     }
     event.preventDefault();
@@ -1294,29 +1377,35 @@ let lastRadarView = null;
 let radarReqSeq = 0;
 let radarAbort = null;
 
+function _setRadarIndicators(count) {
+  const badge = document.getElementById('radarTabCount');
+  const teaser = document.getElementById('radarTeaser');
+  if (badge) {
+    if (typeof count === 'number') {
+      badge.textContent = String(count);
+      badge.classList.toggle('is-empty', count === 0);
+      badge.hidden = false;
+    } else {
+      badge.textContent = '';
+      badge.hidden = true;
+    }
+  }
+  if (teaser) {
+    if (typeof count === 'number' && count > 0) {
+      const noun = count === 1 ? 'niche development' : 'niche developments';
+      teaser.innerHTML =
+        `<span><strong>${count} ${noun}</strong> Main Stories may have missed</span>` +
+        `<span class="radar-teaser-cta">Under the Radar →</span>`;
+      teaser.hidden = false;
+    } else {
+      teaser.innerHTML = '';
+      teaser.hidden = true;
+    }
+  }
+}
+
 function initRadarPane() {
-  const pane = document.getElementById('radarPane');
-  if (!pane) return;
-  const collapse = document.getElementById('radarCollapse');
-  const KEY = 'gdelt-radar-collapsed';
-  const apply = (collapsed, focus) => {
-    pane.classList.toggle('collapsed', collapsed);
-    collapse.setAttribute('aria-expanded', String(!collapsed));
-    const label = collapsed
-      ? 'Expand Under the radar — Niche developments Main Stories may have missed'
-      : 'Collapse Under the radar';
-    collapse.setAttribute('title', label);
-    collapse.setAttribute('aria-label', label);
-    try { localStorage.setItem(KEY, collapsed ? '1' : '0'); } catch (_) {}
-    if (focus) collapse.focus({ preventScroll: true });
-  };
-  let stored = false;
-  try { stored = localStorage.getItem(KEY) === '1'; } catch (_) {}
-  apply(stored, false);
-  collapse.addEventListener('click', (e) => {
-    e.preventDefault();
-    apply(!pane.classList.contains('collapsed'), true);
-  });
+  // Under the Radar now lives in the sticky briefing tab bar (#radarTab / #radarPanel).
 }
 
 function radarItemUrl(link) {
@@ -1338,10 +1427,12 @@ function _radarAgeLabel(stamp) {
   return Math.floor(secs / 86400) + 'd ago';
 }
 
-async function renderRadar(view) {
+async function renderRadar(view, optsArg) {
   const list = document.getElementById('radarList');
   const empty = document.getElementById('radarEmpty');
   const foot = document.getElementById('radarFoot');
+  const ageEl = document.getElementById('radarAge');
+  const topicEl = document.getElementById('radarTopicName');
   if (!list) return;
   const reqId = ++radarReqSeq;
   if (radarAbort) {
@@ -1349,6 +1440,13 @@ async function renderRadar(view) {
   }
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   radarAbort = controller;
+  const stopLoad = (optsArg && optsArg.showLoader && typeof window !== 'undefined' && window.gdeltLoading)
+    ? window.gdeltLoading.start('Loading Under the Radar…', { delayMs: 180 })
+    : null;
+  if (topicEl && typeof currentViewName === 'function') {
+    topicEl.textContent = currentViewName() || 'Global News';
+  }
+  if (ageEl) ageEl.textContent = '';
   list.innerHTML = '';
   empty.className = 'radar-loading';
   empty.textContent = 'Loading niche developments…';
@@ -1361,23 +1459,29 @@ async function renderRadar(view) {
     if (!resp.ok) throw new Error('radar unavailable');
     data = await resp.json();
   } catch (err) {
+    if (stopLoad) stopLoad();
     if (err && err.name === 'AbortError') return;
     if (reqId !== radarReqSeq) return;
     lastRadarView = null;
+    _setRadarIndicators(null);
     empty.className = 'radar-empty';
-    empty.textContent = 'Under the radar is unavailable right now.';
+    empty.textContent = 'Under the Radar is unavailable right now.';
     empty.hidden = false;
     return;
   }
+  if (stopLoad) stopLoad();
   if (reqId !== radarReqSeq) return;
   empty.className = 'radar-empty';
   const picks = (data && data.picks) || [];
+  const age = data && data.mode === 'editorial' ? _radarAgeLabel(data.generated_at) : '';
+  if (ageEl) ageEl.textContent = age ? 'Updated ' + age : '';
+  _setRadarIndicators(picks.length);
   if (!picks.length) {
     empty.textContent = 'No niche stories cleared the bar this window.';
     empty.hidden = false;
     foot.textContent = data && data.mode === 'editorial'
-      ? 'Under the Radar pilot · Editorial'
-      : 'Under the Radar pilot';
+      ? 'Under the Radar · Editorial' + (age ? ' · ' + age : '')
+      : 'Under the Radar · Discovery';
     return;
   }
   empty.hidden = true;
@@ -1410,7 +1514,6 @@ async function renderRadar(view) {
     list.appendChild(li);
   }
   if (data && data.mode === 'editorial') {
-    const age = _radarAgeLabel(data.generated_at);
     foot.textContent = 'Under the Radar · Editorial' + (age ? ' · ' + age : '');
   } else {
     foot.textContent = 'Under the Radar · Discovery';
@@ -1419,12 +1522,14 @@ async function renderRadar(view) {
 
 function syncFeedControls() {
   const radarPilot = document.getElementById('radarPilot');
-  const radarPane = document.getElementById('radarPane');
+  const radarTab = document.getElementById('radarTab');
   const inRadar = radarPilotViews().includes(state.view || '');
   if (radarPilot) radarPilot.hidden = true;
-  if (radarPane) {
-    radarPane.hidden = !inRadar;
+  if (radarTab) {
+    radarTab.hidden = !inRadar;
     if (!inRadar) {
+      if (_activeBriefingTab === 'radar') selectBriefingTab('latest');
+      _setRadarIndicators(null);
       if (radarAbort) {
         try { radarAbort.abort(); } catch (_) {}
         radarAbort = null;
@@ -1432,9 +1537,15 @@ function syncFeedControls() {
       lastRadarView = null;
     } else if (lastRadarView !== (state.view || '')) {
       lastRadarView = state.view || '';
-      renderRadar(state.view || '');
+      renderRadar(state.view || '', { showLoader: _activeBriefingTab === 'radar' });
     }
   }
+  const topicBtn = document.getElementById('topicMenu');
+  if (topicBtn) {
+    const vName = (typeof currentViewName === 'function') ? currentViewName() : '';
+    topicBtn.textContent = (state.view && vName) ? `Topics · ${vName}` : 'Topics';
+  }
+  if (typeof refreshDailyTabDate === 'function') refreshDailyTabDate(state.view || '');
   syncPageTitle();
   document.getElementById('moreFiltersDot').hidden = !hasMoreFilters();
   for (const button of document.querySelectorAll('.time-pill, .view-pill')) {

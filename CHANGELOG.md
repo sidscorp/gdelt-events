@@ -17,6 +17,35 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Elevate Under the Radar to a sticky tab with live count & add Daily Recap date badge
+
+**What** — Promote Under the Radar from a side pane/vertical rail to a peer tab inside the
+sticky `#briefingTabs` bar (`Main Stories` | `Under the Radar · N` | `Daily Recap · Dec 25`
++ `Articles ↓`), giving desktop a clean 2-column Tufte layout (`66ch` reading column +
+collapsible `Topics` sidebar) and making Under the Radar 1 tap away on mobile (`Radar · N`
+/ `Recap · Dec 25` below `30rem` so all four controls fit on a single 45px row on 375px
+screens). Adds a subtle 1-line discovery teaser at the bottom of `Main Stories` when niche
+stories are present, preserves the active `Under the Radar` tab when hopping curated topics,
+shows `Topics · <Active Topic>` on the mobile header button, and surfaces the latest
+completed UTC Daily Recap date (`Dec 25`) via SSR (`pages._latest_daily_tab_date`) and
+client topic switching (`dashboard.css?v=47`, `dashboard.js?v=49`, `sw.js` `v73`).
+
+**Why** — A 3-column desktop squeeze (`Main Stories` + `Under the Radar` rail + `Topics`)
+and mobile burial of Under the Radar below the briefing hurt readability and discovery, and
+the `Daily Recap` tab needed an explicit date badge so readers immediately see it covers
+the previous completed UTC day.
+
+**How it was verified** — Updated `tests/test_ssr_server.py` and `tests/js/radar_pane.mjs`;
+full offline pytest suite (`144 passed`) + `radar_pane.mjs` + `node --check` green;
+Playwright visual and geometry checks on dev `:8016` at both `1440×900` and `375×812`
+(single-line 45px mobile tab bar, 0px sticky header dock gap), then deployed and verified
+live over HTTPS on `gdeltmonitor.com`.
+
+**Files** — `dashboard/routes/pages.py`, `dashboard/templates/index.html`,
+`dashboard/static/css/dashboard.css`, `dashboard/static/js/dashboard.js`,
+`dashboard/static/sw.js`, `tests/test_ssr_server.py`, `tests/js/radar_pane.mjs`,
+`CHANGELOG.md`.
+
 ## 2026-12-26 — Prominent live date/time dateline in sticky header
 
 **What** — Add a live editorial date/time pill (`#headerClock` with semantic `<time>` +

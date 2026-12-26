@@ -386,10 +386,15 @@ def index():
     zone = request.cookies.get("dashClockTz")
     if zone not in CLOCK_ZONES:
         zone = "UTC"
+    now_utc = datetime.now(timezone.utc)
+    ssr_clock_utc = f"{now_utc.strftime('%a, %b')} {now_utc.day}, {now_utc.year} · {now_utc.strftime('%H:%M')} UTC"
+    ssr_clock_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
     response = current_app.make_response(render_template(
         "index.html",
         clock_zones=CLOCK_ZONES,
         clock_zone=zone,
+        ssr_clock_utc=ssr_clock_utc,
+        ssr_clock_iso=ssr_clock_iso,
         ssr_groups=_feed_groups((feed or {}).get("articles") or [], hours, zone),
         page_title=page_title,
         meta_desc=meta_desc,

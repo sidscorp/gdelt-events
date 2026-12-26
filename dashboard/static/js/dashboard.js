@@ -2374,39 +2374,100 @@ async function createPill() {
   }
 }
 
-// --- Clock widget ---
+// --- Clock widget (footer + prominent sticky header dateline) ---
 (function initClock() {
   const tzSel = document.getElementById('clockTz');
   const clockEl = document.getElementById('clockTime');
+  const hdrBtn = document.getElementById('headerClock');
+  const hdrTime = document.getElementById('headerClockTime');
+  const hdrAlt = document.getElementById('headerClockAlt');
   const saved = localStorage.getItem('dashClockTz');
-  if (saved && Array.from(tzSel.options).some(option => option.value === saved)) {
+  if (tzSel && saved && Array.from(tzSel.options).some(option => option.value === saved)) {
     tzSel.value = saved;
   }
+  let browserTz = 'UTC';
+  try {
+    browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch (_) {}
+  let headerUtcPrimary = localStorage.getItem('dashHeaderClockUtc') === '1';
+
   function syncZone() {
+    if (!tzSel) return;
     state.feedZone = tzSel.value;
     document.cookie = `dashClockTz=${tzSel.value}; Path=/; Max-Age=31536000; SameSite=Lax`;
   }
   if (saved) syncZone();
-  else state.feedZone = tzSel.value;
+  else if (tzSel) state.feedZone = tzSel.value;
+
+  function fmtHeaderDateTime(now, tz) {
+    try {
+      const dateStr = now.toLocaleDateString('en-US', {
+        timeZone: tz, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',
+      });
+      const timeStr = now.toLocaleTimeString('en-US', {
+        timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'short',
+      });
+      return `${dateStr} · ${timeStr}`;
+    } catch (_) {
+      return now.toUTCString().replace(':00 GMT', ' UTC');
+    }
+  }
+  function fmtShortTime(now, tz) {
+    try {
+      return now.toLocaleTimeString('en-US', {
+        timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'short',
+      });
+    } catch (_) {
+      return '';
+    }
+  }
+
   function tick() {
-    const tz = tzSel.value;
+    const tz = tzSel ? tzSel.value : 'UTC';
     const now = new Date();
-    clockEl.textContent = now.toLocaleString('en-US', {
-      timeZone: tz,
-      weekday: 'short',
-      month: 'short', day: 'numeric',
-      hour: '2-digit', minute: '2-digit', second: '2-digit',
-      hour12: false,
-    });
+    if (clockEl) {
+      clockEl.textContent = now.toLocaleString('en-US', {
+        timeZone: tz,
+        weekday: 'short',
+        month: 'short', day: 'numeric',
+        hour: '2-digit', minute: '2-digit', second: '2-digit',
+        hour12: false,
+      });
+    }
+    if (hdrTime && typeof hdrTime.setAttribute === 'function') {
+      const localZone = (saved && tz !== 'UTC') ? tz : browserTz;
+      const primaryTz = headerUtcPrimary ? 'UTC' : localZone;
+      const altTz = headerUtcPrimary ? localZone : 'UTC';
+      hdrTime.setAttribute('datetime', now.toISOString());
+      hdrTime.textContent = fmtHeaderDateTime(now, primaryTz);
+      if (hdrAlt) {
+        hdrAlt.textContent = (primaryTz !== altTz) ? fmtShortTime(now, altTz) : '';
+      }
+      if (hdrBtn && typeof hdrBtn.setAttribute === 'function') {
+        hdrBtn.setAttribute(
+          'aria-label',
+          `Current time: ${hdrTime.textContent}. Click to switch between local time and UTC.`
+        );
+      }
+    }
   }
   tick();
   setInterval(tick, 1000);
-  tzSel.addEventListener('change', () => {
-    localStorage.setItem('dashClockTz', tzSel.value);
-    syncZone();
-    regroupFeed(document.getElementById('articleList'));
-    tick();
-  });
+  if (hdrBtn && typeof hdrBtn.addEventListener === 'function') {
+    hdrBtn.addEventListener('click', () => {
+      headerUtcPrimary = !headerUtcPrimary;
+      try { localStorage.setItem('dashHeaderClockUtc', headerUtcPrimary ? '1' : '0'); } catch (_) {}
+      tick();
+    });
+  }
+  if (tzSel) {
+    tzSel.addEventListener('change', () => {
+      localStorage.setItem('dashClockTz', tzSel.value);
+      syncZone();
+      regroupFeed(document.getElementById('articleList'));
+      tick();
+    });
+  }
 })();
 
 // Source tabs removed — unified feed

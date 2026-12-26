@@ -18,7 +18,7 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=45">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=46">{% endblock %}
 {% block theme_toggle %}{% endblock %}
 {% block content %}
 <a class="skip-link" href="#coverage">Skip to briefing</a>
@@ -28,6 +28,10 @@
 <header>
   <div class="header-row">
     <h1><a href="/"><img src="/static/favicon.svg?v=2" width="32" height="32" alt="">GDELT <span>Monitor</span></a></h1>
+    <button type="button" id="headerClock" class="header-clock" title="Click to toggle local time and UTC">
+      <time id="headerClockTime" datetime="{{ ssr_clock_iso or '' }}">{{ ssr_clock_utc or '' }}</time>
+      <span id="headerClockAlt" class="header-clock-alt" aria-hidden="true"></span>
+    </button>
     <button id="topicMenu" aria-expanded="false" aria-controls="topics" hidden>Topics</button>
     <button id="siteMenu" aria-label="Menu" aria-expanded="false" aria-controls="navBar" hidden>
       <span aria-hidden="true"></span>
@@ -308,6 +312,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=47"></script>
+<script src="/static/js/dashboard.js?v=48"></script>
 <script src="/static/js/markdown.js?v=42"></script>
 {% endblock %}

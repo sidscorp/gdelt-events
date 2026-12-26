@@ -17,6 +17,28 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Prominent live date/time dateline in sticky header
+
+**What** — Add a live editorial date/time pill (`#headerClock` with semantic `<time>` +
+secondary UTC/local reference) right inside the sticky dashboard `<header>`
+(`dashboard/templates/index.html`, `dashboard/routes/pages.py`, `dashboard.css?v=46`,
+`dashboard.js?v=48`, `sw.js` `v72`). Defaults to the reader's browser local timezone (or
+saved `#clockTz`) with UTC shown alongside; clicking toggles primary display between local
+time and UTC, and SSR seeds the current UTC dateline so there is zero layout shift. On
+compact/mobile screens it docks neatly as a full-width dateline strip inside the sticky
+header while `ResizeObserver` keeps the sticky tab bar flush underneath.
+
+**Why** — Temporal badges (`NEW`, `ONGOING · SINCE MMM DD`) and UTC Daily Recaps are much
+easier to orient against when the current date, local time, and UTC time stay visibly
+anchored in the masthead.
+
+**How it was verified** — Full offline pytest suite (`144 passed`), `tests/js/radar_pane.mjs`,
+`node --check`, and live HTTPS verification on `gdeltmonitor.com`.
+
+**Files** — `dashboard/routes/pages.py`, `dashboard/templates/index.html`,
+`dashboard/static/css/dashboard.css`, `dashboard/static/js/dashboard.js`,
+`dashboard/static/sw.js`, `CHANGELOG.md`.
+
 ## 2026-12-26 — Sticky Main Stories / Daily Recap tab bar
 
 **What** — Make `.coverage-nav` (`Main Stories` / `Daily Recap` / `Articles ↓`) sticky

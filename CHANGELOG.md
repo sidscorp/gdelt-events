@@ -17,6 +17,26 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Candidate: compact Topics sheet stays in the viewport, with topic search
+
+**What** — At widths up to 60rem the Topics sheet stays fixed and scrolls as a whole, with a pinned
+"Find a topic" field and Close button. On screens up to 32rem tall it covers the masthead. Desktop
+gains the same search field. Typing in it scrolls the list back to the first match. The resizer's
+initial `aria-valuemin` now matches the 272px runtime minimum. The sheet now closes when keyboard focus leaves it, and the
+"↑ Topics" / skip-to-topics links no longer close the sheet they just opened.
+**Why** — On live at 820x502 and 820x512 the short-height rule made `#topics` static
+(x=-286, y=1321) instead of fixed, so opening Topics showed nothing; 513px tall was fine.
+**How it was verified** — Candidate only, not deployed. `CHANNEL=chrome node tests/topics_viewport.mjs`
+(real templates, CSS and JS, all requests served locally or stubbed, 36 synthetic topics) passed at
+820x502, 820x512, 820x513, 960x400, 390x844, 568x320 and 320x480, plus desktop 961x480 and 961x700.
+`node --check dashboard/static/js/dashboard.js` and `git diff --check` passed.
+`node tests/js/topics_layout.mjs` passed after updating its stale 240px minimum to the runtime
+272px and covering snap-to-collapse (it failed on the base commit 182b5f0). Not tested on a physical touch device or with an on-screen keyboard.
+**Files** — `dashboard/static/css/dashboard.css`, `dashboard/static/js/dashboard.js`,
+`dashboard/templates/index.html`, `dashboard/static/sw.js`, `tests/topics_viewport.mjs`,
+`tests/js/topics_layout.mjs`
+**Notes** — CSS v49, JS v51, service-worker shell v76.
+
 ## 2026-12-26 — Story-aware Now briefings, connected `/event/` pages, roundup cleanup & full-width Radar
 
 **What** — Implement Milestones B–D of the story-aware briefings architecture plus two

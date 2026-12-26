@@ -50,16 +50,42 @@ _SIGNED_RE = re.compile(r"\b(?:signed into law|enacted|now law|took effect)\b", 
 _CONVICTED_RE = re.compile(r"\b(?:convicted|sentenced|found guilty)\b", re.I)
 
 
+def _file_config() -> dict:
+    """Optional runtime config at DATA_DIR/.story_context.json (subordinate to env vars).
+
+    Allows clean per-instance mode toggles and instant zero-restart rollback on
+    Windows scheduled tasks that launch serve.py directly without wrapper env vars.
+    """
+    try:
+        from _paths import DATA_DIR
+        cfg_path = Path(DATA_DIR) / ".story_context.json"
+        if not cfg_path.exists():
+            return {}
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
 def get_mode() -> str:
-    raw = (os.environ.get("GDELT_STORY_CONTEXT_MODE") or DEFAULT_MODE).strip().lower()
+    env_val = os.environ.get("GDELT_STORY_CONTEXT_MODE")
+    if env_val is not None and env_val.strip():
+        raw = env_val.strip().lower()
+    else:
+        raw = str(_file_config().get("mode") or DEFAULT_MODE).strip().lower()
     return raw if raw in _VALID_MODES else "off"
 
 
 def get_enabled_views() -> set[str]:
-    raw = os.environ.get("GDELT_STORY_CONTEXT_VIEWS")
-    if raw is None:
-        raw = DEFAULT_VIEWS
-    return {sm.normalize_view(part) for part in raw.split(",") if part.strip()}
+    env_val = os.environ.get("GDELT_STORY_CONTEXT_VIEWS")
+    if env_val is not None:
+        return {sm.normalize_view(part) for part in env_val.split(",") if part.strip()}
+    cfg_views = _file_config().get("views")
+    if isinstance(cfg_views, list) and cfg_views:
+        return {sm.normalize_view(str(v)) for v in cfg_views if str(v).strip()}
+    if isinstance(cfg_views, str) and cfg_views.strip():
+        return {sm.normalize_view(part) for part in cfg_views.split(",") if part.strip()}
+    return {sm.normalize_view(part) for part in DEFAULT_VIEWS.split(",") if part.strip()}
 
 
 def is_view_enabled(view_id: str | None) -> tuple[str, bool]:

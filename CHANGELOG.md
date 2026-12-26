@@ -17,6 +17,61 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Story-aware Now briefings, connected `/event/` pages, roundup cleanup & full-width Radar
+
+**What** — Implement Milestones B–D of the story-aware briefings architecture plus two
+quality/layout polish fixes:
+1. **Durable publication history (`pipeline/story_memory.py` → `data/story_memory.db`):**
+   Separate versioned SQLite WAL store outside `graph_schema.replace_graph` indexing
+   published Now + Daily editions (`editions`, `published_claims`, `evidence`, `connections`,
+   `story_context_sidecar`). Works 100% press-only when `public_feeds.db` is absent, and
+   `pipeline/graph_derive.py::build_graph` refuses to overwrite a valid graph with an empty
+   build. Enforces strict `cutoff_at` freeze (zero lookahead), wire/syndication collapse,
+   trailing publisher-chrome stripping, non-geographic subject anchor checks, identifier/title
+   and geographic scope checks, and legal/diplomatic state preservation.
+2. **Digest-gated story-aware `Now` enrichment (`dashboard/story_context.py`,
+   `dashboard/routes/api_briefing.py`, `dashboard/routes/pages.py`):** Controlled by
+   `GDELT_STORY_CONTEXT_MODE=off|shadow|on` (or `data/.story_context.json`, default `off`)
+   and `GDELT_STORY_CONTEXT_VIEWS=global,public-health`. `briefing_cache.briefing` always
+   preserves the plain baseline; validated enrichments live in `story_context_sidecar` keyed
+   by `edition_digest` so disabling serves plain baseline immediately even on warm caches.
+   Zero extra LLM calls by default (`GDELT_STORY_CONTEXT_LLM=0`).
+3. **Connected `/event/<cluster_id>` pages (`dashboard/event_context.py`,
+   `dashboard/templates/event_detail.html`, `dashboard/static/css/event_detail.css?v=4`):**
+   Bounded read-only `load_related_events()` renders a compact bidirectional **Related events**
+   section only when verified live/archived targets exist, preserving `?from=<view>`.
+4. **Multi-topic roundup demotion & collapsed-sidebar Radar width:** Demotes multi-story
+   digest articles (e.g. NPR *Up First* `. And, ` / `/up-first`) in
+   `pipeline/build_clusters.py::rep_score`, `pipeline/event_timeline.py`, and `/event/`
+   display titles; removes the `66ch` cap on `.radar-list`/`.radar-sub`/`.radar-foot`/
+   `.radar-teaser` when Topics is collapsed (`dashboard.css?v=48`, `sw.js` `v75`).
+
+**Why** — Readers needed direct in-sentence links from today's `Now` developments to
+earlier coverage and bidirectional navigation between related `/event/` pages without
+hallucinated links or warm-cache rollback risk; NPR *Up First* roundups were also leaking
+unrelated stories (e.g., U.S. holiday travel) into single-event titles and day timelines,
+and Under the Radar stayed narrow when the Topics sidebar was collapsed.
+
+**How it was verified** — Added `tests/test_story_aware_briefings.py` covering graph-rebuild
+survival, zero-lookahead cutoff, syndication collapse, negative controls (geo-only, outlet
+chrome, S10462 title mismatch, FDA actions, stale 2022/2023 dates, self-links, dead targets),
+shadow/on/off digest gating, strict validator rejection, byte-for-byte Python SSR vs
+`markdown.js` parity, bidirectional `/event/` rendering, and roundup demotion (`153 passed`
+across briefing/temporality/SSR/radar suites). Staged and visually verified on dev `:8016`
+against 729 real historical editions (`$0` LLM cost), then promoted to prod `:8015` under
+`deploy_guard.ps1`.
+
+**Files** — `pipeline/story_memory.py`, `pipeline/graph_derive.py`,
+`pipeline/build_clusters.py`, `pipeline/event_timeline.py`, `dashboard/story_context.py`,
+`dashboard/event_context.py`, `dashboard/routes/api_briefing.py`,
+`dashboard/routes/pages.py`, `dashboard/templates/index.html`,
+`dashboard/templates/event_detail.html`, `dashboard/static/css/dashboard.css`,
+`dashboard/static/css/event_detail.css`, `dashboard/static/sw.js`,
+`tests/test_story_aware_briefings.py`, `CHANGELOG.md`.
+
+**Notes** — Instant zero-restart rollback of inline story context on prod: remove
+`data/.story_context.json` (or set `{"mode": "off"}`).
+
 ## 2026-12-26 — Deep-link Bluesky Under the Radar posts directly to `/?tab=radar`
 
 **What** — Update `pipeline/radar_social.py::build_root_post` so both the rich-text facet

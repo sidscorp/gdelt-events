@@ -78,3 +78,15 @@ body.reading-large { --read-scale: 1.14; }
 body.reading-sans :is(.discovery li a, .discovery-excerpt, .briefing-body, .article-title, .article-desc, .radar-item-title, .radar-item-why, .reading-sample) {
   font-family: "Avenir Next", Verdana, sans-serif;
 }
+
+/* Anchor hover text to the story, not a badge near the end of a line. */
+:is(.recap-body, .briefing-body) li { position: relative; }
+:is(.recap-body, .briefing-body) .temporal-badge[data-tip] {
+  position: static;
+  max-width: 100%;
+  white-space: normal;
+}
+:is(.recap-body, .briefing-body) .temporal-badge[data-tip]::after {
+  box-sizing: border-box;
+  max-width: min(24rem, 100%);
+}

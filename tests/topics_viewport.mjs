@@ -540,6 +540,33 @@ async function discovery(width, height) {
   await context.close();
 }
 
+async function briefingTabs(width, height) {
+  const at = `${width}x${height} briefing tabs`;
+  const { context, page } = await load(width, height);
+  // The fullest row a reader can get: three tabs, a radar count and a recap date.
+  await page.evaluate(() => {
+    document.getElementById('radarTab').hidden = false;
+    _setRadarIndicators(3);
+    _setDailyTabDate('2026-12-25');
+  });
+  const articles = await page.locator('#jumpToArticles').boundingBox();
+  for (const id of ['latestTab', 'radarTab', 'dailyRecapTab']) {
+    const tab = page.locator(`#${id}`);
+    assert.ok(await tab.isVisible() && await hit(tab), `${at} ${id} reachable`);
+    const box = await tab.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= width, `${at} ${id} on screen`);
+    assert.ok(box.x + box.width <= articles.x || articles.x + articles.width <= box.x ||
+      box.y + box.height <= articles.y || articles.y + articles.height <= box.y, `${at} ${id} clear of Articles`);
+  }
+  assert.ok(await hit(page.locator('#jumpToArticles')), `${at} Articles reachable`);
+  assert.equal(await page.locator('#dailyRecapTabDate').isVisible(), width > 368, `${at} date`);
+  assert.equal(await page.getByRole('tab', { name: 'Daily Recap', exact: true }).count(), 1, at);
+  assert.equal(await page.getByRole('tab', { name: 'Under the Radar', exact: true }).count(), 1, at);
+  await page.locator('#dailyRecapTab').click();
+  assert.ok(await page.locator('#dailyRecapPanel').isVisible(), `${at} recap opens`);
+  await context.close();
+}
+
 const breakoutReady = page => page.locator('.breakout-item').first().waitFor();
 
 async function reading(width, height) {
@@ -605,6 +632,9 @@ async function reading(width, height) {
 }
 
 try {
+  await briefingTabs(320, 568);
+  await briefingTabs(390, 844);
+  console.log('ok 320 and 390 briefing tabs');
   for (const [width, height] of [[820, 502], [820, 512], [820, 513], [960, 400], [390, 844], [568, 320], [320, 480]]) {
     await compact(width, height);
     console.log(`ok ${width}x${height} compact`);

@@ -295,9 +295,9 @@ header h1 span { color: var(--accent-brand); }
 .tab-count.is-empty { opacity: .6; }
 .radar-tab-short, .daily-tab-short { display: none; }
 @media (max-width: 30rem) {
-  .coverage-nav { flex-wrap: nowrap; gap: .35rem; }
+  .coverage-nav { flex-wrap: wrap; gap: .35rem; }
   .coverage-nav button { font-size: .85rem; }
-  #briefingTabs { flex-wrap: nowrap; gap: .5rem; min-width: 0; }
+  #briefingTabs { flex-wrap: wrap; gap: .5rem; min-width: auto; }
   #jumpToArticles { font-size: .78rem; white-space: nowrap; }
   .radar-tab-full, .daily-tab-full { display: none; }
   .radar-tab-short, .daily-tab-short { display: inline; }
@@ -760,6 +760,13 @@ body.dark .topic-sparkline canvas { filter: brightness(1.55); }
   .topic-tabs button, .chart-word { font-size: .8125rem; }
   .chart-word { display: none; }
   #chartToggle { margin-left: 0; }
+}
+@media (max-width: 30rem) {
+  #briefingTabs { gap: .4rem; }
+  #jumpToArticles { margin-inline-start: auto; font-size: .78rem; }
+}
+@media (max-width: 23rem) {
+  #dailyRecapTabDate { display: none; }
 }
 
   /* Verified badge for contextual FDA matches */

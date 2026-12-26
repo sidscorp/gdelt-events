@@ -177,12 +177,26 @@ def load_saved_day_summaries(user_db: sqlite3.Connection | None, cluster_id: str
     return out
 
 
-def latest_ai_progression(user_db: sqlite3.Connection | None, cluster_id: str) -> dict | None:
-    """Return the most recent AI day summary for a cluster (preferring a progression day)."""
+def latest_ai_progression(
+    user_db: sqlite3.Connection | None,
+    cluster_id: str,
+    *,
+    max_day: str | None = None,
+) -> dict | None:
+    """Return the most recent AI day summary for a cluster (preferring a progression day).
+
+    When ``max_day`` (YYYY-MM-DD) is supplied, ignores summaries for later days so
+    archived Daily Recaps never leak future developments into earlier dates.
+    """
     saved = load_saved_day_summaries(user_db, cluster_id)
     if not saved:
         return None
-    ordered = [saved[k] for k in sorted(saved.keys(), reverse=True)]
+    keys = sorted(saved.keys(), reverse=True)
+    if max_day:
+        keys = [k for k in keys if k <= max_day]
+    if not keys:
+        return None
+    ordered = [saved[k] for k in keys]
     for item in ordered:
         if item.get("kind") == "progression":
             return item

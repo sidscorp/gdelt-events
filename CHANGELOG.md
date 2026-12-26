@@ -17,6 +17,34 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Archive-safe temporality badges and clickable /event/ links in Daily Recap
+
+**What** — Add the same server-owned temporal terminology (`NEW`, `ONGOING`,
+`ONGOING · SINCE MMM DD`, `REPORTED MMM DD`), clickable `/event/<cluster_id>` pills,
+and plain-English hover cards to Daily Recap (both the Daily Recap tab on `/` and
+standalone `/daily/<date>` archive pages) with zero extra LLM calls. Anchors all
+Daily Recap temporal labels, hover cards, and `event_day_summaries` progressions
+(`max_day=recap_date`) to the closed UTC day `recap_date` so archived recaps stay
+accurate weeks later and never leak future developments or relative words like "today".
+Moves `.temporal-badge` styles into `base.css?v=2` (`dashboard.css?v=44`, `sw.js` `v69`)
+so standalone `/daily/<date>` pages render identical pills and below-pill hover cards.
+
+**Why** — Daily Recap previously rendered bare bullets with external article links and no
+distinction between stories that broke on that UTC day versus multi-day continuing events,
+leaving a terminology and event-navigation gap between Main Stories and Daily Recap.
+
+**How it was verified** — Added `test_daily_recap_temporality_badges_archive_safe_and_event_links`
+in `tests/test_temporality_and_graph.py`; full offline pytest suite (`144 passed`) +
+`tests/js/radar_pane.mjs` + `node --check` green; backfilled recent cached Daily Recaps
+deterministically at $0 and verified live on `https://gdeltmonitor.com/api/daily` and
+`/daily/<date>`.
+
+**Files** — `dashboard/briefing_evidence.py`, `dashboard/routes/api_briefing.py`,
+`pipeline/event_timeline.py`, `dashboard/static/css/base.css`,
+`dashboard/static/css/dashboard.css`, `dashboard/templates/base.html`,
+`dashboard/templates/index.html`, `dashboard/static/sw.js`,
+`tests/test_temporality_and_graph.py`, `CHANGELOG.md`.
+
 ## 2026-12-26 — Graduate Under the Radar to all 20 curated views & add container-adaptive Topics sidebar
 
 **What** — Expand `UNDER_THE_RADAR_VIEWS` and `prewarm_briefings.RADAR_VIEWS` from the

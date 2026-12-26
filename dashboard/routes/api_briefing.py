@@ -20,7 +20,12 @@ import time as _time
 import briefing_entailment
 import briefing_evidence
 import fulltext_fetch
-from briefing_evidence import temporal_display, temporal_label, temporal_tooltip
+from briefing_evidence import (
+    stamp_daily_temporal_badges,
+    temporal_display,
+    temporal_label,
+    temporal_tooltip,
+)
 
 from db import get_db
 from pipeline.prewarm_briefings import CADENCE_HOURS, fresh_s, next_run_at, now_ttl_s, prewarm_due
@@ -701,6 +706,81 @@ def _daily_payload(view_id, recap_date, cached, state=None):
     }
 
 
+def _daily_sources_payload(events, selected, recap_date, *, user_db=None):
+    """Build archive-safe temporal metadata + /event/<cluster_id> links for Daily Recap.
+
+    Anchors every temporal label, badge, and hover card to the closed UTC day
+    ``recap_date`` (00:00:00–23:59:59 UTC) so archived recaps remain accurate
+    weeks later and never leak future developments into earlier dates.
+    """
+    day_start = datetime.strptime(recap_date, "%Y-%m-%d")
+    day_end = day_start + timedelta(days=1) - timedelta(seconds=1)
+    end_ts = int(day_end.strftime("%Y%m%d235959"))
+
+    chosen_ns = {s.get("n") for s in (selected or []) if s.get("n")}
+    progressions = {}
+    cluster_ids = {
+        s.get("cluster_id")
+        for i, s in enumerate(events)
+        if s.get("cluster_id") and ((not chosen_ns) or (i + 1) in chosen_ns or s.get("chosen"))
+    }
+    if cluster_ids:
+        try:
+            from models import get_user_db
+            from pipeline import event_timeline as et
+            uc = user_db or get_user_db()
+            own_uc = user_db is None
+            try:
+                for cid in cluster_ids:
+                    prog = et.latest_ai_progression(uc, cid, max_day=recap_date)
+                    if prog:
+                        progressions[cid] = prog
+            finally:
+                if own_uc:
+                    uc.close()
+        except Exception:
+            progressions = {}
+
+    payload = []
+    for i, s in enumerate(events):
+        n = s.get("n") or (i + 1)
+        cid = s.get("cluster_id")
+        ev_calc = dict(s)
+        raw_ls = s.get("latest_seen")
+        try:
+            ls_int = int(raw_ls) if raw_ls is not None and str(raw_ls).strip() else None
+        except (TypeError, ValueError):
+            ls_int = None
+        if ls_int is not None and ls_int > end_ts:
+            ev_calc["latest_seen"] = end_ts
+        label = temporal_label(ev_calc, {}, day_start, now=day_end)
+        display = temporal_display(ev_calc, {}, day_start, now=day_end)
+        tooltip = temporal_tooltip(
+            ev_calc, {}, day_start, now=day_end,
+            latest_progression=progressions.get(cid),
+            archive_safe=True,
+        )
+        event_url = f"/event/{cid}" if cid else s.get("link")
+        is_chosen = (n in chosen_ns) if chosen_ns else bool(s.get("chosen"))
+        payload.append({
+            "n": n,
+            "link": s.get("link"),
+            "cluster_id": cid,
+            "event_url": event_url,
+            "outlet": s.get("outlet"),
+            "title": s.get("title"),
+            "n_sources": s.get("n_sources", 1),
+            "report_label": s.get("report_label"),
+            "chosen": is_chosen,
+            "section": label,
+            "temporal_display": display,
+            "temporal_tooltip": tooltip,
+            "first_seen": str(s.get("first_seen") or "") or None,
+            "latest_seen": str(ev_calc.get("latest_seen") or "") or None,
+        })
+    return payload
+
+
 def _generate_daily(view_id, recap_date):
     """Generate the canonical recap for one completed UTC day.
 
@@ -735,15 +815,12 @@ def _generate_daily(view_id, recap_date):
 
     generated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     cache_key = daily_cache_key(view_id, recap_date)
-    chosen_ns = {s.get("n") for s in selected}
-    sources_payload = [
-        {"n": i + 1, "link": s["link"], "outlet": s.get("outlet"),
-         "title": s.get("title"), "n_sources": s.get("n_sources", 1),
-         "report_label": s.get("report_label"),
-         "chosen": (i + 1) in chosen_ns,
-         "first_seen": s.get("first_seen"), "latest_seen": s.get("latest_seen")}
-        for i, s in enumerate(events)
-    ]
+    sources_payload = _daily_sources_payload(events, selected, recap_date)
+    daily_labels = {
+        s["n"]: s["section"]
+        for s in sources_payload
+        if s.get("chosen") and s.get("section")
+    }
     meta = {
         "product": PRODUCT_DAILY,
         "model": BRIEFING_MODEL,
@@ -753,6 +830,7 @@ def _generate_daily(view_id, recap_date):
         "utc_end": daily_bounds(recap_date)[1],
         "n_candidates": len(events),
         "n_sources": len(selected),
+        "counts": meta_counts(daily_labels),
         "editor_selection": {
             "n_candidates": len(events),
             "n_chosen": len(selected),
@@ -769,7 +847,8 @@ def _generate_daily(view_id, recap_date):
         briefing, meta["entailment"] = briefing_entailment.gate(
             briefing, selected, sources_payload, _chat,
             daily_header=f"## {view_name} — Daily Recap, {recap_date}")
-        meta["briefing_chars"] = len(briefing)
+    briefing = stamp_daily_temporal_badges(briefing, sources_payload)
+    meta["briefing_chars"] = len(briefing)
     from models import get_user_db
     uc = get_user_db()
     uc.execute(

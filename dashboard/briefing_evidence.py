@@ -725,14 +725,31 @@ def _distinct_latest_angle(event):
     return None, None
 
 
-def temporal_tooltip(event, evidence, window_start, now=None, latest_progression=None):
-    """Plain-English, item-specific hover card explaining what is happening on this story."""
+def temporal_tooltip(
+    event,
+    evidence,
+    window_start,
+    now=None,
+    latest_progression=None,
+    *,
+    archive_safe=False,
+):
+    """Plain-English, item-specific hover card explaining what is happening on this story.
+
+    When ``archive_safe`` is True (used for canonical Daily Recaps), avoids
+    relative words like "today" or "earlier this week" and caps observed dates
+    at ``ref_now.date()`` so archived pages remain accurate weeks later.
+    """
     code = temporal_label(event, evidence, window_start, now=now)
     ref_now = _resolve_ref_now(event, window_start, now)
     first = _first_seen_dt(event)
     latest = _latest_seen_dt(event)
     fs_date = first.date() if first else None
     ls_date = latest.date() if latest else None
+    if archive_safe and ls_date is not None and ls_date > ref_now.date():
+        ls_date = ref_now.date()
+    if archive_safe and fs_date is not None and fs_date > ref_now.date():
+        fs_date = ref_now.date()
     _age_days, ed = _valid_past_event_date(evidence, ref_now)
     n_sources = int((event or {}).get("n_sources") or 1)
     has_cluster = bool((event or {}).get("cluster_id"))
@@ -746,7 +763,8 @@ def temporal_tooltip(event, evidence, window_start, now=None, latest_progression
         anchor = min(fs_date, ed) if (fs_date and ed) else (fs_date or ed)
         if _is_single_static_report(event):
             who = f" from {outlet}" if outlet else ""
-            when = _fmt_human_date(anchor, ref_now) if anchor else "earlier this week"
+            fallback_when = "earlier" if archive_safe else "earlier this week"
+            when = _fmt_human_date(anchor, ref_now) if anchor else fallback_when
             return f"Single report published {when}{who}, with no newer follow-up articles yet. {cta}"
         start_s = _fmt_human_date(anchor, ref_now) if anchor else "earlier"
         has_span = bool(ls_date and anchor and ls_date > anchor)
@@ -780,7 +798,9 @@ def temporal_tooltip(event, evidence, window_start, now=None, latest_progression
             when = _fmt_human_date(ed, ref_now)
             if n_sources > 1:
                 return f"This event happened {when}; {n_sources} articles are still covering it. {cta}"
-            pub_s = _fmt_human_date(fs_date, ref_now) if fs_date else "recently"
+            pub_s = _fmt_human_date(fs_date, ref_now) if fs_date else (
+                _fmt_human_date(ref_now.date(), ref_now) if archive_safe else "recently"
+            )
             who = f" by {outlet}" if outlet else ""
             return f"This event happened {when}; this report was published {pub_s}{who}. {cta}"
         if n_sources > 1:
@@ -796,11 +816,60 @@ def temporal_tooltip(event, evidence, window_start, now=None, latest_progression
         return f"{base}{detail}{vol} {cta}"
 
     # BROKE_IN_WINDOW (NEW)
-    when = _fmt_human_date(fs_date, ref_now) if fs_date else "today"
+    fallback_new = _fmt_human_date(ref_now.date(), ref_now) if archive_safe else "today"
+    when = _fmt_human_date(fs_date, ref_now) if fs_date else fallback_new
     if n_sources > 1:
         return f"New story first reported {when} across {n_sources} articles. {cta}"
     who = f" by {outlet}" if outlet else ""
     return f"New report published {when}{who}. {cta}"
+
+
+_EXISTING_TEMPORAL_TAG_RE = re.compile(
+    r"\[(?:NEW|ONGOING(?: · [^\]]+)?|REPORTED [A-Z]{3} \d{1,2}|"
+    r"MATERIAL UPDATE(?: · [^\]]+)?|YESTERDAY · [^\]]+|"
+    r"EVENT [A-Z]{3} \d{1,2} · [^\]]+|FOLLOW-UP COVERAGE|PRIOR COVERAGE)\]"
+)
+_DAILY_BULLET_RE = re.compile(r"^(\s*-\s+)(.+)$")
+_DAILY_BOLD_LEAD_RE = re.compile(r"^(\*\*[^*\n]+\*\*(?:\s*[—–\-:]\s*|\s+))(.*)$")
+_DAILY_CITE_RE = re.compile(r"\[(\d+)\]")
+
+
+def stamp_daily_temporal_badges(briefing_md, sources):
+    """Deterministically stamp server-owned temporal badges onto Daily Recap bullets.
+
+    Looks up each bullet's first ``[N]`` citation in ``sources`` and inserts
+    ``[NEW]`` / ``[ONGOING · SINCE MMM DD]`` / ``[REPORTED MMM DD]`` right after
+    the bolded lead-in label (matching the Now briefing layout). Idempotent:
+    bullets that already carry a temporal tag are left untouched.
+    """
+    if not briefing_md or not isinstance(sources, list) or not sources:
+        return briefing_md
+    out = []
+    for line in briefing_md.splitlines():
+        m_li = _DAILY_BULLET_RE.match(line)
+        if not m_li or _EXISTING_TEMPORAL_TAG_RE.search(line):
+            out.append(line)
+            continue
+        m_cite = _DAILY_CITE_RE.search(line)
+        if not m_cite:
+            out.append(line)
+            continue
+        idx = int(m_cite.group(1)) - 1
+        src = sources[idx] if 0 <= idx < len(sources) and isinstance(sources[idx], dict) else None
+        tag = (
+            (src.get("temporal_display") or TEMPORAL_TAG.get(src.get("section") or ""))
+            if src else None
+        )
+        if not tag:
+            out.append(line)
+            continue
+        prefix, body = m_li.group(1), m_li.group(2)
+        m_bold = _DAILY_BOLD_LEAD_RE.match(body)
+        if m_bold and m_bold.group(2).strip():
+            out.append(f"{prefix}{m_bold.group(1)}[{tag}] {m_bold.group(2)}")
+        else:
+            out.append(f"{prefix}[{tag}] {body}")
+    return "\n".join(out)
 
 
 # ---------------------------------------------------------------------------

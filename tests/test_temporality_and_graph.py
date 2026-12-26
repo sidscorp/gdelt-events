@@ -531,3 +531,88 @@ def test_event_context_analytics_briefing_and_primary_records(tmp_path):
         "href": "/?view=ai-defense", "label": "Back to AI & Defense"
     }
     assert ec.resolve_back_link(None, None) == {"href": "/", "label": "Back to Dashboard"}
+
+
+def test_daily_recap_temporality_badges_archive_safe_and_event_links():
+    import sqlite3
+    from routes import api_briefing, pages
+    from pipeline import event_timeline as et
+
+    udb = sqlite3.connect(":memory:")
+    udb.row_factory = sqlite3.Row
+    et.ensure_table(udb)
+    # Seed a Dec 24 progression AND a Dec 25 progression — Dec 24 recap must NOT leak Dec 25!
+    udb.execute(
+        "INSERT INTO event_day_summaries (cluster_id, day_iso, summary, kind, article_count, frozen) "
+        "VALUES (?, ?, ?, ?, ?, ?), (?, ?, ?, ?, ?, ?)",
+        (
+            "cl-export", "2026-12-24", "House passed the AI chip bill 331-0.", "progression", 12, 1,
+            "cl-export", "2026-12-25", "Future Dec 25 reaction that must not leak.", "progression", 18, 0,
+        ),
+    )
+    udb.commit()
+
+    events = [
+        {
+            "n": 1, "cluster_id": "cl-export", "link": "https://reuters.test/chip",
+            "outlet": "Reuters", "title": "House passes AI chip export controls",
+            "n_sources": 14,
+            "first_seen": 20261221100000,
+            "latest_seen": 20261226010000,  # later than recap_date -> must clamp to Dec 24
+        },
+        {
+            "n": 2, "cluster_id": "cl-new", "link": "https://ap.test/storm",
+            "outlet": "AP", "title": "Winter storm hits Northeast",
+            "n_sources": 9,
+            "first_seen": 20261224143000,
+            "latest_seen": 20261224221500,
+        },
+        {
+            "n": 3, "cluster_id": None, "link": "https://local.test/report",
+            "outlet": "Virginia Mercury", "title": "Grid report released",
+            "n_sources": 1,
+            "first_seen": 20261222110000,
+            "latest_seen": 20261222110000,
+        },
+    ]
+    sources = api_briefing._daily_sources_payload(events, events, "2026-12-24", user_db=udb)
+    udb.close()
+
+    assert sources[0]["temporal_display"] == "ONGOING · SINCE DEC 21"
+    assert sources[0]["event_url"] == "/event/cl-export"
+    assert sources[0]["latest_seen"] == "20261224235959"
+    assert "House passed the AI chip bill 331-0." in sources[0]["temporal_tooltip"]
+    assert "Future Dec 25" not in sources[0]["temporal_tooltip"]
+    assert "today" not in sources[0]["temporal_tooltip"].lower()
+    assert "yesterday" not in sources[0]["temporal_tooltip"].lower()
+
+    assert sources[1]["temporal_display"] == "NEW"
+    assert sources[1]["event_url"] == "/event/cl-new"
+    assert "Dec 24" in sources[1]["temporal_tooltip"]
+    assert "today" not in sources[1]["temporal_tooltip"].lower()
+
+    assert sources[2]["temporal_display"] == "REPORTED DEC 22"
+    assert sources[2]["event_url"] == "https://local.test/report"
+    assert "Dec 22" in sources[2]["temporal_tooltip"]
+
+    md = (
+        "## Global News — Daily Recap, 2026-12-24\n\n"
+        "Executive summary of the day [1][2].\n\n"
+        "- **House passes AI chip export controls** — Lawmakers voted 331-0 [1].\n"
+        "- **Northeast winter storm:** Snow snarled holiday flights [2].\n"
+        "- Single static grid report published earlier [3].\n\n"
+        "**What to watch:** Follow-up votes next week.\n"
+    )
+    stamped = be.stamp_daily_temporal_badges(md, sources)
+    assert "- **House passes AI chip export controls** — [ONGOING · SINCE DEC 21] Lawmakers voted 331-0 [1]." in stamped
+    assert "- **Northeast winter storm:** [NEW] Snow snarled holiday flights [2]." in stamped
+    assert "- [REPORTED DEC 22] Single static grid report published earlier [3]." in stamped
+    # Idempotent: running a second time changes nothing
+    assert be.stamp_daily_temporal_badges(stamped, sources) == stamped
+
+    # SSR /daily/<date> markdown renderer turns badges into clickable pills with tooltips
+    rendered = pages._render_briefing_markdown(stamped, sources)
+    assert 'class="temporal-badge tb-ongoing" href="/event/cl-export"' in rendered
+    assert 'class="temporal-badge tb-new" href="/event/cl-new"' in rendered
+    assert 'class="temporal-badge tb-prior" href="https://local.test/report"' in rendered
+    assert "House passed the AI chip bill 331-0." in rendered

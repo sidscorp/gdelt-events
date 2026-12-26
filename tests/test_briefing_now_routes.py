@@ -353,7 +353,7 @@ def test_fulltext_now_persists_editor_picks_only(users_db, client, monkeypatch):
         [{"id": 1, "include": True}, {"id": 2, "include": True}, {"id": 3, "include": False}],
         [dict(expected["evidence"]["1"], id=1)],
         expected["payload"],
-        {"1": "1.1.1", "2": None, "3": None, "4": None},
+        {"1": "1.1.1", "2": None, "3": "1.1.1", "4": None},
     ]
     chat = Mock(side_effect=[(json.dumps(value), {}) for value in replies])
     monkeypatch.setattr(route, "_evidence_chat", chat)
@@ -365,7 +365,7 @@ def test_fulltext_now_persists_editor_picks_only(users_db, client, monkeypatch):
     with sqlite3.connect(users_db) as con:
         for table in ("briefing_cache", "briefing_history"):
             meta = json.loads(con.execute(f"SELECT meta_json FROM {table}").fetchone()[0])
-            assert meta["entailment"]["removed_sentences"] == 3
+            assert meta["entailment"]["removed_sentences"] == 2
             assert "It could matter" in meta["entailment"]["pre_gate"]
             assert "It could matter" not in resp.json["briefing"]
             assert "Oak Street" in resp.json["sources"][0]["passages"][0]["text"]

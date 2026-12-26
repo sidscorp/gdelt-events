@@ -19,6 +19,7 @@ import time as _time
 
 import briefing_entailment
 import briefing_evidence
+import now_integrity
 import fulltext_fetch
 from briefing_evidence import (
     organize_daily_sections,
@@ -218,6 +219,17 @@ def api_briefing():
 # Now
 # ---------------------------------------------------------------------------
 
+def _shown_coverage(candidate, ev, field="latest_coverage"):
+    """Three members, always including the report that supports a change."""
+    members = list(candidate.get(field) or [])
+    url = ev.get("change_url")
+    if url:
+        every = (candidate.get("new_coverage") or []) + (candidate.get("latest_coverage") or [])
+        proof = [m for m in every if m.get("url") == url][:1]
+        members = proof + [m for m in members if m.get("url") != url]
+    return members[:3]
+
+
 def _now_sources_payload(candidates, selected, evidence, window_start, now=None):
     """Every candidate, numbered in the space the writer was shown.
 
@@ -279,16 +291,18 @@ def _now_sources_payload(candidates, selected, evidence, window_start, now=None)
             "latest_seen": str(c.get("latest_seen") or "") or None,
             "discovery": label or ("undated" if c.get("_undated") else None),
             "new_coverage_count": len(c.get("new_coverage") or []),
-            "evidence": [m.get("url") for m in (c.get("new_coverage") or [])[:3]],
+            "evidence": [m.get("url") for m in _shown_coverage(c, ev, "new_coverage")],
             "new_fact": ev.get("material_change"),
             "salience": ev.get("salience"),
             "uncertainty": ev.get("uncertainty"),
             "description": c.get("description"),
+            "change_url": ev.get("change_url"),
             "latest_coverage": [
                 {"url": m.get("url"), "title": m.get("title") or "",
                  "outlet": m.get("outlet") or "",
-                 "description": m.get("description") or ""}
-                for m in (c.get("latest_coverage") or [])[:3]
+                 "description": m.get("description") or "",
+                 "crawled_at": m.get("crawled_at")}
+                for m in _shown_coverage(c, ev)
             ],
         })
     return payload
@@ -338,33 +352,117 @@ def _sse_now(payload):
                     headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"})
 
 
+_MEMORY_FIELDS = ("n", "link", "cluster_id", "title", "headline", "text", "description",
+                  "evidence", "change_url", "new_fact", "latest_seen")
+
+
+def _memory(records):
+    """Just enough of published items to recognise them again."""
+    return [dict({k: r[k] for k in _MEMORY_FIELDS if r.get(k)},
+                 latest_coverage=[{"url": m.get("url"), "title": m.get("title")}
+                                  for m in r.get("latest_coverage") or []])
+            for r in records]
+
+
+def _told(record):
+    headline = (record.get("headline") or record.get("title") or "").strip()[:110]
+    text = (record.get("text") or "").strip()[:200]
+    return f"{headline}: {text}" if headline and text else headline
+
+
+PUBLICATION_MEMORY_H = 72
+PUBLICATION_MEMORY_MAX = 120
+
+
+def _stamp_age_h(stamp):
+    try:
+        then = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return None
+    return (datetime.utcnow() - then).total_seconds() / 3600.0
+
+
+def _fingerprint(record, at):
+    """What it takes to recognise a published story again, without its coverage."""
+    urls = [record.get("change_url"), *(record.get("evidence") or []),
+            *(m.get("url") for m in record.get("latest_coverage") or [])]
+    fingerprint = {"at": at, "link": record.get("link"), "cluster_id": record.get("cluster_id"),
+                   "title": (record.get("title") or "")[:160],
+                   "headline": (record.get("headline") or "")[:110],
+                   "new_fact": (record.get("new_fact") or "")[:200],
+                   "evidence": list(dict.fromkeys(u for u in urls if u))[:10]}
+    return {k: v for k, v in fingerprint.items() if v}
+
+
+def _recent_publications(prev):
+    """Fingerprints of what this view showed in the last 72 hours."""
+    meta = prev.get("meta") or {}
+    entries = meta.get("recent_publications")
+    if entries is None:
+        entries = [_fingerprint(r, prev.get("generated_at")) for r in
+                   now_integrity.published(prev.get("sources"), meta.get("payload"))]
+    recent = []
+    for entry in entries:
+        age = _stamp_age_h(entry.get("at"))
+        if age is not None and 0 <= age <= PUBLICATION_MEMORY_H:
+            recent.append(entry)
+    return recent[-PUBLICATION_MEMORY_MAX:]
+
+
+def _publications(history, shown, at):
+    """History plus this edition. Only a supported update moves a story's publication time."""
+    entries = [dict(entry) for entry in history]
+    for record in shown:
+        new = _fingerprint(record, at)
+        old = next((e for e in entries if now_integrity.same_event(e, new)), None)
+        if old is None:
+            entries.append(new)
+            continue
+        urls = list(dict.fromkeys((new.get("evidence") or []) + (old.get("evidence") or [])))[:10]
+        if record.get("change_url"):
+            # A supported update is a new publication: its wording and time replace the old.
+            entries.remove(old)
+            entries.append(dict(new, evidence=urls))
+        else:
+            old["evidence"] = urls
+    return entries[-PUBLICATION_MEMORY_MAX:]
+
+
 def _continuity_context(view_id, hours):
-    """(headline list, generated_at) of the briefing this one continues.
+    """(headline list, generated_at, published records, recent fingerprints).
+
+    The first three describe the briefing this one continues. A quiet edition
+    showed nothing new, so it hands on the last substantive one with that
+    edition's own timestamp, or nothing if there was none.
 
     A briefing older than the product's own window is not a baseline. After the
     25 Nov outage the newest readable briefing is four days old, so every story
     would look new and the change section would list the whole briefing; that is
     worse than admitting there is nothing to compare against. Returns
-    ``(None, generated_at)`` so the meta can still show what it declined to use.
+    ``(None, generated_at, [], ...)`` so the meta can still show what it declined to use.
+    Fingerprints only recognise repeats; they are never a comparison baseline.
     """
     try:
         prev = previous_now(view_id)
     except BriefingGenerationError:
         raise
     if not prev or not prev.get("generated_at"):
-        return None, None
-    generated = prev["generated_at"]
-    try:
-        age_h = (datetime.utcnow()
-                 - datetime.strptime(generated, "%Y-%m-%d %H:%M:%S")).total_seconds() / 3600.0
-    except (TypeError, ValueError):
-        return None, generated
-    if age_h > max(2 * hours, 6):
-        return None, generated
-    titles = [(s.get("title") or "").strip()[:110]
-              for s in (prev.get("sources") or [])[:14]]
-    titles = [t for t in titles if t]
-    return (titles or None), generated
+        return None, None, [], []
+    history = _recent_publications(prev)
+    meta = prev.get("meta") or {}
+    if meta.get("quiet"):
+        memory = meta.get("last_substantive") or {}
+        generated, records = memory.get("generated_at"), memory.get("published") or []
+    else:
+        generated = prev["generated_at"]
+        records = now_integrity.published(prev.get("sources"), meta.get("payload"))
+    age_h = _stamp_age_h(generated)
+    if age_h is None or not 0 <= age_h <= max(2 * hours, 6):
+        return None, generated, [], history
+    # Kept in step: the model refers to these records by their number in the list.
+    records = [r for r in records if _told(r)]
+    told = [_told(r) for r in records]
+    return (told or None), generated, records, history
 
 
 NOW_WINDOW_H = briefing_evidence.WINDOW_HOURS
@@ -393,7 +491,7 @@ def _generate_now(view_id, trigger):
     last call. See dashboard/briefing_evidence.py for the stage contracts.
     """
     hours = NOW_WINDOW_H
-    previous_titles, previous_at = _continuity_context(view_id, hours)
+    previous_titles, previous_at, prior_items, history = _continuity_context(view_id, hours)
     candidate_observed_at = datetime.utcnow()
     events, view_name, view_desc = _fetch_now_events(view_id)
 
@@ -401,20 +499,15 @@ def _generate_now(view_id, trigger):
     # window, so a story whose coverage went quiet before it is out of scope.
     cutoff = candidate_observed_at - timedelta(hours=hours)
     windowed = [e for e in events
-                if (_ts_dt(e.get("latest_seen")) or datetime.min) >= cutoff]
+                if cutoff <= (_ts_dt(e.get("latest_seen")) or datetime.min) <= candidate_observed_at]
     if not windowed:
         # A narrow curated feed (NIH, VA) can have no coverage at all inside the
-        # window. Failing leaves the reader with a 503 and no briefing forever,
-        # so widen once and say which window the text actually covers.
+        # window. Widen once; what turns up is listed as earlier coverage.
         hours = NOW_WIDENED_H
         widened_cutoff = candidate_observed_at - timedelta(hours=hours)
         windowed = [e for e in events
-                    if (_ts_dt(e.get("latest_seen")) or datetime.min) >= widened_cutoff]
-        if not windowed:
-            windowed = list(events)
-        if not windowed:
-            raise BriefingGenerationError("insufficient_articles",
-                                          "no candidate stories at all")
+                    if widened_cutoff <= (_ts_dt(e.get("latest_seen")) or datetime.min)
+                    <= candidate_observed_at]
     for i, e in enumerate(windowed):
         e["n"] = i + 1
 
@@ -423,7 +516,7 @@ def _generate_now(view_id, trigger):
         result = briefing_evidence.generate(
             windowed, view_name, view_desc, hours, previous_titles, previous_at,
             chat=_evidence_chat, freshness=_source_freshness,
-            now=candidate_observed_at)
+            now=candidate_observed_at, prior_items=prior_items + history)
     except briefing_evidence.PipelineError as exc:
         raise BriefingGenerationError("now_pipeline", str(exc)) from exc
     except BriefingGenerationError:
@@ -465,9 +558,11 @@ def _generate_now(view_id, trigger):
             verdict = "not_news"
         verdicts.append({"n": n, "verdict": verdict, "reason": v.get("reason"),
                          "title": v.get("title")})
-    gate_rejected = list(pmeta.get("freshness_rejected") or [])
+    gate_rejected = (list(pmeta.get("freshness_rejected") or [])
+                     + list(pmeta.get("gate_rejections") or []))
+    explained = {r.get("n") for r in gate_rejected}
     for v in pmeta.get("verdicts") or []:
-        if v.get("include") and v["n"] not in chosen:
+        if v.get("include") and v["n"] not in chosen and v["n"] not in explained:
             status = pmeta.get("fulltext", {}).get(str(v["n"]), {}).get("status")
             reason = ("insufficient full text" if status == "insufficient_bodies"
                       else "significance floor (salience below 3)")
@@ -493,7 +588,9 @@ def _generate_now(view_id, trigger):
         "asof_reason": None if previous_titles else "no_recent_previous",
         "delta_mode": "since" if previous_titles else "asof",
         "delta_comprehensive": bool(previous_titles),
-        "quiet": False,
+        "quiet": bool(pmeta.get("quiet")),
+        "change_rejections": pmeta.get("change_rejections") or [],
+        "gate_rejections": pmeta.get("gate_rejections") or [],
         # Legacy keys the template/freshness line still reads, mapped onto the
         # server's labels so nothing in the UI has to change yet.
         "counts": {"new": temporal_counts.get("broke", 0),
@@ -515,7 +612,7 @@ def _generate_now(view_id, trigger):
             "rejected": gate_rejected,
             "counts": meta_counts(labels),
         },
-        "continuity_titles": (previous_titles or [])[:8],
+        "continuity_titles": previous_titles or [],
         "threads_used": [],
         "briefing_chars": len(briefing),
         "cache_ttl_s": now_ttl_s(view_id),
@@ -530,11 +627,20 @@ def _generate_now(view_id, trigger):
     sources_payload = _now_sources_payload(
         windowed, selected, evidence, window_start, now=candidate_observed_at
     )
-    if "fulltext" in pmeta:
+    # A quiet edition has no writer prose to check.
+    if "fulltext" in pmeta and not meta["quiet"]:
         briefing, meta["entailment"] = briefing_entailment.gate(
             briefing, selected, sources_payload, _evidence_chat, result["payload"])
+        briefing_entailment.accept_now(result["payload"], meta["entailment"])
         meta["briefing_chars"] = len(briefing)
     generated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    shown = now_integrity.published(sources_payload, result["payload"])
+    if not meta["quiet"]:
+        meta["last_substantive"] = {"generated_at": generated_at, "published": _memory(shown)}
+    else:
+        meta["last_substantive"] = ({"generated_at": previous_at, "published": _memory(prior_items)}
+                                    if previous_titles else {"generated_at": None, "published": []})
+    meta["recent_publications"] = _publications(history, shown, generated_at)
     from models import get_user_db
     uc = get_user_db()
     uc.execute(

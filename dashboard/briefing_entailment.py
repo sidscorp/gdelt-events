@@ -76,6 +76,30 @@ def _now_claims(payload):
                         yield Claim(sentence, item.get("cites") or [], section, index, field == "headline")
 
 
+def accept_now(payload, audit):
+    """Reduce a Now payload to the sentences that survived, or refuse the edition.
+
+    A main story with nothing left but its headline, or a change claim the judge did
+    not support, would otherwise be stored as something the reader was told.
+    """
+    kept = {}
+    for number, claim in enumerate(_now_claims(payload), 1):
+        supported = number in audit["supported"]
+        if not supported and claim.section == "what_changed" and not claim.headline:
+            raise BriefingGenerationError("entailment", "a change claim was not supported")
+        if supported:
+            kept.setdefault((claim.section, claim.block), []).append(claim)
+    for index in range(len(payload.get("what_matters_now") or [])):
+        if all(c.headline for c in kept.get(("what_matters_now", index), [])):
+            raise BriefingGenerationError("entailment", "a whole story was not supported")
+    for section, fields in (("big_picture", ("text",)),
+                            ("what_matters_now", ("headline", "what_happened", "why_it_matters"))):
+        for index, item in enumerate(payload.get(section) or []):
+            sentences = {c.text for c in kept.get((section, index), [])}
+            for field in fields:
+                item[field] = " ".join(s for s in _sentences(item.get(field) or "") if s in sentences)
+
+
 def _daily_claims(body):
     for index, line in enumerate(body.splitlines()):
         line = line.strip()

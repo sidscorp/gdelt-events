@@ -1,0 +1,645 @@
+"""Now editorial gates: what counts as published, repeated, changed or quiet.
+
+Route tests run the real pipeline with a scripted model. No network, no real data.
+"""
+import json
+import sqlite3
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "dashboard"))
+sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT))
+
+import now_integrity as ni  # noqa: E402
+from routes import api_briefing as route  # noqa: E402
+from test_briefing_now_routes import client, users_db, worker_headers  # noqa: E402, F401
+
+
+def stamp(**ago):
+    return int((datetime.utcnow() - timedelta(**ago)).strftime("%Y%m%d%H%M%S"))
+
+
+def text_stamp(**ago):
+    return (datetime.utcnow() - timedelta(**ago)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+# --- published ---------------------------------------------------------------
+
+SOURCES = [{"n": 1, "title": "One", "chosen": True}, {"n": 2, "title": "Passed over", "chosen": False},
+           {"n": 3, "title": "Three", "chosen": True}]
+
+
+def test_published_is_what_the_edition_showed():
+    payload = {"what_matters_now": [{"id": 3, "headline": "Third", "what_happened": "It did."},
+                                    {"id": 9, "headline": "Unknown"}]}
+    shown = ni.published(SOURCES, payload)
+    assert [(s["n"], s["headline"], s["text"]) for s in shown] == [(3, "Third", "It did.")]
+    assert "headline" not in SOURCES[2]
+    assert ni.published(SOURCES, {"what_matters_now": []}) == []
+    assert [s["n"] for s in ni.published(SOURCES, None)] == [1, 3]
+    assert [s["title"] for s in ni.published([{"title": "Legacy"}], None)] == ["Legacy"]
+
+
+# --- same event --------------------------------------------------------------
+
+BASE = "Court orders Harbor Authority to halt dredging in the northern channel"
+
+
+@pytest.mark.parametrize("other", [
+    BASE,
+    BASE + " - Coastal Gazette",
+    "Breaking: court orders the Harbor Authority to halt dredging in northern channel",
+])
+def test_the_same_words_in_the_same_order_are_one_event(other):
+    assert ni.same_event({"title": BASE}, {"title": other})
+    assert ni.same_event({"headline": BASE}, {"title": other})
+
+
+@pytest.mark.parametrize("other", [
+    "Court orders Harbor Authority to halt dredging in the southern channel",
+    "Court orders Airport Authority to halt dredging in the northern channel",
+    "Court orders Harbor Authority not to halt dredging in the northern channel",
+    "Court orders Harbor Authority to resume dredging in the northern channel",
+    "Harbor Authority orders court to halt dredging in the northern channel",
+])
+def test_a_different_place_actor_action_or_order_is_another_event(other):
+    assert not ni.same_event({"title": BASE}, {"title": other})
+
+
+def test_numbers_separate_events_and_links_join_them():
+    assert not ni.same_event({"title": "Ferry fire leaves 3 dead near the old port"},
+                             {"title": "Ferry fire leaves 5 dead near the old port"})
+    assert not ni.same_event({"title": "Flight 214 diverted after engine warning light"},
+                             {"title": "Flight 241 diverted after engine warning light"})
+    assert not ni.same_event({"title": "Update"}, {"title": "Update"})
+    assert ni.same_event({"title": "a", "link": "u"}, {"title": "b", "link": "u"})
+    assert ni.same_event({"cluster_id": "c"}, {"cluster_id": "c"})
+    assert not ni.same_event({"cluster_id": None, "link": ""}, {"cluster_id": None, "link": ""})
+
+
+def test_syndicated_summary_needs_related_titles_and_matching_numbers():
+    body = "The regional utility said crews restored power to most homes after the storm passed overnight"
+    a = {"title": "Utility restores power after storm", "description": body}
+    assert ni.same_event(a, {"title": "Power restored after storm, utility says", "description": body})
+    assert not ni.same_event(a, {"title": "School board votes on budget plan", "description": body})
+    assert not ni.same_event(dict(a, title="Utility restores power to 40 homes"),
+                             {"title": "Utility restores power to 90 homes", "description": body})
+
+
+def test_dedupe_keeps_the_first_in_order():
+    items = [{"n": 2, "title": BASE}, {"n": 1, "title": "Something else happened at the old mill"},
+             {"n": 3, "title": BASE + " | Wire"}]
+    assert [i["n"] for i in ni.dedupe(items)] == [2, 1]
+
+
+# --- change gate -------------------------------------------------------------
+
+NOW = datetime(2026, 12, 26, 18, 0)
+BASELINE = NOW - timedelta(hours=3)
+CLAIM = "The judge extended the injunction through March"
+
+
+def at(hours_before_now):
+    return int((NOW - timedelta(hours=hours_before_now)).strftime("%Y%m%d%H%M%S"))
+
+
+def member(url="https://new.test/1", hours=1, title="Judge extended dredging injunction through March",
+           description=""):
+    return {"url": url, "crawled_at": at(hours), "title": title, "description": description}
+
+
+def event(members=(), latest=1, **extra):
+    return {"title": BASE, "link": "https://site.test/event", "cluster_id": "c1",
+            "latest_seen": at(latest), "new_coverage": list(members), "latest_coverage": [], **extra}
+
+
+PRIOR = [{"cluster_id": "c1", "link": "https://site.test/event", "headline": BASE,
+          "text": "A court halted dredging.", "evidence": ["https://old.test/1"],
+          "latest_coverage": [{"url": "https://old.test/2", "title": "Court halts channel dredging work"}]}]
+
+
+def gated(members=(), claim=CLAIM, baseline=BASELINE, prior=PRIOR, **extra):
+    ev = {"material_change": claim}
+    why = ni.gate(event(members, **extra), ev, prior, baseline, NOW)
+    return ev, why
+
+
+def test_a_new_dated_report_stating_the_change_qualifies():
+    ev, why = gated([member()])
+    assert why is None and ev["_repeat"]
+    assert ev["material_change"] == CLAIM and ev["change_url"] == "https://new.test/1"
+
+
+@pytest.mark.parametrize(("members", "kwargs"), [
+    ([member(url="https://old.test/1")], {}),
+    ([member(url="https://old.test/2")], {}),
+    ([member(title="Court halts channel dredging work", description=CLAIM)], {}),
+    ([member(title="Harbor board meets on unrelated parking fees")], {}),
+    ([member(hours=5)], {}),
+    ([member(hours=-1)], {}),
+    ([member()], {"baseline": None}),
+    ([member()], {"latest": 4}),
+    ([member()], {"claim": "New story not previously briefed"}),
+    ([member()], {"claim": "A court halted the dredging"}),
+    ([member()], {"claim": "The judge extended the injunction through March 2028"}),
+    ([], {}),
+], ids=["recrawled evidence", "recrawled coverage", "new outlet, old headline", "wrong attribution",
+        "before the baseline", "from the future", "no baseline", "event not updated", "generic claim",
+        "already told", "unsupported number", "no report"])
+def test_anything_less_is_not_a_change(members, kwargs):
+    ev, why = gated(members, **kwargs)
+    assert ev["material_change"] is None and ev["change_url"] is None and why
+
+
+def test_a_single_article_uses_its_own_text_but_not_when_it_was_already_shown():
+    own = member(url="https://site.test/one", title="")
+    single = {"title": "Judge extended the injunction through March", "url": "https://site.test/one",
+              "link": "https://site.test/one", "cluster_id": None}
+    ev, _ = gated([own], prior=[], **single)
+    assert ev["change_url"] == "https://site.test/one" and not ev["_repeat"]
+    ev, _ = gated([own], prior=[{"link": "https://site.test/one"}], **single)
+    assert ev["material_change"] is None and ev["_repeat"]
+
+
+@pytest.mark.parametrize("title", [
+    "Judge rejects bid to extend injunction through March",
+    "Judge has not extended the injunction through March",
+    "Judge didn't extend the injunction through March",
+    "Judge may extend the injunction through March",
+    "Judge denied the extended injunction through March",
+    "Judge extended? The injunction through March is disputed",
+    "Did the judge extend the injunction through March?",
+    "Injunction through March extended the judge's term",
+    "Judge sued by critic who extended the injunction through March",
+    "Judge arrives. Extended injunction through March",
+    "Opponents claim the judge extended the injunction through March",
+    "Judge extended the injunction through March, opponents said",
+    "Judge’s critic extended the injunction through March",
+    "Critic of judge’s extended injunction through March",
+    "Judge extended injunction through March 2028",
+    "Judge extended the injunction through 9 March",
+])
+def test_a_report_that_does_not_say_the_claim_cannot_support_it(title):
+    ev, why = gated([member(title=title)])
+    assert ev["material_change"] is None and why, title
+
+
+def test_the_claim_is_not_assembled_from_two_fields_or_reversed():
+    ev, _ = gated([member(title="Judge extended", description="Injunction through March")])
+    assert ev["material_change"] is None
+    ev, _ = gated([member(title="Harbor Authority sues the city council over dredging")],
+                  claim="The city council sues Harbor Authority", prior=[])
+    assert ev["material_change"] is None
+    ev, _ = gated([member()], claim="First report")
+    assert ev["material_change"] is None
+    ev, why = gated([member(title="Port update", description="Crews wait. The judge extended the "
+                                                             "injunction through March, the clerk wrote.")])
+    assert why is None and ev["material_change"] == CLAIM
+
+
+@pytest.mark.parametrize(("claim", "source"), [
+    ("Regulator fined the operator 5 million", "Regulator fined the operator $5 million"),
+    ("Regulator fined the operator 5 million", "Regulator fined the operator 1.5 million"),
+    ("Regulator fined the operator 5 million", "Regulator fined the operator 5 billion"),
+    ("Regulator fined the operator 5", "Regulator fined the operator 5 percent"),
+    ("Regulator fined the operator 5", "Regulator fined the operator 5.5"),
+    ("Regulator fined the operator $5 million", "Regulator fined the operator €5 million"),
+    ("Police charged Smith", "Police charged Smith’s brother"),
+    ("Harbor sued the city", "The city sued Harbor"),
+])
+def test_magnitudes_units_and_owners_cannot_be_cut_off(claim, source):
+    assert not ni._states(claim, source)
+
+
+@pytest.mark.parametrize(("claim", "source"), [
+    ("Regulator fined the operator $5 million", "Regulator fined the operator $5 million, records show."),
+    ("The judge extended the injunction, citing new evidence",
+     "The judge extended the injunction, citing new evidence."),
+    ("Officials said the judge extended the injunction", "Officials said the judge extended the injunction."),
+])
+def test_a_sentence_copied_whole_is_accepted(claim, source):
+    assert ni._states(claim, source)
+
+
+LOTS = {"cluster_id": "c1", "title": "Maker recalls infusion pump lots",
+        "headline": "Maker recalls infusion pump lots", "text": "Maker recalled 20 lots of infusion pumps."}
+
+
+@pytest.mark.parametrize(("claim", "said", "kept"), [
+    ("Maker recalled 25 lots of infusion pumps", "Maker recalled 25 lots of infusion pumps.", True),
+    ("Maker recalled 30 lots of infusion pumps", "Maker recalled 25 lots of infusion pumps.", False),
+    ("Maker recalled 20 lots of infusion pumps", "Maker recalled 20 lots of infusion pumps.", False),
+    ("Maker recalled 25 lots of infusion pumps", "Critics claim maker recalled 25 lots of infusion pumps.", False),
+], ids=["new figure", "wrong figure", "unchanged reprint", "attributed"])
+def test_a_changed_figure_is_an_update_under_the_same_headline(claim, said, kept):
+    report = member(title="Maker recalls infusion pump lots", description=said)
+    ev, why = gated([report], claim=claim, prior=[LOTS])
+    assert (ev["material_change"] == claim) is kept, why
+
+
+PROCEDURE = ("Veterinary cardiologists implanted a pacemaker in a chimpanzee at a Florida sanctuary.")
+
+
+def test_a_named_earlier_item_needs_more_than_two_shared_words():
+    record = {"title": "Florida chimpanzee receives pacemaker", "description": PROCEDURE}
+    assert ni.recalls({"title": "Heart device fitted to sanctuary ape", "description": PROCEDURE}, record)
+    assert not ni.recalls({"title": "Florida sanctuary expands", "description": "More room for apes."}, record)
+    barrier = "Mayor {} opened a new flood barrier beside the river in {} after years of delay."
+    old = {"title": "Barrier opens", "description": barrier.format("Alice Jones", "Leeds")}
+    assert not ni.recalls({"title": "Flood barrier opens",
+                           "description": barrier.format("Carol Smith", "York")}, old)
+    assert not ni.recalls({"title": "Flood barrier opens",
+                           "description": barrier.format("Alice Jones", "Leeds") + " It cost 40 million."},
+                          dict(old, text="It cost 90 million."))
+
+
+# --- cross-title repeats and memory ------------------------------------------
+
+@pytest.mark.parametrize("named", [1, None], ids=["model names it", "model does not"])
+def test_a_retitled_report_of_a_published_procedure_is_not_news(run, named):
+    run.previous([{"title": "Florida chimpanzee receives pacemaker", "description": PROCEDURE,
+                   "link": "https://site.test/chimp", "cluster_id": "chimp"}])
+    retold = story("retold", "Heart device fitted to sanctuary ape", description=PROCEDURE)
+    written = writer(item(1, "Ape gets heart device"))
+    _, calls, (briefing, meta, _, _) = run([retold], picks(1), [dict(fact(1), prior_story=named)], written)
+    assert "1. Florida chimpanzee receives pacemaker" in calls[1]
+    assert meta["quiet"] is (named == 1)
+
+
+def test_memory_takes_the_time_and_wording_of_a_supported_update_only():
+    early, later = text_stamp(hours=70), text_stamp(hours=1)
+    history = [{"at": early, "link": "u", "title": "Old", "evidence": ["e1"]}]
+    same = route._publications(history, [{"link": "u", "title": "Old again"}], later)
+    assert [(e["at"], e["title"]) for e in same] == [(early, "Old")]
+    updated = route._publications(history, [{"link": "u", "title": "New", "change_url": "e2"}], later)
+    assert [(e["at"], e["title"], e["evidence"]) for e in updated] == [(later, "New", ["e2", "e1"])]
+    assert history[0]["at"] == early
+
+
+def test_memory_without_a_baseline_says_nothing_about_the_previous_briefing(run):
+    ferry = story("ferry", "Ferry service resumes across the eastern strait")
+    memory = [{"at": text_stamp(hours=60), "cluster_id": "ferry", "title": ferry["title"]}]
+    with_memory = {"quiet": True, "recent_publications": memory,
+                   "last_substantive": {"generated_at": None, "published": []}}
+
+    def seed():
+        run.previous([])
+        with sqlite3.connect(run.path) as con:
+            con.execute("UPDATE briefing_cache SET meta_json=?", (json.dumps(with_memory),))
+
+    seed()
+    _, _, (briefing, _, _, _) = run([ferry], picks(1), [fact(1)])
+    assert "stories already briefed" in briefing and "previous briefing" not in briefing
+    seed()
+    _, _, (briefing, _, _, _) = run([story("x", "Paper mill announces closure of its second line")],
+                                    picks(1), [fact(1)], writer(item(1, "Mill line closes")))
+    assert "previous briefing" not in briefing and "What changed" not in briefing
+
+
+def test_coverage_stamped_in_the_future_is_ignored_in_both_windows(run):
+    response, calls, (briefing, meta, _, _) = run(
+        [story("f", "Ferry service resumes across the eastern strait", hours=-3)])
+    assert response.status_code == 200 and not calls and meta["quiet"]
+
+
+@pytest.mark.parametrize("tail", ["Judge Denies Appeal", "Appeal Not Allowed", "Talks Collapse"])
+def test_a_tail_that_is_not_a_publisher_is_part_of_the_headline(tail):
+    assert not ni.same_event({"title": f"{BASE} - {tail}"}, {"title": BASE})
+    assert ni.same_event({"title": f"{BASE} - Tidewater", "outlet": "Tidewater"}, {"title": BASE})
+
+
+def vessels(text, n=1):
+    return {"n": n, "title": text, "description": f"{text}. Officials are investigating."}
+
+
+def test_a_named_copy_needs_shared_words_and_no_conflict():
+    first = vessels("Two vessels struck by projectiles near the strait")
+    assert ni.corroborates(first, vessels("Projectiles hit 2 commercial vessels in strait"))
+    assert not ni.corroborates(first, vessels("Three vessels struck by projectiles near the strait"))
+    assert not ni.corroborates(first, vessels("Two vessels not struck by projectiles near the strait"))
+    assert not ni.corroborates(first, vessels("School board approves new budget"))
+    assert not ni.corroborates(vessels("Ferry fire near the old port leaves 3 dead"),
+                               vessels("Old port ferry blaze: 5 dead"))
+
+
+# --- route, with the real pipeline and a scripted model ----------------------
+
+def story(key, title, hours=1, first=2, members=(), **extra):
+    return {"title": title, "description": f"{title}. Officials gave further detail on the matter.",
+            "outlet": "Wire", "n_sources": 2, "link": f"https://site.test/{key}", "url": f"https://site.test/{key}",
+            "cluster_id": key, "first_seen": stamp(hours=first), "latest_seen": stamp(hours=hours),
+            "new_coverage": list(members), "latest_coverage": [], **extra}
+
+
+def fact(n, salience=4, change=None):
+    return {"id": n, "summary": "s", "facts": [{"text": "A fact.", "basis": "corroborated"}],
+            "claims": [], "numbers": [], "uncertainty": "corroborated", "material_change": change,
+            "salience": salience, "related": []}
+
+
+def item(n, headline, happened="Officials reported it."):
+    return {"id": n, "headline": headline, "what_happened": happened,
+            "why_it_matters": "It could matter.", "cites": [n]}
+
+
+def writer(*items, changed=()):
+    return {"big_picture": [{"text": "A lead.", "cites": [i["id"] for i in items]}],
+            "what_matters_now": list(items), "what_changed": list(changed)}
+
+
+def picks(*ids):
+    return [{"id": i, "include": True, "priority": i} for i in ids]
+
+
+@pytest.fixture
+def run(users_db, client, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("GDELT_BRIEFING_FULLTEXT", raising=False)
+    monkeypatch.setattr(route, "_source_freshness", lambda url: {"fresh": True})
+    headers = worker_headers(monkeypatch)
+
+    def go(events, selection=(), consolidation=(), written=None):
+        calls = []
+        replies = {"editor of a news briefing": selection, "fact extraction stage": consolidation,
+                   "You are writing a briefing": written}
+
+        def chat(prompt, max_tokens, temperature):
+            key = next(k for k in replies if k in prompt)
+            calls.append(prompt)
+            reply = replies[key]
+            return reply if isinstance(reply, str) else json.dumps(reply), {}
+
+        monkeypatch.setattr(route, "_evidence_chat", chat)
+        monkeypatch.setattr(route, "_fetch_now_events",
+                            lambda view: ([dict(e) for e in events], "Global News", ""))
+        response = client.post("/api/now?refresh=1", headers=headers)
+        with sqlite3.connect(users_db) as con:
+            row = con.execute("SELECT briefing, meta_json, sources_json, generated_at FROM briefing_cache "
+                              "WHERE cache_key='now:_all'").fetchone()
+        return response, calls, row and (row[0], json.loads(row[1]), json.loads(row[2]), row[3])
+
+    def previous(records, *, ago=3, titles=(), quiet=False, memory=None):
+        sources = [{"n": i, "chosen": True, **r} for i, r in enumerate(records, 1)]
+        sources += [{"n": len(sources) + i, "title": t, "chosen": False} for i, t in enumerate(titles, 1)]
+        meta = {"quiet": quiet, "payload": {"what_matters_now": [
+            {"id": i, "headline": r["title"], "what_happened": "It was reported."}
+            for i, r in enumerate(records, 1)]}}
+        if memory:
+            meta["last_substantive"] = memory
+        with sqlite3.connect(users_db) as con:
+            con.execute("INSERT OR REPLACE INTO briefing_cache (cache_key, briefing, article_count, "
+                        "generated_at, sources_json, meta_json, product) VALUES "
+                        "('now:_all','## Old\n\nold text',1,?,?,?,'now')",
+                        (text_stamp(hours=ago), json.dumps(sources), json.dumps(meta)))
+
+    go.previous = previous
+    go.path = users_db
+    return go
+
+
+OLD = {"title": BASE, "link": "https://site.test/dredge", "cluster_id": "dredge"}
+
+
+def test_a_supported_change_is_stated_in_the_servers_words_with_its_citation(run):
+    run.previous([OLD])
+    proof = {"url": "https://new.test/ruling", "crawled_at": stamp(minutes=30),
+             "title": "Judge extended dredging injunction through March", "description": ""}
+    response, _, (briefing, meta, sources, _) = run(
+        [story("dredge", BASE, first=30, members=[proof])], picks(1),
+        [fact(1, change=CLAIM)],
+        writer(item(1, "Dredging halt extended"),
+               changed=[{"id": 1, "headline": "x", "change": "The court banned all dredging forever.",
+                         "cites": [1, 4]}]))
+    assert response.status_code == 200
+    changed = briefing.split("**What changed since the previous briefing**")[1]
+    assert f"{CLAIM} [1]" in changed and "forever" not in briefing
+    assert sources[0]["section"] == "MATERIAL_UPDATE"
+    assert sources[0]["change_url"] == sources[0]["evidence"][0] == "https://new.test/ruling"
+    assert sources[0]["latest_coverage"][0]["crawled_at"] == proof["crawled_at"]
+    assert meta["last_substantive"]["published"][0]["change_url"] == "https://new.test/ruling"
+
+
+def test_only_repeats_is_a_quiet_edition_that_keeps_the_original_memory(run):
+    run.previous([OLD])
+    events = [story("dredge", BASE, first=2)]
+    response, calls, (briefing, meta, sources, _) = run(
+        events, picks(1), [fact(1, change="New story not previously briefed")])
+    assert response.status_code == 200 and response.json["quiet"] and len(calls) == 2
+    assert "No verified new developments since the previous briefing." in briefing
+    assert "What changed" not in briefing and "[NEW]" not in briefing
+    assert meta["payload"]["what_matters_now"] == [] and not any(s["chosen"] for s in sources)
+    assert meta["gate_rejections"] and meta["change_rejections"]
+    original = meta["last_substantive"]["generated_at"]
+    assert original == meta["baseline_generated_at"]
+
+    _, _, (_, again, _, generated) = run(events, picks(1), [fact(1)])
+    assert again["quiet"] and again["last_substantive"]["generated_at"] == original != generated
+    assert "latest_coverage" in again["last_substantive"]["published"][0]
+    assert "last_substantive" not in again["last_substantive"]["published"][0]
+
+
+def test_quiet_editions_do_not_keep_an_old_baseline_alive(run):
+    run.previous([], quiet=True, memory={"generated_at": text_stamp(hours=50), "published": [
+        dict(OLD, headline=BASE)]})
+    response, _, (_, meta, _, _) = run([story("other", "Ferry service resumes across the eastern strait")],
+                                       picks(1), [fact(1)], writer(item(1, "Ferry service resumes")))
+    assert meta["asof_reason"] == "no_recent_previous" and meta["delta_mode"] == "asof"
+
+
+def test_context_is_every_published_item_and_no_rejected_candidate(run):
+    records = [{"title": f"District {i} council approves flood barrier plan {i}",
+                "link": f"https://site.test/p{i}"} for i in range(1, 21)]
+    run.previous(records, titles=["A candidate the editor rejected"])
+    _, calls, (_, meta, _, _) = run([story("x", "Ferry service resumes across the eastern strait")],
+                                    picks(1), [fact(1)], writer(item(1, "Ferry service resumes")))
+    assert "District 17 council approves flood barrier plan 17: It was reported." in calls[1]
+    assert "rejected" not in calls[1].split("PREVIOUS BRIEFING")[1].split("STORIES:")[0]
+    assert len(meta["continuity_titles"]) == 20
+
+
+def test_repeats_and_copies_leave_genuine_developments_to_the_writer(run):
+    run.previous([OLD])
+    events = [story("dredge", BASE),
+              story("a", "Ferry fire leaves 3 dead near the old port"),
+              story("b", "Ferry fire leaves 3 dead near the old port - Harbor News"),
+              story("c", "Ferry fire leaves 5 dead near the old port")]
+    _, calls, (briefing, meta, sources, _) = run(
+        events, picks(1, 2, 3, 4), [fact(1), fact(2), fact(4)],
+        writer(item(2, "Three dead in ferry fire"), item(4, "Five dead in second ferry fire")))
+    assert "STORY 2" in calls[1] and "STORY 3 " not in calls[1]
+    assert "STORY 1" not in calls[2]
+    assert [s["n"] for s in sources if s["chosen"]] == [2, 4]
+    assert "No verified updates to previously briefed stories." in briefing
+    assert {r["n"] for r in meta["gate_rejections"]} == {1, 3}
+
+
+def test_two_items_written_as_one_event_leave_no_dangling_citations(run):
+    events = [story("a", "Regulator opens inquiry into the dam operator"),
+              story("b", "Watchdog begins probe of reservoir firm")]
+    written = writer(item(1, "Regulator opens dam operator inquiry"),
+                     item(2, "Regulator opens dam operator inquiry"))
+    written["big_picture"] = [{"text": "Mixed prose.", "cites": [1, 2]},
+                              {"text": "Only the copy.", "cites": [2]},
+                              {"text": "The inquiry opened.", "cites": [1]}]
+    _, _, (briefing, meta, sources, _) = run(events, picks(1, 2), [fact(1), fact(2)], written)
+    assert briefing.count("Regulator opens dam operator inquiry") == 1
+    assert "[2]" not in briefing and "Only the copy." not in briefing and "Mixed prose." not in briefing
+    assert [s["n"] for s in sources if s["chosen"]] == [1]
+
+
+@pytest.mark.parametrize(("selection", "consolidation", "calls"), [
+    ([{"id": 1, "include": False}], (), 1),
+    (picks(1), [fact(1, salience=2)], 2),
+], ids=["editor passes on everything", "all below the floor"])
+def test_a_thin_feed_is_quiet_without_a_writer(run, selection, consolidation, calls):
+    response, made, (briefing, meta, sources, _) = run(
+        [story("a", "Parish fete raffle draws a modest crowd")], selection, consolidation)
+    assert response.status_code == 200 and len(made) == calls
+    assert briefing == ("## Global News — Now\n\n"
+                        "No significant new reporting was selected in the last 24 hours.\n")
+    assert meta["quiet"] and meta["counts"] == {"new": 0, "material": 0, "continuing": 0}
+    assert response.json["article_count"] == 0
+
+
+@pytest.mark.parametrize("events", [[], [story("old", "Archive story about a closed bridge", hours=80,
+                                               first=90)]], ids=["no candidates", "older than 72h"])
+def test_an_empty_pool_is_quiet_without_any_model_call(run, events):
+    response, calls, (briefing, meta, _, _) = run(events)
+    assert response.status_code == 200 and not calls and meta["quiet"]
+    assert "No significant new reporting" in briefing and "Earlier coverage" not in briefing
+
+
+def test_widened_window_lists_earlier_coverage_without_writer_claims(run):
+    events = [story(str(i), title, hours=30 + i, first=40) for i, title in enumerate([
+        "Bridge repairs finish ahead of the spring season",
+        "Library reopens after a long roof replacement project",
+        "Council approves a new night bus route downtown",
+        "Museum returns artefacts to the island community",
+        "Market traders move to the refurbished hall"])]
+    response, calls, (briefing, meta, sources, _) = run(
+        events, picks(1, 2, 3, 4, 5),
+        [fact(1), fact(2, salience=1), fact(3, change="Something changed today"), fact(4), fact(5)])
+    assert response.status_code == 200 and len(calls) == 2 and meta["quiet"] and meta["widened"]
+    assert briefing.startswith("## Global News — Now\n\nNo significant new reporting was selected "
+                               "in the last 24 hours.\n\n**Earlier coverage · last 72 hours**\n\n")
+    listed = [line for line in briefing.splitlines() if line.startswith("- ")]
+    assert len(listed) == 3 and all("first seen" in line for line in listed)
+    assert "[1]" in listed[0] and not any("Library" in line for line in listed)
+    assert "What changed" not in briefing and "[NEW]" not in briefing
+    assert [s["section"] for s in sources if s["chosen"]] == ["ONGOING"] * 3
+    assert len(meta["payload"]["what_matters_now"]) == 3
+
+
+@pytest.mark.parametrize(("selection", "consolidation"), [
+    ("not json", ()), ([], ()), ([{"id": 1}], ()), (picks(1), "not json"), (picks(1), []),
+], ids=["editor garbage", "editor said nothing", "verdict without include", "facts garbage", "no facts"])
+def test_a_broken_model_reply_keeps_the_previous_briefing(run, selection, consolidation):
+    run.previous([OLD])
+    response, _, (briefing, _, _, _) = run(
+        [story("a", "Ferry service resumes across the eastern strait")], selection, consolidation)
+    assert response.json["last_attempt_outcome"] == "failed:now_pipeline"
+    assert briefing == "## Old\n\nold text"
+
+
+def test_paraphrased_reports_of_one_event_are_merged_and_conflicting_ones_are_not(run):
+    events = [story("a", "Two vessels struck by projectiles near the strait"),
+              story("b", "Projectiles hit two commercial vessels in strait"),
+              story("c", "Shipping: strait attack sets two vessels ablaze after projectiles"),
+              story("d", "Projectiles hit vessels in strait, leaving 4 sailors dead"),
+              story("e", "Projectiles hit vessels in strait, leaving 9 sailors dead")]
+    consolidation = [fact(1), dict(fact(2), same_event_as=1), dict(fact(3), same_event_as=2),
+                     fact(4), dict(fact(5), same_event_as=4)]
+    _, calls, (_, meta, sources, _) = run(
+        events, picks(1, 2, 3, 4, 5), consolidation,
+        writer(item(1, "Vessels struck"), item(4, "Four dead"), item(5, "Nine dead")))
+    assert len(calls) == 3
+    assert [s["n"] for s in sources if s["chosen"]] == [1, 4, 5]
+    assert [r["why"] for r in meta["gate_rejections"]] == ["same event as story 1"] * 2
+
+
+def test_a_story_that_recurs_after_another_edition_is_still_a_repeat(run):
+    ferry = story("ferry", "Ferry service resumes across the eastern strait")
+    mill = story("mill", "Paper mill announces closure of its second line")
+    run([ferry], picks(1), [fact(1)], writer(item(1, "Ferry resumes")))
+    _, _, (_, meta, _, _) = run([mill], picks(1), [fact(1)], writer(item(1, "Mill line closes")))
+    assert [e["cluster_id"] for e in meta["recent_publications"]] == ["ferry", "mill"]
+    first = meta["recent_publications"][0]["at"]
+
+    response, calls, (briefing, meta, sources, _) = run([ferry], picks(1), [fact(1)])
+    assert response.json["quiet"] and len(calls) == 2 and "[NEW]" not in briefing
+    assert "Ferry" not in calls[1].split("PREVIOUS BRIEFING")[1].split("STORIES:")[0]
+    assert meta["recent_publications"][0]["at"] == first
+    assert all("recent_publications" not in e for e in meta["recent_publications"])
+
+
+def test_publication_memory_expires_and_is_bounded():
+    old, fresh, later = text_stamp(hours=73), text_stamp(hours=2), text_stamp(hours=-1)
+    entries = [{"at": at, "link": f"u{i}"} for i, at in enumerate([old, later] + [fresh] * 130)]
+    kept = route._recent_publications({"meta": {"recent_publications": entries}})
+    assert len(kept) == 120 and kept[-1]["link"] == "u131" and {e["at"] for e in kept} == {fresh}
+
+
+def test_a_future_baseline_is_refused(run):
+    run.previous([OLD], ago=-2)
+    _, _, (_, meta, _, _) = run([story("x", "Ferry service resumes across the eastern strait")],
+                                picks(1), [fact(1)], writer(item(1, "Ferry resumes")))
+    assert meta["delta_mode"] == "asof" and meta["baseline_generated_at"] is not None
+
+
+def test_a_quiet_edition_without_a_baseline_does_not_promote_what_it_listed(run):
+    old = story("old", "Library reopens after a long roof replacement project", hours=30, first=40)
+    _, _, (briefing, meta, _, _) = run([old], picks(1), [fact(1)])
+    assert "Earlier coverage" in briefing
+    assert meta["last_substantive"] == {"generated_at": None, "published": []}
+    _, _, (_, meta, _, _) = run([story("x", "Ferry service resumes across the eastern strait")],
+                                picks(1), [fact(1)], writer(item(1, "Ferry resumes")))
+    assert meta["delta_mode"] == "asof"
+
+
+@pytest.mark.parametrize(("events", "selection", "consolidation"), [
+    ([], (), ()),
+    ([story("old", "Parish fete raffle draws a modest crowd", hours=30, first=40)],
+     [{"id": 1, "include": False}], ()),
+], ids=["nothing at all", "nothing selected"])
+def test_the_wider_search_is_stated_even_with_nothing_to_list(run, events, selection, consolidation):
+    _, _, (briefing, meta, _, _) = run(events, selection, consolidation)
+    assert meta["widened"] and "widened to the last 72 hours" in briefing
+
+
+def test_a_string_false_is_a_broken_reply(run):
+    run.previous([OLD])
+    response, calls, (briefing, _, _, _) = run(
+        [story("a", "Ferry service resumes across the eastern strait")],
+        [{"id": 1, "include": "false"}])
+    assert response.json["last_attempt_outcome"] == "failed:now_pipeline" and len(calls) == 1
+    assert briefing == "## Old\n\nold text"
+
+
+def claims_payload():
+    return {"big_picture": [{"text": "A lead. A guess.", "cites": [1]}],
+            "what_matters_now": [item(1, "Ferry resumes", "Service resumed. Fares doubled.")],
+            "what_changed": [{"id": 1, "headline": "Ferry", "change": "Service resumed.", "cites": [1]}]}
+
+
+def test_the_stored_payload_is_what_survived_entailment():
+    from briefing_entailment import accept_now
+
+    # Claims in order: lead, guess, headline, resumed, fares, matter, change headline, change.
+    payload = claims_payload()
+    accept_now(payload, {"supported": {1: "x", 4: "x", 8: "x"}})
+    assert payload["big_picture"][0]["text"] == "A lead."
+    assert payload["what_matters_now"][0]["what_happened"] == "Service resumed."
+    assert payload["what_matters_now"][0]["headline"] == payload["what_matters_now"][0]["why_it_matters"] == ""
+
+
+@pytest.mark.parametrize("supported", [{1: "x", 8: "x"}, {1: "x", 3: "x", 8: "x"}, {4: "x", 7: "x"}],
+                         ids=["story gone", "only its headline", "change gone"])
+def test_losing_a_story_or_a_change_to_entailment_refuses_the_edition(supported):
+    from briefing_entailment import accept_now
+
+    with pytest.raises(route.BriefingGenerationError):
+        accept_now(claims_payload(), {"supported": supported})

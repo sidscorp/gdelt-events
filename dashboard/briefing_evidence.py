@@ -37,6 +37,7 @@ import time
 from datetime import datetime, timedelta
 
 import fulltext_fetch
+import now_integrity
 
 # ---------------------------------------------------------------------------
 # Product shape
@@ -261,7 +262,7 @@ def previous_block(previous, previous_at, now=None):
         except (TypeError, ValueError):
             when = ""
     return ("PREVIOUS BRIEFING the reader already saw%s:\n" % when
-            + "\n".join(f"- {h}" for h in previous)
+            + "\n".join(f"{i}. {h}" for i, h in enumerate(previous, 1))
             + "\n\nUse it ONLY to decide whether a story carries a specific new fact. A story "
               "that is merely still running is not a change.\n\n")
 
@@ -341,7 +342,15 @@ def consolidation_prompt(selected, previous, previous_at, now=None):
         "event, or 'ongoing_process' if it describes a multi-day developing situation.\n"
         "- material_change: a specific thing that is new relative to the previous briefing. A "
         "reprint, a recap, an extra outlet or a story simply still running is NOT material. If "
-        "no previous briefing is supplied, this MUST be null.\n"
+        "no previous briefing is supplied, this MUST be null. Copy, word for word, the shortest "
+        "complete sentence in a dated new COVERAGE title or summary that states it, including its "
+        "attribution and units. No rewording and no framing of your own. If the report was already "
+        "known and only the article date is new, or no single sentence states it, use null.\n"
+        "- prior_story: the number of the PREVIOUS BRIEFING item that reports this same occurrence, "
+        "even under a different headline; null if none does.\n"
+        "- same_event_as: the id of an EARLIER story in this list only when both report the "
+        "identical occurrence (same actors, place and figures). Related, follow-on or merely "
+        "similar stories are null.\n"
         "- salience: 1-5. 5 = world-historical, 3 = a decision-maker should know it, 1 = local "
         "colour or routine. Judge consequence, not novelty or volume of coverage.\n"
         "- related: only when the supplied text itself names the connection (same actor, same "
@@ -354,6 +363,7 @@ def consolidation_prompt(selected, previous, previous_at, now=None):
         '"event_date": "YYYY-MM-DD"|null, "event_date_evidence": "<verbatim phrase>"|null, '
         '"coverage_role": "new_event|reaction_followup|ongoing_process", '
         '"material_change": "<specific new thing>"|null, "salience": <1-5>, '
+        '"same_event_as": <earlier id>|null, "prior_story": <previous item number>|null, '
         '"related": [{"id": <int>, "basis": "<explicit link>"}]}\n\n'
         + previous_block(previous, previous_at, now)
         + "STORIES:\n" + "\n\n".join(blocks)
@@ -416,6 +426,9 @@ def parse_evidence(raw, selected):
             "event_date_evidence": event_date_evidence,
             "coverage_role": coverage_role,
             "material_change": item.get("material_change") or None,
+            "same_event_as": (item["same_event_as"]
+                              if type(item.get("same_event_as")) is int else None),
+            "prior_story": item["prior_story"] if type(item.get("prior_story")) is int else None,
             "salience": salience,
             "related": [r for r in (item.get("related") or []) if isinstance(r, dict)],
         }
@@ -598,6 +611,9 @@ def temporal_label(event, evidence, window_start, now=None):
     first = _first_seen_dt(event)
     ref_now = _resolve_ref_now(event, window_start, now)
     has_material = bool(((evidence or {}).get("material_change") or "").strip())
+    # Already briefed: only a supported change may lift it above ongoing, never NEW.
+    if (evidence or {}).get("_repeat"):
+        return "MATERIAL_UPDATE" if has_material else "ONGOING"
     prior = _is_prior_event_coverage(event, evidence, ref_now)
     # Quiet views widen window_start to 48-72h to gather candidates, but a
     # 2-3 day old story must never be stamped NEW just because the window widened.
@@ -1233,7 +1249,8 @@ def validate(payload, selected, evidence, window_start, now=None):
 # ---------------------------------------------------------------------------
 # Rendering
 # ---------------------------------------------------------------------------
-def render(payload, view_name, hours, selected, evidence, window_start, previous, now=None):
+def render(payload, view_name, hours, selected, evidence, window_start, previous, now=None,
+           gated=False, remembered=False):
     ids = {c["n"]: c for c in selected}
     out = [f"## {view_name} — Now", ""]
     for para in payload.get("big_picture") or []:
@@ -1259,6 +1276,9 @@ def render(payload, view_name, hours, selected, evidence, window_start, previous
                 f"{(item.get('what_happened') or '').strip()} "
                 f"{(item.get('why_it_matters') or '').strip()} {cites}".rstrip(), ""]
 
+    # Older stories are remembered but there is nothing to compare with: say nothing about change.
+    if remembered and not previous:
+        return "\n".join(out).rstrip() + "\n"
     out += ["**What changed since the previous briefing**", ""]
     changed = payload.get("what_changed") or []
     if changed:
@@ -1271,6 +1291,8 @@ def render(payload, view_name, hours, selected, evidence, window_start, previous
             cites = "".join(f"[{c}]" for c in item.get("cites") or [] if c in ids)
             out.append(f"- **{(item.get('headline') or '').strip()}** — "
                        f"{(item.get('change') or '').strip()} {cites}".rstrip())
+    elif previous and gated:
+        out.append("No verified updates to previously briefed stories.")
     elif previous:
         out.append("Nothing material changed; this is the same situation as the previous "
                    "briefing.")
@@ -1283,10 +1305,113 @@ def render(payload, view_name, hours, selected, evidence, window_start, previous
 # ---------------------------------------------------------------------------
 # Orchestration
 # ---------------------------------------------------------------------------
+def _baseline(previous_at):
+    try:
+        return datetime.strptime(str(previous_at), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def _rejection(event, why):
+    return {"n": event["n"], "title": (event.get("title") or "")[:140],
+            "wanted": "included", "why": why}
+
+
+def _editorial_payload(payload, selected, evidence):
+    """Drop repeated items the writer produced and keep only supported change bullets.
+
+    Returns the payload and the stories still in it. Anything malformed is left
+    exactly as it was for validation to refuse.
+    """
+    if not isinstance(payload, dict) or not isinstance(payload.get("what_matters_now"), list):
+        return payload, selected
+    by_n = {c["n"]: c for c in selected}
+    seen, records, dropped = set(), [], set()
+    for item in payload["what_matters_now"]:
+        if not isinstance(item, dict) or item.get("id") not in by_n or item["id"] in seen:
+            continue
+        seen.add(item["id"])
+        event = by_n[item["id"]]
+        record = {"link": event.get("link"), "cluster_id": event.get("cluster_id"),
+                  "title": item.get("headline"), "headline": item.get("headline"),
+                  "description": item.get("what_happened")}
+        if any(now_integrity.same_event(record, other) for other in records):
+            dropped.add(item["id"])
+        else:
+            records.append(record)
+
+    def recited(item):
+        cites = item.get("cites")
+        if not isinstance(cites, list):
+            return item
+        return dict(item, cites=[c for c in cites if c not in dropped])
+
+    payload = dict(payload, what_matters_now=[
+        recited(i) if isinstance(i, dict) else i for i in payload["what_matters_now"]
+        if not (isinstance(i, dict) and i.get("id") in dropped)])
+    if dropped and isinstance(payload.get("big_picture"), list):
+        # Its prose may be about the dropped story, so the whole paragraph goes. If none is
+        # left, validation asks the writer once more.
+        payload["big_picture"] = [
+            para for para in payload["big_picture"]
+            if not (isinstance(para, dict) and isinstance(para.get("cites"), list)
+                    and dropped.intersection(para["cites"]))]
+    changed = payload.get("what_changed") or []
+    if isinstance(changed, list) and all(isinstance(i, dict) for i in changed):
+        # The server's supported claim and its own citation, never the writer's paraphrase.
+        payload["what_changed"] = [
+            {"id": i["id"], "headline": i.get("headline"),
+             "change": evidence[i["id"]]["material_change"], "cites": [i["id"]]}
+            for i in payload["what_matters_now"]
+            if isinstance(i, dict) and i.get("id") in by_n and evidence[i["id"]].get("change_url")]
+    return payload, [c for c in selected if c["n"] in seen - dropped]
+
+
+def _quiet_result(view_name, hours, window_start, meta, prompts, *, repeats=False,
+                  earlier=(), evidence=None, since=False):
+    """A deterministic edition: no writer, no new or changed claims."""
+    lines = [f"## {view_name} — Now", "",
+             f"No significant new reporting was selected in the last {WINDOW_HOURS} hours."]
+    if repeats:
+        against = "since the previous briefing" if since else "in stories already briefed"
+        lines = [lines[0], "", f"No verified new developments {against}."]
+    if hours > WINDOW_HOURS and not earlier:
+        lines += ["", f"The search was widened to the last {hours} hours and nothing earlier was selected."]
+    if earlier:
+        lines += ["", f"**Earlier coverage · last {hours} hours**", ""]
+        for event in earlier:
+            seen = _first_seen_dt(event) or _latest_seen_dt(event)
+            details = ", ".join(x for x in (
+                event.get("outlet") or "", f"first seen {_fmt_short_date(seen).title()}" if seen else "") if x)
+            title = " ".join((event.get("title") or "").split())
+            lines.append(f"- {title} — {details} [{event['n']}]")
+    payload = {"big_picture": [], "what_changed": [], "what_matters_now": [
+        {"id": e["n"], "headline": " ".join((e.get("title") or "").split()),
+         "what_happened": "", "why_it_matters": "", "cites": [e["n"]]} for e in earlier]}
+    meta["quiet"] = True
+    meta["problems"] = []
+    meta["counts"] = {"broke": 0, "material": 0, "prior_event": 0, "ongoing": 0, "what_changed": 0}
+    return {
+        "briefing": "\n".join(lines) + "\n",
+        "prompts": {"selection": "", "consolidation": "", "writer": "", **prompts},
+        "payload": payload,
+        "evidence": {str(k): v for k, v in (evidence or {}).items()},
+        "selected": list(earlier),
+        "meta": meta,
+        "window_start": window_start,
+    }
+
+
 def generate(events, view_name, view_desc, hours, previous, previous_at, chat, now=None,
-             log=None, freshness=None):
-    """Run stages 2-6. ``chat(prompt, max_tokens, temperature) -> (text, usage)``."""
+             log=None, freshness=None, prior_items=None):
+    """Run stages 2-6. ``chat(prompt, max_tokens, temperature) -> (text, usage)``.
+
+    ``prior_items`` (a list, even empty) turns on the Now editorial gates: repeats
+    are recognised, changes need a new report, and a thin feed stays quiet.
+    """
     now = now or datetime.utcnow()
+    gated = prior_items is not None
+    baseline = _baseline(previous_at) if gated and previous else None
     window_start = now - timedelta(hours=hours)
     meta = {"stage": {}, "flags": []}
 
@@ -1300,11 +1425,26 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         }
         return text
 
+    if gated:
+        meta["gate_rejections"], meta["change_rejections"] = [], []
+        if not events:
+            meta.update(n_candidates=0, verdicts=[])
+            return _quiet_result(view_name, hours, window_start, meta, {})
+
     # 2 - editorial selection
     prompt_sel = selection_prompt(events, view_name, view_desc, hours)
     use_fulltext = fulltext_fetch.enabled()
-    selected, verdicts = parse_selection(
-        _call("selection", prompt_sel, 3000, 0.1), events, strict=use_fulltext)
+    raw_selection = _call("selection", prompt_sel, 3000, 0.1)
+    selected, verdicts = parse_selection(raw_selection, events, strict=use_fulltext)
+    if gated:
+        # "Nothing to cover" must be said plainly; a garbled verdict is a failure.
+        if not verdicts or any(
+                isinstance(i, dict) and not isinstance(i.get("include"), bool)
+                for i in _json_payload(raw_selection)):
+            raise PipelineError("editor returned no usable verdicts")
+        if not selected:
+            meta.update(n_candidates=len(events), verdicts=verdicts)
+            return _quiet_result(view_name, hours, window_start, meta, {"selection": prompt_sel})
     if use_fulltext:
         if not selected:
             raise PipelineError("full text requires selection: no editor picks")
@@ -1325,6 +1465,18 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         meta["editor_empty_fallback"] = True
     meta["n_candidates"] = len(events)
     meta["verdicts"] = verdicts
+    if gated:
+        # Source checks, then one story per event, before paying to read them.
+        if freshness is not None:
+            selected, meta["freshness_rejected"] = filter_stale_sources(selected, freshness)
+            freshness = None
+            if not selected:
+                raise PipelineError("every selected story failed the source-freshness check")
+        unique = now_integrity.dedupe(selected)
+        kept = {c["n"] for c in unique}
+        meta["gate_rejections"] += [_rejection(c, "same event as another selected story")
+                                    for c in selected if c["n"] not in kept]
+        selected = unique
 
     # 3 - consolidation on the editor's picks only (this is the cost lever:
     # consolidating all 40 candidates was 4x the writer's cost for no benefit)
@@ -1363,9 +1515,58 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
 
     # 3b - significance floor, then deterministic consequence order
     before = len(selected)
-    selected = apply_salience_floor(selected, evidence)
+    if gated:
+        # A quiet feed stays quiet: nothing below the floor is brought back.
+        selected = [c for c in selected
+                    if evidence[c["n"]]["salience"] >= SALIENCE_FLOOR][:MAX_STORIES]
+    else:
+        selected = apply_salience_floor(selected, evidence)
     meta["salience_floor_dropped"] = before - len(selected)
+    copies = []
+    if gated:
+        # The fact stage may name a paraphrased copy; the two sources still have to agree.
+        kept, merged = [], {}
+        for c in selected:
+            target = evidence[c["n"]]["same_event_as"]
+            target = merged.get(target, target)
+            original = next((k for k in kept if k["n"] == target), None)
+            if original is not None and now_integrity.corroborates(original, c):
+                merged[c["n"]] = target
+                copies.append((target, c))
+                meta["gate_rejections"].append(_rejection(c, f"same event as story {target}"))
+            else:
+                kept.append(c)
+        selected = kept
     selected = sort_by_salience(selected, evidence)
+    if gated:
+        prompts = {"selection": prompt_sel, "consolidation": prompt_con}
+        for c in selected:
+            why = now_integrity.gate(c, evidence[c["n"]], prior_items, baseline, now)
+            if why:
+                meta["change_rejections"].append(dict(_rejection(c, why), wanted="change"))
+        for target, copy in copies:
+            if any(now_integrity.same_event(copy, item) for item in prior_items):
+                evidence[target]["_repeat"] = True
+        # Numbered references only reach the briefing shown to the model, never older memory.
+        numbered = prior_items[:len(previous or [])]
+        for c, holder in [(c, c["n"]) for c in selected] + [(c, target) for target, c in copies]:
+            n = evidence[c["n"]]["prior_story"]
+            if n and 0 < n <= len(numbered) and now_integrity.recalls(c, numbered[n - 1]):
+                evidence[holder]["_repeat"] = True
+        if hours > WINDOW_HOURS:
+            earlier = [c for c in selected if c.get("link") or c.get("url")][:3]
+            for c in earlier:
+                evidence[c["n"]].update(material_change=None, change_url=None)
+            return _quiet_result(view_name, hours, window_start, meta, prompts,
+                                 earlier=earlier, evidence=evidence)
+        repeats = [c for c in selected if evidence[c["n"]]["_repeat"]
+                   and not evidence[c["n"]]["material_change"]]
+        meta["gate_rejections"] += [_rejection(c, "already briefed, with no supported update")
+                                    for c in repeats]
+        selected = [c for c in selected if c not in repeats]
+        if not selected:
+            return _quiet_result(view_name, hours, window_start, meta, prompts,
+                                 repeats=bool(repeats), evidence=evidence, since=bool(previous))
 
     # 4/5 - writer, with one bounded correction
     prompt_wri = writer_prompt(selected, evidence, view_name, hours, previous, previous_at, now=now)
@@ -1374,8 +1575,15 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         raw = _call("writer" if attempt == 0 else "writer_correction",
                     prompt_wri, 9000, 0.3)
         payload = _json_payload(raw)
-        problems, flags = validate(payload, selected, evidence, window_start, now=now)
+        kept = selected
+        if gated:
+            payload, kept = _editorial_payload(payload, selected, evidence)
+        problems, flags = validate(payload, kept, evidence, window_start, now=now)
         if not problems:
+            if len(kept) < len(selected):
+                meta["gate_rejections"] += [_rejection(c, "not written as a separate story")
+                                            for c in selected if c not in kept]
+                selected = kept
             meta["writer_attempts"] = attempt + 1
             break
         if isinstance(payload, dict) and not (payload.get("what_matters_now")
@@ -1395,7 +1603,8 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         raise PipelineError("writer failed validation: " + " | ".join(problems[:6]))
 
     # 6 - render
-    markdown = render(payload, view_name, hours, selected, evidence, window_start, previous, now=now)
+    markdown = render(payload, view_name, hours, selected, evidence, window_start, previous, now=now,
+                      gated=gated, remembered=bool(prior_items))
     meta["flags"] = flags
     meta["problems"] = problems
     meta["counts"] = {

@@ -18,7 +18,7 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=51">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=52">{% endblock %}
 {% block theme_toggle %}{% endblock %}
 {% block content %}
 <a class="skip-link" href="#coverage">Skip to briefing</a>
@@ -279,7 +279,7 @@
                 title="Collapse topics" aria-label="Collapse topics">&#8250;</button>
         <button type="button" id="topicClose" aria-label="Close topics">Close</button>
       </div>
-      <input id="topicSearch" type="search" placeholder="Topics or Now headlines" aria-label="Topics or Now headlines" aria-controls="viewsBar" aria-keyshortcuts="Meta+K Control+K" autocomplete="off">
+      <input id="topicSearch" type="search" placeholder="Topics, names or stories" aria-label="Topics, names or stories" maxlength="80" aria-controls="viewsBar" aria-keyshortcuts="Meta+K Control+K" autocomplete="off">
       <div class="topic-tabs" role="group" aria-label="Topics to display">
         <button type="button" id="allTopics" aria-pressed="true">All</button>
         <button type="button" id="myTopics" aria-pressed="false" title="Show the topics you starred">Following</button>
@@ -305,6 +305,10 @@
       </section>
       <p class="topic-key" id="topicEmpty" role="status" hidden></p>
       <div class="views-bar" id="viewsBar"></div>
+      <section class="discovery" id="discovery" aria-label="Stories and names" hidden>
+        <p class="discovery-status" id="discoveryStatus" role="status"></p>
+        <div id="discoveryResults"></div>
+      </section>
     </div>
   </div>
 </aside>
@@ -354,6 +358,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=53"></script>
+<script src="/static/js/dashboard.js?v=54"></script>
 <script src="/static/js/markdown.js?v=42"></script>
 {% endblock %}

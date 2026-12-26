@@ -1915,7 +1915,7 @@ siteMenu.addEventListener('click', () => {
 // Dismiss the floating Topics sheet on outside click when in compact mode.
 document.addEventListener('click', (event) => {
   if (!topicMenu.offsetWidth || topicMenu.getAttribute('aria-expanded') !== 'true') return;
-  if (topicsAside && topicsAside.contains(event.target)) return;
+  if (event.composedPath().includes(topicsAside)) return;
   if (topicMenu.contains(event.target)) return;
   if (event.target.closest('#skipTopics, #backToTopics')) return;
   setTopicMenu(false);
@@ -2164,9 +2164,13 @@ function showTopics(tab) {
   let message = '';
   if (choices.length && !visible) {
     if (tab === 'following' && !hasStars) message = 'Star a topic to follow it.';
-    else if (tab !== 'trending' || query) {
-      message = 'No matching topics or selected Now headlines in this tab. Use Source articles to search more coverage.';
-    }
+    else if (query) {
+      // From All, three characters also search stories and names below.
+      if (tab !== 'all') {
+        const scope = tab === 'following' ? 'Following' : 'Trending';
+        message = `No matching topics or selected Now headlines in ${scope}. Choose All to search stories and names.`;
+      } else if (query.length < 3) message = 'No matching topics or selected Now headlines.';
+    } else if (tab !== 'trending') message = 'No matching topics.';
     else if (activity.failed || !activity.generated_at) message = 'Trending needs current activity data.';
     else if (activity.stale) message = 'Trending is paused while the activity snapshot is stale.';
     else message = 'Nothing is breaking out right now.';
@@ -2175,6 +2179,7 @@ function showTopics(tab) {
   empty.textContent = message;
   empty.hidden = !message;
   renderBreakout();
+  if (typeof updateDiscovery === 'function') updateDiscovery();
 }
 
 function sparkline(hourly, rising) {
@@ -2716,6 +2721,154 @@ async function fetchViews() {
   } catch (err) {
     document.getElementById('viewsBar').textContent = 'Topics unavailable. Reload to try again.';
   }
+}
+
+// --- Discovery: stories and names beyond the topic list ---------------------
+let discoveryKey = '';
+let discoveryGeneration = 0;
+let discoveryTimer = null;
+let discoveryController = null;
+
+function discoveryDate(stamp, options) {
+  return new Date(stamp).toLocaleString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC', ...options });
+}
+
+function discoveryBlock(title, note) {
+  const block = el('div', 'discovery-block');
+  block.appendChild(el('h3', '', title));
+  if (note) block.appendChild(el('p', 'discovery-note', note));
+  document.getElementById('discoveryResults').appendChild(block);
+  return block;
+}
+
+function discoveryButton(parent, label, detail, action) {
+  const button = el(action ? 'button' : 'span', 'discovery-chip');
+  if (action) button.type = 'button';
+  button.appendChild(el('span', '', label));
+  if (detail) button.appendChild(el('small', '', detail));
+  if (action) button.addEventListener('click', action);
+  parent.appendChild(button);
+}
+
+function searchFor(name) {
+  topicSearch.value = name;
+  // The clicked button is about to go. Don't raise a touch keyboard for it.
+  (_hoverCapable ? topicSearch : topicsAside).focus({ preventScroll: true });
+  topicSearch.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+function storyHref(story) {
+  if (story.cluster) {
+    return /^[A-Za-z0-9_-]{1,64}$/.test(story.cluster) ? '/event/' + story.cluster : '';
+  }
+  return /^https?:\/\/[^\s<>"'\\]+$/i.test(story.url) ? story.url : '';
+}
+
+function renderDiscovery(query, data) {
+  const needle = query.toLowerCase();
+  const topics = data.topics.filter(topic => viewsById[topic.id]);
+  const stories = data.stories.filter(storyHref);
+  const firm = data.registry.find(name => name.toLowerCase() === needle);
+  const found = stories.length || topics.length || data.entities.length || data.registry.length;
+  const status = document.getElementById('discoveryStatus');
+  if (!found) status.textContent = `No stories or names match “${query}” in this window.`;
+  else if (!data.matched) status.textContent = 'No article titles or summaries match. Names are listed below.';
+  else if (data.truncated) status.textContent = `Newest ${data.matched} matching articles; topic counts are within those.`;
+  else status.textContent = `${data.matched.toLocaleString()} matching ${data.matched === 1 ? 'article' : 'articles'}.`;
+  const [from, to] = [discoveryDate(data.start), discoveryDate(data.end)];
+  // "Dec 22–25", or both months when the window crosses one.
+  const range = from === to ? from : `${from}–${to.startsWith(from.slice(0, 4)) ? to.slice(4) : to}`;
+  const scope = el('p', 'discovery-scope', `${range} · All languages · titles & summaries`);
+  document.getElementById('discoveryResults').appendChild(scope);
+
+  if (topics.length) {
+    const block = discoveryBlock('Related topics', 'Tags on matching articles. Opens the full topic.');
+    for (const topic of topics) {
+      discoveryButton(block, topicName(topic.id), `${topic.count} ${topic.count === 1 ? 'article' : 'articles'}`,
+        () => selectTopic(viewsById[topic.id]));
+    }
+  }
+  if (firm) {
+    const block = discoveryBlock('FDA device registry · not article counts', `“${firm}” appears in the device registry.`);
+    for (const id of ['medical-devices', 'fda-agency']) {
+      if (viewsById[id]) discoveryButton(block, topicName(id), '', () => selectTopic(viewsById[id]));
+    }
+  } else if (data.registry.length) {
+    const block = discoveryBlock('FDA device registry · not article counts', 'Firm names starting this way.');
+    for (const name of data.registry) {
+      discoveryButton(block, name, '', name.length > 80 ? null : () => searchFor(name));
+    }
+  }
+  if (data.entities.length) {
+    const block = discoveryBlock('Companies, people & places',
+      'GDELT name mentions · document counts are independent of article matches.');
+    for (const entity of data.entities) {
+      discoveryButton(block, entity.name,
+        `${entity.kind} · ${entity.documents.toLocaleString()} ${entity.documents === 1 ? 'document' : 'documents'}`,
+        // Already searched, or longer than a query may be.
+        entity.name.toLowerCase() === needle || entity.name.length > 80 ? null : () => searchFor(entity.name));
+    }
+  }
+  if (!stories.length) return;
+  const block = discoveryBlock('Recent coverage');
+  const list = el('ol');
+  for (const story of stories) {
+    const item = el('li');
+    const link = el('a', '', story.title);
+    link.href = storyHref(story);
+    if (!story.cluster) {
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+    }
+    item.appendChild(link);
+    item.appendChild(el('p', 'discovery-meta', [
+      discoveryDate(story.stamp, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) + ' UTC',
+      story.outlet, story.cluster ? 'Event' : 'Article',
+      story.matched_in === 'title' ? '' : 'Title or summary match',
+    ].filter(Boolean).join(' · ')));
+    if (story.excerpt) item.appendChild(el('p', 'discovery-excerpt', story.excerpt));
+    list.appendChild(item);
+  }
+  block.appendChild(list);
+}
+
+// Safe to call on every re-render: only a new query or tab does any work.
+function updateDiscovery() {
+  const query = topicSearch.value.trim();
+  const key = `${topicTab}\n${query}`;
+  if (key === discoveryKey) return;
+  discoveryKey = key;
+  const generation = ++discoveryGeneration;
+  clearTimeout(discoveryTimer);
+  discoveryController?.abort();
+  const status = document.getElementById('discoveryStatus');
+  document.getElementById('discovery').hidden = !query;
+  document.getElementById('discoveryResults').textContent = '';
+  status.textContent = '';
+  if (!query) return;
+  if (topicTab !== 'all') {
+    status.textContent = `Showing ${topicTab === 'following' ? 'Following' : 'Trending'} only. Choose All to search stories and names.`;
+    return;
+  }
+  if (query.length < 3 || !/[\p{L}\p{N}]/u.test(query)) {
+    status.textContent = 'Type at least 3 characters to search stories and names.';
+    return;
+  }
+  status.textContent = 'Searching stories and names…';
+  discoveryTimer = setTimeout(async () => {
+    discoveryController = new AbortController();
+    try {
+      const resp = await fetch('/api/discovery?q=' + encodeURIComponent(query),
+        { signal: discoveryController.signal });
+      if (!resp.ok) throw new Error('Search unavailable');
+      const data = await resp.json();
+      if (generation === discoveryGeneration) renderDiscovery(query, data);
+    } catch (_) {
+      if (generation !== discoveryGeneration) return;
+      document.getElementById('discoveryResults').textContent = '';
+      status.textContent = 'Story and name search is unavailable. Topic filtering still works.';
+    }
+  }, 250);
 }
 
 // --- Pill info modal ---

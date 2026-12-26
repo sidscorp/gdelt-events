@@ -24,10 +24,41 @@ function fixture() {
 }
 
 const GROUPS = ['Technology & AI', 'Security', 'Health & Science', 'World & Economy'];
-const views = GROUPS.flatMap((group, g) => Array.from({ length: 9 }, (_, i) => ({
-  id: `t${g}-${i}`, name: g === 3 && i === 8 ? 'Zebra trade' : `${group.split(' ')[0]} topic ${i + 1}`,
-  group, description: 'Synthetic',
-})));
+const NAMED = { 't2-7': ['medical-devices', 'Medical Devices'], 't2-8': ['fda-agency', 'FDA'], 't3-8': ['t3-8', 'Zebra trade'] };
+const views = GROUPS.flatMap((group, g) => Array.from({ length: 9 }, (_, i) => {
+  const [id, name] = NAMED[`t${g}-${i}`] || [`t${g}-${i}`, `${group.split(' ')[0]} topic ${i + 1}`];
+  return { id, name, group, description: 'Synthetic' };
+}));
+const found = (extra = {}) => ({
+  start: '2026-12-22T00:00:00Z', end: '2026-12-25T23:45:00Z', entities: [], registry: [], topics: [],
+  stories: [], matched: 0, truncated: false, ...extra,
+});
+const hitStory = (title, url, extra = {}) => ({
+  title, url, stamp: '2026-12-24T14:05:00Z', outlet: 'Wire', cluster: null,
+  matched_in: 'title', excerpt: '', ...extra,
+});
+const SEARCHES = {
+  med: found({
+    registry: ['Medtronic', 'Medtronic Sofamor Danek'],
+    entities: [{ name: 'Medtronic', kind: 'Organization', documents: 2 }],
+  }),
+  medtronic: found({
+    registry: ['Medtronic'], matched: 500, truncated: true,
+    entities: [
+      { name: 'Medtronic', kind: 'Organization', documents: 2 },
+      { name: 'Medtronic Diabetes', kind: 'Organization', documents: 1 },
+    ],
+    topics: [{ id: 't0-0', count: 2 }, { id: 'medical-devices', count: 1 }, { id: 'custom-9', count: 9 }],
+    stories: [
+      hitStory('Medtronic <img src=x> recall', 'https://news.test/a'),
+      hitStory('Pump event', '/event/cabc123', { cluster: 'cabc123' }),
+      hitStory('Device update', 'https://news.test/b', { matched_in: 'article', excerpt: 'Shares of Medtronic rose' }),
+      hitStory('Script link', 'javascript:alert(1)'),
+      hitStory('Traversal event', '/event/x', { cluster: '../admin' }),
+    ],
+  }),
+  slow: found({ matched: 1, stories: [hitStory('Slow stale result', 'https://news.test/slow')] }),
+};
 const story = (title, cluster, section = '') => ({ title, cluster, section });
 const PREVIEWS = {
   't0-0': { age_minutes: 125, stories: [
@@ -66,6 +97,14 @@ async function route(route, stub) {
   }
   if (url.pathname === '/api/views') return route.fulfill({ json: { views } });
   if (url.pathname === '/api/topic_previews') return route.fulfill({ json: { topics: PREVIEWS } });
+  if (url.pathname === '/api/discovery') {
+    const q = url.searchParams.get('q');
+    stub.searches.push(q);
+    if (q === 'boom') return route.fulfill({ status: 503, json: { error: 'x' } });
+    if (q === 'slow') await new Promise(resolve => setTimeout(resolve, 900));
+    // An aborted request can no longer be answered.
+    return route.fulfill({ json: SEARCHES[q] || found() }).catch(() => {});
+  }
   if (url.pathname === '/api/topic_activity') {
     stub.requests.push(url.searchParams);
     if (stub.activity === 'error') return route.fulfill({ status: 503, json: { error: 'x' } });
@@ -79,7 +118,7 @@ const errors = [];
 
 async function load(width, height, mode = 'ok') {
   const context = await browser.newContext({ viewport: { width, height }, serviceWorkers: 'block' });
-  const stub = { activity: mode, requests: [] };
+  const stub = { activity: mode, requests: [], searches: [] };
   await context.route('**/*', request => route(request, stub));
   const page = await context.newPage();
   page.on('pageerror', error => errors.push(`${width}x${height}: ${error.message}`));
@@ -155,7 +194,10 @@ async function compact(width, height) {
   assert.equal(await page.locator('#viewsBar .topic-row:not([hidden])').count(), 1, at);
   await search.fill('no such topic');
   assert.deepEqual(await shown(page), [], at);
-  assert.ok(await page.locator('#topicEmpty').isVisible(), `${at} empty state`);
+  await page.getByText('No stories or names match “no such topic” in this window.').waitFor();
+  assert.ok(await page.locator('#topicEmpty').isHidden(), `${at} no misleading empty state`);
+  await search.fill('qq');
+  assert.ok(await page.locator('#topicEmpty').isVisible(), `${at} short query empty state`);
   await search.fill('');
   assert.ok(await page.locator('#topicEmpty').isHidden(), at);
 
@@ -266,8 +308,8 @@ async function explorer(width, height) {
     'Articles per hour over 24h, oldest to newest. Peak: 23/h. Each chart has its own scale.', at);
   assert.equal((await page.locator('#topicLegend').textContent()).trim(), 'Articles per hour · last 24h', at);
   await search.fill('Acme Corporation');
-  assert.equal(await page.locator('#topicEmpty').textContent(),
-    'No matching topics or selected Now headlines in this tab. Use Source articles to search more coverage.', at);
+  await page.getByText('No stories or names match “Acme Corporation” in this window.').waitFor();
+  assert.ok(await page.locator('#topicEmpty').isHidden(), at);
   await search.fill('');
   assert.match(await page.locator('#activityTime').textContent(), /as of \d/, at);
 
@@ -382,6 +424,121 @@ async function degraded(width, height) {
     await context.close();
   }
 }
+async function discovery(width, height) {
+  const at = `${width}x${height} discovery`;
+  const narrow = width <= 960;
+  const { context, page, stub } = await load(width, height);
+  const search = page.locator('#topicSearch');
+  const section = page.locator('#discovery');
+  const status = page.locator('#discoveryStatus');
+  const block = title => page.locator('.discovery-block', { has: page.getByRole('heading', { name: title, exact: true }) });
+  const openTopics = async () => { if (narrow && await expanded(page) !== 'true') await page.locator('#topicMenu').click(); };
+  const stories = page.locator('#discovery li a');
+  const settle = () => page.waitForTimeout(450);
+  await openTopics();
+  assert.ok(await section.isHidden(), at);
+  await search.fill('me');
+  await settle();
+  assert.match(await status.textContent(), /at least 3 characters/, at);
+  assert.deepEqual(stub.searches, [], `${at} no short queries`);
+
+  for (const q of ['med', 'medt', 'med']) await search.fill(q);
+  await block('Companies, people & places').waitFor();
+  assert.deepEqual(stub.searches, ['med'], `${at} debounced`);
+  assert.equal(await block('Related topics').count(), 0, `${at} prefix makes no topic claim`);
+  assert.equal(await block('FDA device registry · not article counts').getByRole('button', { name: 'Medical Devices', exact: true }).count(), 0, at);
+  assert.match(await status.textContent(), /Names are listed below/, at);
+  await block('FDA device registry · not article counts').getByRole('button', { name: 'Medtronic Sofamor Danek' }).click();
+  assert.equal(await search.inputValue(), 'Medtronic Sofamor Danek', `${at} registry suggestion`);
+  assert.ok(await page.locator('#topics').isVisible(), `${at} stays open`);
+  await settle();
+  assert.equal(stub.searches.at(-1), 'Medtronic Sofamor Danek', at);
+  await search.fill('med');
+  await block('Companies, people & places').getByRole('button', { name: /^Medtronic/ }).click();
+  assert.equal(await search.inputValue(), 'Medtronic', `${at} entity click`);
+  assert.ok(await page.locator('#topics').isVisible(), at);
+
+  await search.fill('medtronic');
+  await block('Recent coverage').waitFor();
+  assert.equal(await status.textContent(), 'Newest 500 matching articles; topic counts are within those.', at);
+  assert.equal(await page.locator('.discovery-scope').textContent(), 'Dec 22–25 · All languages · titles & summaries', at);
+  assert.ok(await page.locator('#topicEmpty').isHidden(), at);
+  assert.deepEqual(await stories.allTextContents(),
+    ['Medtronic <img src=x> recall', 'Pump event', 'Device update'], `${at} unsafe links dropped`);
+  assert.deepEqual(await stories.evaluateAll(links => links.map(a => [a.getAttribute('href'), a.target, a.rel])), [
+    ['https://news.test/a', '_blank', 'noopener noreferrer'],
+    ['/event/cabc123', '', ''],
+    ['https://news.test/b', '_blank', 'noopener noreferrer'],
+  ], at);
+  assert.equal(await page.locator('#topics img').count(), 0, at);
+  assert.equal(await page.locator('.discovery-meta').nth(1).textContent(), 'Dec 24, 14:05 UTC · Wire · Event', at);
+  assert.match(await page.locator('.discovery-meta').nth(2).textContent(), /Article · Title or summary match$/, at);
+  assert.equal(await page.locator('.discovery-excerpt').textContent(), 'Shares of Medtronic rose', at);
+  assert.deepEqual(await block('Related topics').locator('button span').allTextContents(),
+    ['Technology topic 1', 'Medical Devices'], `${at} public topics only`);
+  const names = block('Companies, people & places');
+  assert.deepEqual(await names.locator('span.discovery-chip > span').allTextContents(), ['Medtronic'], `${at} exact name is static`);
+  assert.deepEqual(await names.locator('button.discovery-chip > span').allTextContents(), ['Medtronic Diabetes'], at);
+  const registry = block('FDA device registry · not article counts');
+  assert.deepEqual(await registry.locator('button').allTextContents(), ['Medical Devices', 'FDA'], at);
+  const overflow = await page.locator('#topics').evaluate(el => el.scrollWidth - el.clientWidth);
+  assert.ok(overflow <= 0, `${at} no sideways scroll: ${overflow}`);
+  await stories.last().evaluate(el => el.scrollIntoView({ block: 'center' }));
+  assert.ok(await hit(stories.last()), `${at} coverage reachable`);
+
+  // Re-rendering the topic list must not repeat the search.
+  const sent = stub.searches.length;
+  await page.evaluate(async () => { await refreshTopicActivity(true); showTopics(topicTab); });
+  await settle();
+  assert.equal(stub.searches.length, sent, `${at} no requery`);
+
+  await search.fill('slow');
+  await page.waitForTimeout(400);
+  await search.fill('medtronic');
+  await page.waitForTimeout(1200);
+  assert.equal(await page.getByText('Slow stale result').count(), 0, `${at} stale reply ignored`);
+  assert.equal(await stories.count(), 3, at);
+
+  const before = stub.searches.length;
+  await page.locator('#myTopics').click();
+  assert.match(await status.textContent(), /Showing Following only/, at);
+  assert.equal(await stories.count(), 0, at);
+  await page.locator('#trendingTopics').click();
+  assert.match(await status.textContent(), /Showing Trending only/, at);
+  await settle();
+  assert.equal(stub.searches.length, before, at);
+  await page.locator('#allTopics').click();
+  await block('Recent coverage').waitFor();
+  assert.equal(stub.searches.length, before + 1, at);
+
+  await search.fill('boom');
+  await page.getByText('Story and name search is unavailable. Topic filtering still works.').waitFor();
+  assert.equal(await stories.count(), 0, at);
+  await search.fill('technology topic 3');
+  assert.deepEqual(await shown(page), ['Technology topic 3'], `${at} local matches are instant`);
+  await search.fill('');
+  assert.ok(await section.isHidden(), `${at} cleared`);
+
+  const pick = async (title, name, view) => {
+    await openTopics();
+    await search.fill('medtronic');
+    await block(title).getByRole('button', { name }).click();
+    assert.equal(new URL(page.url()).searchParams.get('view'), view, `${at} ${title}`);
+  };
+  await pick('Related topics', /^Technology topic 1/, 't0-0');
+  await pick('FDA device registry · not article counts', 'FDA', 'fda-agency');
+
+  if (narrow) {
+    await openTopics();
+    await search.fill('medtronic');
+    await page.locator('#topicClose').click();
+    await openTopics();
+    assert.equal(await search.inputValue(), '', at);
+    assert.ok(await section.isHidden(), `${at} reset on close`);
+  }
+  await context.close();
+}
+
 const breakoutReady = page => page.locator('.breakout-item').first().waitFor();
 
 async function reading(width, height) {
@@ -460,7 +617,8 @@ try {
     await frozen(width, height);
     await degraded(width, height);
     await reading(width, height);
-    console.log(`ok ${width}x${height} explorer, frozen snapshot, fallbacks, reading settings`);
+    await discovery(width, height);
+    console.log(`ok ${width}x${height} explorer, frozen snapshot, fallbacks, reading settings, discovery`);
   }
   assert.deepEqual(errors, []);
 } finally {

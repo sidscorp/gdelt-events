@@ -17,6 +17,27 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-26 — Candidate: search stories and names from Topics (dev only)
+
+**What** — With three or more characters, the All tab also searches an offline index of the article
+window: related topics by tag overlap on matching articles, FDA device-registry firm names, extracted
+company/person/place names with their own document counts, and five recent stories. New
+`GET /api/discovery`, `dashboard/discovery.py` and `scripts/build_discovery.py`. No model calls, no
+alias expansion, literal phrase matching only.
+**Why** — Searching a company found nothing unless it was in a topic name or a selected Now headline.
+Most articles have no event cluster, so results say whether each is an article or an event.
+**How it was verified** — Candidate only, not deployed or run on real data. `tests/test_discovery.py`,
+`test_topic_activity.py` and `test_topic_previews.py` (isolated fixtures), `CHANNEL=chrome node
+tests/topics_viewport.mjs`, `node tests/js/topic_activity.mjs`, `node --check` and `git diff --check`
+passed. Index build time, size and query latency on the dev slice are not yet measured.
+**Files** — `scripts/build_discovery.py`, `dashboard/discovery.py`, `dashboard/routes/api_feed.py`,
+`dashboard/templates/index.html`, `dashboard/static/js/dashboard.js`,
+`dashboard/static/css/dashboard.css`, `dashboard/static/sw.js`, `tests/test_discovery.py`,
+`tests/topics_viewport.mjs`, `docs/discovery-dev.md`
+**Notes** — CSS v52, JS v54, shell v79. Nothing schedules the build. Without an index the endpoint
+returns 503 and the panel says search is unavailable while topic filtering keeps working, so do not
+promote this to production without production index wiring. See `docs/discovery-dev.md`.
+
 ## 2026-12-26 — Candidate: say what the topic charts and search cover
 
 **What** — A pinned "Articles per hour · last 24h" legend sits under the Topics tabs, shown only

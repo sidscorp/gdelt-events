@@ -2,6 +2,7 @@
 
 import json
 import logging
+import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -10,6 +11,8 @@ import duckdb
 from flask import Blueprint, request, jsonify, g
 from flask_login import current_user
 
+import discovery
+from _paths import DATA_DIR
 from views import VIEWS, find_view
 from pipeline import topic_activity
 from models import get_user_db, get_user_pills
@@ -305,6 +308,22 @@ def api_topic_previews():
     response = jsonify(topics=topics)
     response.headers["Cache-Control"] = "private, no-store"
     return response
+
+
+@bp.route("/api/discovery")
+def api_discovery():
+    """Offline cross-topic search. The index exists only where it has been built."""
+    q = (request.args.get("q") or "").strip()
+    if not 3 <= len(q) <= 80 or "\x00" in q or not any(c.isalnum() for c in q):
+        response, status = jsonify(error="Enter 3 to 80 characters"), 400
+    else:
+        try:
+            response, status = jsonify(discovery.search(DATA_DIR, q)), 200
+        except (sqlite3.Error, OSError, TypeError, ValueError):
+            logging.getLogger(__name__).warning("Discovery search failed", exc_info=True)
+            response, status = jsonify(error="Search is unavailable"), 503
+    response.headers["Cache-Control"] = "private, no-store"
+    return response, status
 
 
 @bp.route("/api/views")

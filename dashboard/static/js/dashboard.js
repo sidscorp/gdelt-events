@@ -1731,7 +1731,8 @@ const topicsCollapse = document.getElementById('topicsCollapse');
 const topicsReveal = document.getElementById('topicsReveal');
 const TOPICS_WIDTH_KEY = 'gdelt-topics-width';
 const TOPICS_COLLAPSED_KEY = 'gdelt-topics-collapsed';
-const TOPICS_MIN_WIDTH = 15 * 16;
+const TOPICS_MIN_WIDTH = 17 * 16;
+const TOPICS_SNAP_COLLAPSE_WIDTH = 13.5 * 16;
 const TOPICS_DEFAULT_WIDTH = 23 * 16;
 const TOPICS_MAX_WIDTH = 34 * 16;
 let setTopicsCollapsed = () => {};
@@ -1794,14 +1795,24 @@ if (topicsLayout && topicsResizer && topicsCollapse && topicsReveal) {
   });
   topicsResizer.addEventListener('pointermove', event => {
     if (!topicsDrag || event.pointerId !== topicsDrag.id) return;
-    applyTopicsWidth(topicsDrag.startWidth - (event.clientX - topicsDrag.startX), false);
+    const raw = topicsDrag.startWidth - (event.clientX - topicsDrag.startX);
+    if (raw < TOPICS_SNAP_COLLAPSE_WIDTH) {
+      topicsDrag.snappedCollapse = true;
+      setTopicsCollapsed(true, false);
+      endTopicsDrag(event);
+      return;
+    }
+    applyTopicsWidth(raw, false);
   });
   const endTopicsDrag = event => {
     if (!topicsDrag || (event && event.pointerId !== topicsDrag.id)) return;
+    const didSnap = Boolean(topicsDrag.snappedCollapse);
     topicsDrag = null;
     topicsResizer.classList.remove('is-dragging');
     topicsLayout.classList.remove('is-resizing');
-    try { localStorage.setItem(TOPICS_WIDTH_KEY, String(topicsPreferredWidth)); } catch (_) {}
+    if (!didSnap) {
+      try { localStorage.setItem(TOPICS_WIDTH_KEY, String(topicsPreferredWidth)); } catch (_) {}
+    }
     if (topicsResizer.releasePointerCapture && event) {
       try { topicsResizer.releasePointerCapture(event.pointerId); } catch (_) {}
     }
@@ -2073,12 +2084,16 @@ async function fetchViews() {
       for (const v of pills) {
         const btn = document.createElement('button');
         btn.className = 'view-pill' + (state.view === v.id ? ' active' : '');
-        btn.textContent = v.name;
+        const labelSpan = document.createElement('span');
+        labelSpan.className = 'view-pill-name';
+        labelSpan.textContent = v.name;
+        btn.appendChild(labelSpan);
         if (pilotViews.has(v.id)) {
           const badge = document.createElement('span');
           badge.className = 'radar-pilot-badge';
           badge.textContent = 'Pilot';
           badge.title = 'Under the Radar pilot';
+          badge.setAttribute('aria-label', 'Under the Radar pilot');
           btn.appendChild(badge);
         }
         if (v.description) btn.dataset.tip = v.description;

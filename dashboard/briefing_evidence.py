@@ -266,13 +266,26 @@ def previous_block(previous, previous_at, now=None):
               "that is merely still running is not a change.\n\n")
 
 
+def _stamp_date_str(val):
+    if not val:
+        return None
+    s = str(val).strip()
+    if re.fullmatch(r"\d{14}", s):
+        return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+    if re.match(r"\d{4}-\d{2}-\d{2}", s):
+        return s[:10]
+    return None
+
+
 def consolidation_prompt(selected, previous, previous_at, now=None):
     blocks = []
     now = now or datetime.utcnow()
     for c in selected:
+        fs_date = _stamp_date_str(c.get("first_seen"))
+        fs_age = _seen_age(c.get("first_seen"), now) or "unknown"
+        fs_label = f"{fs_date} ({fs_age})" if fs_date else fs_age
         lines = [
-            f"STORY {c['n']}  [{c.get('n_sources') or 1} source(s), "
-            f"first seen {_seen_age(c.get('first_seen'), now) or 'unknown'}]",
+            f"STORY {c['n']}  [{c.get('n_sources') or 1} source(s), first seen {fs_label}]",
             f"  REPRESENTATIVE: {c.get('title')} — {(c.get('description') or '')[:400]}",
         ]
         if c.get("bodies"):
@@ -288,9 +301,12 @@ def consolidation_prompt(selected, previous, previous_at, now=None):
             idx += 1
             if idx > EVIDENCE_PER_STORY:
                 break
+            c_date = _stamp_date_str(m.get("crawled_at"))
+            c_age = _seen_age(m.get("crawled_at"), now) or "?"
+            c_when = f"{c_date} ({c_age} ago)" if c_date else f"{c_age} ago"
             lines.append(
                 f"  COVERAGE {c['n']}.{idx} [{m.get('outlet') or 'source'}, "
-                f"crawled {_seen_age(m.get('crawled_at'), now) or '?'} ago] "
+                f"crawled {c_when}] "
                 f"{m.get('title') or ''} — {(m.get('description') or '')[:EVIDENCE_DESC_CHARS]}"
             )
         blocks.append("\n".join(lines))
@@ -311,11 +327,12 @@ def consolidation_prompt(selected, previous, previous_at, now=None):
         "- numbers: concrete figures the coverage itself states, copied exactly.\n"
         "- uncertainty: \"corroborated\" | \"single_source\" | \"party_claim\" | \"disputed\" - "
         "the weakest link across the story's central facts.\n"
-        "- event_date: \"YYYY-MM-DD\" or null — the UTC calendar date when the underlying "
-        "real-world event actually occurred, ONLY when the supplied text explicitly states a "
-        "date or unambiguous relative day (e.g. 'yesterday', 'on Wednesday') anchored to "
-        "CURRENT TIME. If the text gives no occurrence date, return null; never copy the crawl "
-        "timestamp.\n"
+        "- event_date: \"YYYY-MM-DD\" or null — the UTC calendar date when the reported "
+        "real-world event actually occurred (NEVER a future scheduled date such as an upcoming "
+        "election or policy effective date). Populate ONLY when the supplied text states an "
+        "explicit date or unambiguous relative day anchored to the article's crawl date "
+        "(and never later than CURRENT TIME). If no occurrence date is stated, return null; "
+        "never copy the crawl timestamp.\n"
         "- event_date_evidence: short verbatim phrase (<=80 chars) from the supplied text "
         "supporting event_date, or null when event_date is null.\n"
         "- coverage_role: \"new_event\" | \"reaction_followup\" | \"ongoing_process\" — "
@@ -494,16 +511,34 @@ def sort_by_salience(selected, evidence):
 # ---------------------------------------------------------------------------
 # Stage 4 - temporal, owned by the server (four-timestamp model)
 # ---------------------------------------------------------------------------
-def _event_age_days(evidence, ref_now):
-    """Calendar days between extracted event_date and ref_now.date(), or None."""
+NEW_MAX_AGE_HOURS = 24
+
+
+def _valid_past_event_date(evidence, ref_now):
+    """Return (age_days, date) for a non-future extracted event_date, else (None, None).
+
+    Rejects future dates (e.g. upcoming election or effective-date milestones)
+    so scheduled events never masquerade as past occurrence dates.
+    """
     ed_str = _clean_event_date((evidence or {}).get("event_date"))
     if not ed_str or ref_now is None:
         return None, None
     ed = datetime.strptime(ed_str, "%Y-%m-%d").date()
-    return (ref_now.date() - ed).days, ed
+    age_days = (ref_now.date() - ed).days
+    if age_days < 0:
+        return None, None
+    return age_days, ed
 
 
-def _is_prior_event_coverage(evidence, ref_now):
+def _resolve_ref_now(event, window_start, now):
+    if now is not None:
+        return now
+    first = _first_seen_dt(event)
+    default_now = window_start + timedelta(hours=24)
+    return first if (first and first > default_now) else default_now
+
+
+def _is_prior_event_coverage(event, evidence, ref_now):
     """True when extracted occurrence date or coverage role shows an earlier event.
 
     Prevents stamping 'NEW' on a story whose GDELT cluster first appeared inside
@@ -513,7 +548,12 @@ def _is_prior_event_coverage(evidence, ref_now):
     if not evidence:
         return False
     role = (evidence.get("coverage_role") or "").strip().lower()
-    age_days, _ = _event_age_days(evidence, ref_now)
+    age_days, ed = _valid_past_event_date(evidence, ref_now)
+    first = _first_seen_dt(event)
+    # Ignore an extracted event_date that is strictly AFTER first_seen (a mis-anchored
+    # weekday or a later reaction inside an older cluster).
+    if ed is not None and first is not None and ed > first.date():
+        age_days, ed = None, None
     if age_days is not None:
         if age_days >= 2:
             return True
@@ -529,16 +569,16 @@ def _is_prior_event_coverage(evidence, ref_now):
 
 def temporal_label(event, evidence, window_start, now=None):
     first = _first_seen_dt(event)
-    ref_now = now or (
-        first if (first and first > window_start + timedelta(hours=24))
-        else (window_start + timedelta(hours=24))
-    )
+    ref_now = _resolve_ref_now(event, window_start, now)
     has_material = bool(((evidence or {}).get("material_change") or "").strip())
-    prior = _is_prior_event_coverage(evidence, ref_now)
+    prior = _is_prior_event_coverage(event, evidence, ref_now)
+    # Quiet views widen window_start to 48-72h to gather candidates, but a
+    # 2-3 day old story must never be stamped NEW just because the window widened.
+    new_cutoff = max(window_start, ref_now - timedelta(hours=NEW_MAX_AGE_HOURS))
 
     # An undated singleton or a prior-day / reaction-followup story may never
     # claim BROKE_IN_WINDOW (NEW), even when GDELT first saw the cluster today.
-    if first and first >= window_start and not event.get("_undated"):
+    if first and first >= new_cutoff and not event.get("_undated"):
         if not prior:
             return "BROKE_IN_WINDOW"
         return "MATERIAL_UPDATE" if has_material else "PRIOR_EVENT_COVERAGE"
@@ -555,31 +595,105 @@ TEMPORAL_TAG = {
 }
 
 
+def _fmt_short_date(d):
+    return f"{d.strftime('%b').upper()} {d.day}"
+
+
+def _fmt_long_date(d):
+    return f"{d.strftime('%b')} {d.day}, {d.year}"
+
+
 def temporal_display(event, evidence, window_start, now=None):
     """Human-readable temporal badge combining cluster freshness and event occurrence date."""
     code = temporal_label(event, evidence, window_start, now=now)
-    ref_now = now or (window_start + timedelta(hours=24))
-    age_days, ed = _event_age_days(evidence, ref_now)
+    ref_now = _resolve_ref_now(event, window_start, now)
+    first = _first_seen_dt(event)
+    fs_date = first.date() if first else None
+    fs_age_days = (ref_now.date() - fs_date).days if fs_date else None
+    age_days, ed = _valid_past_event_date(evidence, ref_now)
     role = ((evidence or {}).get("coverage_role") or "").strip().lower()
 
     if code == "PRIOR_EVENT_COVERAGE":
+        # Never show an event_date later than first_seen for a prior-event badge
+        if ed is not None and fs_date is not None and ed > fs_date:
+            ed, age_days = None, None
         suffix = "FOLLOW-UP" if role == "reaction_followup" else "STILL IN COVERAGE"
         if age_days == 1:
             return f"YESTERDAY · {suffix}"
         if age_days is not None and age_days >= 2 and ed is not None:
-            return f"EVENT {ed.strftime('%b %d').upper()} · {suffix}"
+            return f"EVENT {_fmt_short_date(ed)} · {suffix}"
         return "FOLLOW-UP COVERAGE"
+
     if code == "MATERIAL_UPDATE":
+        # If the cluster started earlier than a recent reaction date, show when the thread began
+        if fs_date is not None and ed is not None and ed > fs_date and (fs_age_days or 0) >= 2:
+            return f"MATERIAL UPDATE · SINCE {_fmt_short_date(fs_date)}"
         if age_days == 1:
             return "MATERIAL UPDATE · EVENT YESTERDAY"
         if age_days is not None and age_days >= 2 and ed is not None:
-            return f"MATERIAL UPDATE · EVENT {ed.strftime('%b %d').upper()}"
+            return f"MATERIAL UPDATE · EVENT {_fmt_short_date(ed)}"
+        if fs_date is not None and (fs_age_days or 0) >= 2:
+            return f"MATERIAL UPDATE · SINCE {_fmt_short_date(fs_date)}"
         return "MATERIAL UPDATE"
+
     if code == "ONGOING":
-        if age_days is not None and age_days >= 2 and ed is not None:
-            return f"ONGOING · EVENT {ed.strftime('%b %d').upper()}"
+        # For an ongoing thread, the true start date can NEVER be after first_seen.
+        if fs_date is not None and ed is not None:
+            anchor = min(fs_date, ed)
+        elif fs_date is not None and (fs_age_days or 0) >= 2:
+            anchor = fs_date
+        elif ed is not None and (age_days or 0) >= 2:
+            anchor = ed
+        else:
+            anchor = None
+        if anchor is not None and (ref_now.date() - anchor).days >= 2:
+            return f"ONGOING · SINCE {_fmt_short_date(anchor)}"
         return "ONGOING"
+
     return TEMPORAL_TAG[code]
+
+
+def temporal_tooltip(event, evidence, window_start, now=None):
+    """Plain-English hover explanation of why this story carries its temporal badge."""
+    code = temporal_label(event, evidence, window_start, now=now)
+    ref_now = _resolve_ref_now(event, window_start, now)
+    first = _first_seen_dt(event)
+    fs_date = first.date() if first else None
+    age_days, ed = _valid_past_event_date(evidence, ref_now)
+    ev_quote = (evidence or {}).get("event_date_evidence")
+    n_sources = int((event or {}).get("n_sources") or 1)
+    has_cluster = bool((event or {}).get("cluster_id"))
+    click_hint = "Click to open the full event page." if has_cluster else "Click to open the source article."
+    cov = f" across {n_sources} articles" if n_sources > 1 else ""
+
+    if code == "ONGOING":
+        if fs_date is not None and ed is not None and ed <= fs_date:
+            quote = f" ({ev_quote})" if ev_quote else ""
+            return f"Continuation of an event that began {_fmt_long_date(ed)}{quote}, tracked{cov}. {click_hint}"
+        if fs_date is not None:
+            return f"Continuation of an event first tracked {_fmt_long_date(fs_date)}{cov}. {click_hint}"
+        return f"Ongoing story still in coverage{cov}. {click_hint}"
+
+    if code == "PRIOR_EVENT_COVERAGE":
+        if ed is not None and (fs_date is None or ed <= fs_date):
+            quote = f" ({ev_quote})" if ev_quote else ""
+            return f"Continued coverage of an event from {_fmt_long_date(ed)}{quote}{cov}. {click_hint}"
+        return f"Follow-up coverage of an earlier event{cov}. {click_hint}"
+
+    if code == "MATERIAL_UPDATE":
+        if fs_date is not None and ed is not None and ed > fs_date:
+            return (f"New development ({_fmt_long_date(ed)}) on an event first tracked "
+                    f"{_fmt_long_date(fs_date)}{cov}. {click_hint}")
+        if ed is not None and (age_days or 0) >= 1:
+            return (f"Material update to an event from {_fmt_long_date(ed)}{cov}. {click_hint}")
+        if fs_date is not None:
+            return (f"Material update to an event first tracked {_fmt_long_date(fs_date)}{cov}. {click_hint}")
+        return f"Material update since the previous briefing{cov}. {click_hint}"
+
+    # BROKE_IN_WINDOW
+    if fs_date is not None:
+        return f"New story first tracked within the last 24 hours ({_fmt_long_date(fs_date)}){cov}. {click_hint}"
+    return f"New story first tracked within the last 24 hours{cov}. {click_hint}"
 
 
 # ---------------------------------------------------------------------------

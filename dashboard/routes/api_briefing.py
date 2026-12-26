@@ -20,7 +20,7 @@ import time as _time
 import briefing_entailment
 import briefing_evidence
 import fulltext_fetch
-from briefing_evidence import temporal_display, temporal_label
+from briefing_evidence import temporal_display, temporal_label, temporal_tooltip
 
 from db import get_db
 from pipeline.prewarm_briefings import CADENCE_HOURS, fresh_s, next_run_at, now_ttl_s, prewarm_due
@@ -227,9 +227,14 @@ def _now_sources_payload(candidates, selected, evidence, window_start, now=None)
         ev = evidence.get(n) or {}
         label = temporal_label(chosen[n], ev, window_start, now=now) if n in chosen else None
         display = temporal_display(chosen[n], ev, window_start, now=now) if n in chosen else None
+        tooltip = temporal_tooltip(chosen[n], ev, window_start, now=now) if n in chosen else None
+        cid = c.get("cluster_id")
+        event_url = f"/event/{cid}" if cid else c.get("link")
         payload.append({
             "n": n,
             "link": c.get("link"),
+            "cluster_id": cid,
+            "event_url": event_url,
             "outlet": c.get("outlet"),
             "title": c.get("title"),
             "n_sources": c.get("n_sources", 1),
@@ -237,6 +242,7 @@ def _now_sources_payload(candidates, selected, evidence, window_start, now=None)
             "chosen": n in chosen,
             "section": label,
             "temporal_display": display,
+            "temporal_tooltip": tooltip,
             "event_date": ev.get("event_date"),
             "event_date_evidence": ev.get("event_date_evidence"),
             "coverage_role": ev.get("coverage_role"),

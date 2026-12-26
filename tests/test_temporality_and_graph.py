@@ -178,6 +178,61 @@ def test_api_briefing_meta_counts_accepts_prior_event_coverage():
     assert counts == {"new": 1, "material": 1, "continuing": 2}
 
 
+def test_future_event_date_is_rejected_by_server():
+    """Scheduled future dates (2027-01-01, upcoming Sunday) must never become event_date."""
+    fresh = _cand(1, first=NOW - timedelta(hours=3))
+    ev_future = _ev(1, event_date="2027-01-01", event_date_evidence="starting January 1, 2027",
+                    coverage_role="new_event")
+    assert be.temporal_label(fresh, ev_future, WINDOW_START, now=NOW) == "BROKE_IN_WINDOW"
+    assert be.temporal_display(fresh, ev_future, WINDOW_START, now=NOW) == "NEW"
+
+
+def test_ongoing_cluster_never_shows_later_event_date_than_first_seen():
+    """Cluster first seen Dec 18 with a Dec 24 quote must anchor to SINCE DEC 18."""
+    old = _cand(1, first=datetime(2026, 12, 18, 20, 0, 0))
+    old["cluster_id"] = "cl-storm-18"
+    ev_later = _ev(1, event_date="2026-12-24", event_date_evidence="on Christmas Eve",
+                   coverage_role="new_event")
+    assert be.temporal_label(old, ev_later, WINDOW_START, now=NOW) == "ONGOING"
+    assert be.temporal_display(old, ev_later, WINDOW_START, now=NOW) == "ONGOING · SINCE DEC 18"
+    tip = be.temporal_tooltip(old, ev_later, WINDOW_START, now=NOW)
+    assert "Dec 18, 2026" in tip
+    assert "full event page" in tip
+
+
+def test_widened_quiet_window_never_stamps_old_story_as_new():
+    """A 72h widened window on a quiet view (va-news) must not stamp a 65h-old story NEW."""
+    widened_start = NOW - timedelta(hours=72)
+    old_in_widened = _cand(1, first=NOW - timedelta(hours=65))  # Dec 23 01:00
+    ev = _ev(1, coverage_role="new_event")
+    assert be.temporal_label(old_in_widened, ev, widened_start, now=NOW) == "ONGOING"
+    assert be.temporal_display(old_in_widened, ev, widened_start, now=NOW) == "ONGOING · SINCE DEC 23"
+
+
+def test_ssr_renders_clickable_temporal_badge_with_event_url_and_tooltip():
+    from routes.pages import _render_briefing_markdown
+    md = (
+        "**What matters now**\n\n"
+        "- **House passes AI chip bill** — [ONGOING · SINCE DEC 21] The House passed the package. [1]\n"
+    )
+    sources = [{
+        "n": 1,
+        "link": "https://example.test/article",
+        "event_url": "/event/cl-ai-bill",
+        "cluster_id": "cl-ai-bill",
+        "outlet": "Wire",
+        "title": "House passes AI chip bill",
+        "n_sources": 9,
+        "first_seen": "20261221013100",
+        "temporal_tooltip": "Continuation of an event that began Dec 21, 2026 (on Monday, Dec. 21), tracked across 9 articles. Click to open the full event page.",
+    }]
+    rendered = _render_briefing_markdown(md, sources)
+    assert 'class="temporal-badge tb-ongoing"' in rendered
+    assert 'href="/event/cl-ai-bill"' in rendered
+    assert 'data-tip="Continuation of an event that began Dec 21, 2026' in rendered
+    assert "ONGOING · SINCE DEC 21</a>" in rendered
+
+
 # ---------------------------------------------------------------------------
 # Prototype A — Derived knowledge graph + /dossier route
 # ---------------------------------------------------------------------------

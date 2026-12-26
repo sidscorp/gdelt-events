@@ -144,12 +144,68 @@ function passageCite(number, passages) {
     '<span class="citation-passage" id="' + id + '" popover>' + links.join('') + '</span>';
 }
 
+const _TEMPORAL_BADGE_RE = /\[(NEW|ONGOING(?: · [^\]]+)?|MATERIAL UPDATE(?: · [^\]]+)?|YESTERDAY · [^\]]+|EVENT [A-Z]{3} \d{1,2} · [^\]]+|FOLLOW-UP COVERAGE|PRIOR COVERAGE)\]/;
+const _CITE_REF_RE = /<sup class="cite"><(?:a|button)\b[^>]*>(\d+)<\/(?:a|button)><\/sup>/;
+const _MONTHS_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+function _temporalTone(label) {
+  if (label === 'NEW') return 'new';
+  if (label.startsWith('MATERIAL UPDATE')) return 'update';
+  if (label.startsWith('ONGOING')) return 'ongoing';
+  return 'prior';
+}
+
+function _fallbackTemporalTip(label, src) {
+  const n = src && Number.isSafeInteger(src.n_sources) && src.n_sources > 1 ? src.n_sources : 0;
+  const cov = n ? ` across ${n} articles` : '';
+  let fsFmt = '';
+  const fs = src && src.first_seen ? String(src.first_seen) : '';
+  if (/^\d{8}/.test(fs)) {
+    const mo = parseInt(fs.slice(4, 6), 10) - 1;
+    const dy = parseInt(fs.slice(6, 8), 10);
+    if (mo >= 0 && mo < 12) fsFmt = `${_MONTHS_SHORT[mo]} ${dy}, ${fs.slice(0, 4)}`;
+  }
+  const hasEvent = src && typeof src.event_url === 'string' && src.event_url.startsWith('/event/');
+  const click = hasEvent ? 'Click to open the full event page.' : 'Click to open the source article.';
+  if (label.startsWith('ONGOING') && fsFmt) return `Continuation of an event first tracked ${fsFmt}${cov}. ${click}`;
+  if (label.startsWith('MATERIAL UPDATE') && fsFmt) return `Material update to an event first tracked ${fsFmt}${cov}. ${click}`;
+  if (label === 'NEW') return `New story first tracked within the last 24 hours${cov}. ${click}`;
+  if (fsFmt) return `Continued coverage of an event tracked since ${fsFmt}${cov}. ${click}`;
+  return `${label}${cov}. ${click}`;
+}
+
+function _linkifyTemporalBadges(html, sources) {
+  if (!Array.isArray(sources) || !sources.length) return html;
+  return html.replace(/<li>([\s\S]*?)<\/li>/g, (full, inner) => {
+    const bm = inner.match(_TEMPORAL_BADGE_RE);
+    if (!bm) return full;
+    const cm = inner.match(_CITE_REF_RE);
+    const src = cm ? sources[parseInt(cm[1], 10) - 1] : null;
+    const label = bm[1];
+    const tone = _temporalTone(label);
+    const tip = (src && typeof src.temporal_tooltip === 'string' && src.temporal_tooltip)
+      ? src.temporal_tooltip
+      : _fallbackTemporalTip(label, src);
+    let href = null;
+    if (src && typeof src === 'object') {
+      if (_safeCitationLink(src.event_url)) href = src.event_url;
+      else if (_safeCitationLink(src.link)) href = src.link;
+    }
+    const tipAttr = _mdAttr(tip);
+    const aria = _mdAttr(`${label} — ${tip}`);
+    const badge = href
+      ? `<a class="temporal-badge tb-${tone}" href="${_mdAttr(href)}"${href.startsWith('/') ? '' : ' target="_blank" rel="noopener"'} data-tip="${tipAttr}" aria-label="${aria}">${label}</a>`
+      : `<span class="temporal-badge tb-${tone}" data-tip="${tipAttr}">${label}</span>`;
+    return '<li>' + inner.slice(0, bm.index) + badge + inner.slice(bm.index + bm[0].length) + '</li>';
+  });
+}
+
 // Turn [N] citation markers into clickable superscripts linking to the source's
 // event page (or article). The model only emits indices, so links can't be
 // hallucinated; out-of-range markers are left as plain text.
 function linkifyCitations(html, sources) {
   if (!Array.isArray(sources) || !sources.length) return html;
-  return html.replace(/\[(\d+)\]/g, (m, num) => {
+  const linked = html.replace(/\[(\d+)\]/g, (m, num) => {
     const s = sources[parseInt(num, 10) - 1];
     if (sources[0] && Object.prototype.hasOwnProperty.call(sources[0], 'passages')) {
       return passageCite(num, s && s.passages);
@@ -160,6 +216,7 @@ function linkifyCitations(html, sources) {
     const title = typeof s.title === 'string' && s.title ? ' — ' + s.title : '';
     return `<sup class="cite"><a href="${_mdAttr(s.link)}" target="_blank" rel="noopener" title="${_mdAttr(outlet + cnt + title)}">${num}</a></sup>`;
   });
+  return _linkifyTemporalBadges(linked, sources);
 }
 
 // AI Briefing — streams a summary for the current view/time via SSE

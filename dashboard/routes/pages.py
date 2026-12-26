@@ -171,6 +171,84 @@ def _md_inline(s, sources):
     return _MD_CITE.sub(cite, s)
 
 
+_TEMPORAL_BADGE_RE = re.compile(
+    r"\[(NEW|ONGOING(?: · [^\]]+)?|MATERIAL UPDATE(?: · [^\]]+)?|"
+    r"YESTERDAY · [^\]]+|EVENT [A-Z]{3} \d{1,2} · [^\]]+|"
+    r"FOLLOW-UP COVERAGE|PRIOR COVERAGE)\]"
+)
+_CITE_REF_RE = re.compile(r'<sup class="cite"><(?:a|button)\b[^>]*>(\d+)</(?:a|button)></sup>')
+
+
+def _temporal_tone(label):
+    if label == "NEW":
+        return "new"
+    if label.startswith("MATERIAL UPDATE"):
+        return "update"
+    if label.startswith("ONGOING"):
+        return "ongoing"
+    return "prior"
+
+
+def _fallback_temporal_tip(label, src):
+    n_src = src.get("n_sources") if isinstance(src, dict) else None
+    cov = f" across {int(n_src)} articles" if isinstance(n_src, int) and n_src > 1 else ""
+    fs = str((src or {}).get("first_seen") or "")
+    fs_fmt = ""
+    if len(fs) >= 8 and fs[:8].isdigit():
+        try:
+            fs_fmt = datetime.strptime(fs[:8], "%Y%m%d").strftime("%b %d, %Y").replace(" 0", " ")
+        except ValueError:
+            fs_fmt = ""
+    has_event = isinstance((src or {}).get("event_url"), str) and str(src["event_url"]).startswith("/event/")
+    click = "Click to open the full event page." if has_event else "Click to open the source article."
+    if label.startswith("ONGOING") and fs_fmt:
+        return f"Continuation of an event first tracked {fs_fmt}{cov}. {click}"
+    if label.startswith("MATERIAL UPDATE") and fs_fmt:
+        return f"Material update to an event first tracked {fs_fmt}{cov}. {click}"
+    if label == "NEW":
+        return f"New story first tracked within the last 24 hours{cov}. {click}"
+    if fs_fmt:
+        return f"Continued coverage of an event tracked since {fs_fmt}{cov}. {click}"
+    return f"{label}{cov}. {click}"
+
+
+def _linkify_temporal_badge(li_html, sources):
+    """Turn a server-rendered [ONGOING · SINCE DEC 21] tag inside an <li> into a
+    clickable pill linking to /event/<cluster_id> with a plain-English hover tooltip.
+    Mirrors _linkifyTemporalBadges in static/js/markdown.js."""
+    if not isinstance(sources, list) or not sources:
+        return li_html
+    m_badge = _TEMPORAL_BADGE_RE.search(li_html)
+    if not m_badge:
+        return li_html
+    m_cite = _CITE_REF_RE.search(li_html)
+    src = None
+    if m_cite:
+        idx = int(m_cite.group(1)) - 1
+        if 0 <= idx < len(sources) and isinstance(sources[idx], dict):
+            src = sources[idx]
+    label = m_badge.group(1)
+    tone = _temporal_tone(label)
+    tip = (src.get("temporal_tooltip") if isinstance(src, dict) else None) or _fallback_temporal_tip(label, src or {})
+    href = None
+    if isinstance(src, dict):
+        for cand in (src.get("event_url"), src.get("link")):
+            if _safe_citation_link(cand):
+                href = cand
+                break
+    tip_attr = html.escape(tip, quote=True)
+    aria = html.escape(f"{label} — {tip}", quote=True)
+    if href:
+        ext = '' if href.startswith('/') else ' target="_blank" rel="noopener"'
+        badge = (
+            f'<a class="temporal-badge tb-{tone}" href="{html.escape(href, quote=True)}"'
+            f'{ext} data-tip="{tip_attr}" aria-label="{aria}">{label}</a>'
+        )
+    else:
+        badge = f'<span class="temporal-badge tb-{tone}" data-tip="{tip_attr}">{label}</span>'
+    return li_html[:m_badge.start()] + badge + li_html[m_badge.end():]
+
+
 def _render_briefing_markdown(text, sources):
     """Render stored briefing markdown to the same HTML markdown.js produces.
 
@@ -199,7 +277,8 @@ def _render_briefing_markdown(text, sources):
         m = _MD_LI.match(line)
         if m:
             flush_para()
-            items.append(f"<li>{_md_inline(m.group(1), sources)}</li>")
+            rendered = _linkify_temporal_badge(_md_inline(m.group(1), sources), sources)
+            items.append(f"<li>{rendered}</li>")
             continue
         m = _MD_H.match(line)
         if m:

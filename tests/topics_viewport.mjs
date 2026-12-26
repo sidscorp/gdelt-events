@@ -91,7 +91,13 @@ const PREVIEWS = {
   't3-8': { age_minutes: 20, stories: [story('Tariff talks resume', 'c9')] },
 };
 // trend, recent: three qualify; t2-1 lacks volume and t3-0 falls short of the ratio.
-const SIGNALS = { 't0-0': [3.2, 40], 't1-0': [2.1, 25], 't2-0': [1.5, 10], 't2-1': [9, 9], 't3-0': [1.49, 100] };
+// Then distinct headlines and their trend. t3-1 is one report syndicated widely, t3-2 comes from a
+// snapshot without headline counts, t3-3 has too few headlines and t3-4 nothing to compare with.
+const SIGNALS = {
+  't0-0': [3.2, 40, 30, 2.4], 't1-0': [2.1, 25, 14, 1.8], 't2-0': [1.5, 10, 10, 1.5], 't2-1': [9, 9, 9, 9],
+  't3-0': [1.49, 100, 80, 2], 't3-1': [9, 200, 1, 0.5], 't3-2': [9, 200], 't3-3': [9, 200, 9, 4],
+  't3-4': [9, 200, 50, null],
+};
 function activity(mode) {
   const age = mode === 'stale' ? 91 * 60000 : mode === 'frozen' ? 3 * 86400000 : 0;
   return {
@@ -99,8 +105,10 @@ function activity(mode) {
     generated_at: new Date(Date.now() - age).toISOString(),
     hourly_start: new Date(Date.now() - age - 7 * 86400000).toISOString().replace(/\.\d+Z/, 'Z'),
     topics: Object.fromEntries(views.map(view => {
-      const [trend, recent] = SIGNALS[view.id] || [0.8, 3];
-      return [view.id, { count: 120, trend, recent, hourly: Array.from({ length: 168 }, (_, i) => i % 24) }];
+      const [trend, recent, recent_titles, title_trend] = SIGNALS[view.id] || [0.8, 3, 3, 0.8];
+      return [view.id, {
+        count: 120, trend, recent, recent_titles, title_trend, hourly: Array.from({ length: 168 }, (_, i) => i % 24),
+      }];
     })),
   };
 }
@@ -320,8 +328,10 @@ async function explorer(width, height) {
   assert.equal(stub.requests.at(-1).get('hourly'), '1', at);
   assert.deepEqual(await page.locator('.breakout-name').allTextContents(), ['Technology topic 1', 'Security topic 1'], at);
   assert.equal(await breakout.first().locator('.breakout-ratio').textContent(), '↑3.2×', at);
-  assert.equal(await breakout.first().locator('.breakout-headline').textContent(), 'Chip export rules tighten', at);
-  assert.equal(await breakout.first().locator('.breakout-meta').textContent(), '1 New · 1 Developing · Now briefing 2h old', at);
+  assert.equal(await page.locator('.breakout-headline').count(), 0, `${at} no cached headline as the cause`);
+  assert.equal(await breakout.first().locator('.breakout-meta').textContent(), '40 tagged articles · 30 distinct headlines', at);
+  assert.equal(await breakout.first().locator('.breakout-ratio').getAttribute('title'),
+    'Raw article volume, not a count of events', at);
   assert.equal(await page.locator('#viewsBar .view-pill .topic-spark').count(), 36, at);
   const line = await page.locator('#viewsBar .spark-line').first().getAttribute('d');
   assert.equal(line.split(' L').length, 24, `${at} 24 hourly points`);

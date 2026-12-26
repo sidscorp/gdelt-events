@@ -175,6 +175,23 @@ These are examples, not special cases: try companies from other sectors and expe
 - A query that exceeds 0.7s reports search as unavailable.
 - A build killed by its timeout can leave DuckDB spill files in `duckdb_tmp`.
 
+## Related editorial gates
+
+These ship with the same candidate but do not depend on the search index.
+
+- **Now briefings** compare against what was actually published. A change needs one sentence of a
+  newer, unseen report that says it in the same words and order with the same negations and hedges.
+  Repeats are recognised for 72 hours. A thin or all-repeat feed produces a quiet edition.
+- **Rising topics** need raw volume (1.5×, 10 articles) and different headlines (1.5×, 10) from the
+  activity snapshot. Breakout cards no longer show a cached briefing headline as the cause.
+- **Medical Devices** ignores a bare "MRI" without a clinical word nearby in the text.
+
+Limits: the change check is literal and will reject true changes worded differently; it cannot tell
+whether the source is right. Merging paraphrased copies depends on the fact-extraction step naming
+them and on shared headline words. Cached briefings, existing article tags and the activity snapshot
+keep their old content until the next scheduled generation or ingest; a frozen preview snapshot has
+no headline counts until it is rebuilt, so nothing shows as rising there.
+
 ## Rollback
 
 Move `discovery.sqlite3` and `discovery-companies.duckdb` aside to stop automatic refresh; the panel

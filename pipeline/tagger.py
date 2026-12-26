@@ -578,6 +578,17 @@ def _build_combined_automaton(
     return A
 
 
+# "MRI" also names a retail-footfall software company and other things that are not a scanner.
+_MRI_CONTEXT = re.compile(
+    r"\b(?:scan(?:s|ned|ner|ners|ning)?|radiolog\w*|imaging|magnetic resonance|brain|spin(?:e|al)|"
+    r"hospitals?|patients?|doctors?|diagnos\w*|clinic(?:s|al|ians?)?|medical|surg\w+|"
+    r"tumou?rs?|cancer)\b")
+
+
+def _lacks_context(kw: str, category: str, low: str) -> bool:
+    return kw == "mri" and category == "medical_devices" and not _MRI_CONTEXT.search(low)
+
+
 def _keyword_scan(automaton: ahocorasick.Automaton, text: str) -> tuple[str, str] | None:
     """First word-bounded keyword → (keyword, category) or None."""
     if not text:
@@ -590,6 +601,8 @@ def _keyword_scan(automaton: ahocorasick.Automaton, text: str) -> tuple[str, str
         if start > 0 and _WORD_RE.match(low[start - 1]):
             continue
         if end_idx + 1 < n and _WORD_RE.match(low[end_idx + 1]):
+            continue
+        if _lacks_context(kw, category, low):
             continue
         return kw, category
     return None
@@ -611,6 +624,8 @@ def _keyword_scan_all(automaton: ahocorasick.Automaton, text: str) -> list[tuple
         if start > 0 and _WORD_RE.match(low[start - 1]):
             continue
         if end_idx + 1 < n and _WORD_RE.match(low[end_idx + 1]):
+            continue
+        if _lacks_context(kw, category, low):
             continue
         found[category] = kw
     return [(kw, cat) for cat, kw in found.items()]

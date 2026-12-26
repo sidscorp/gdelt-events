@@ -266,9 +266,13 @@ def api_topic_previews():
     keys = {"now:" + v["id"]: v["id"] for v in VIEWS if not v.get("custom")}
     con = get_user_db()
     try:
+        columns = {row[1] for row in con.execute("PRAGMA table_info(briefing_cache)")}
+        # A quiet edition's picks are earlier coverage, not what the topic is developing.
+        current = (" AND NOT coalesce(CASE WHEN json_valid(meta_json) "
+                   "THEN json_extract(meta_json, '$.quiet') END, 0)") if "meta_json" in columns else ""
         rows = con.execute(
             "SELECT cache_key, generated_at, sources_json FROM briefing_cache "
-            "WHERE cache_key IN (" + ",".join("?" for _ in keys) + ")",
+            "WHERE cache_key IN (" + ",".join("?" for _ in keys) + ")" + current,
             tuple(keys),
         ).fetchall()
     finally:

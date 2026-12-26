@@ -82,5 +82,19 @@ if (process.argv[2]) {
   const anchor = '<a href="/event/42?a=1&amp;b=2" target="_blank" rel="noopener">A &amp; B</a>';
   assert.ok(safe.coverage.includes(anchor));
   assert.ok(safe.candidateRows.includes(anchor));
+  const member = (url, title) => ({ url, title, outlet: 'Wire' });
+  const story = { chosen: true, title: 'S', change_url: 'https://new.test/a', latest_coverage: [
+    member('https://new.test/a', 'Proof'), member('https://old.test/b', 'Older')] };
+  ctx.setBriefingCoverage([story], true);
+  let html = get('briefingCoverage').innerHTML;
+  assert.ok(html.includes('<strong>Update source:</strong> <a href="https://new.test/a" target="_blank" rel="noopener">Proof</a>'));
+  assert.ok(html.includes('<li><a href="https://old.test/b" target="_blank" rel="noopener">Older</a>'));
+  assert.ok(html.includes('1 selected') && html.includes('Earlier coverage') && !/Deterministic/.test(html));
+  ctx.setBriefingCoverage([{ ...story, change_url: 'javascript:alert(1)',
+    latest_coverage: [member('javascript:alert(1)', 'Bad')] }]);
+  html = get('briefingCoverage').innerHTML;
+  assert.ok(html.includes('<strong>Update source:</strong> Bad') && !html.includes('javascript:'));
+  ctx.setBriefingCoverage([{ title: 'Passed over' }], true);
+  assert.ok(get('briefingCoverage').innerHTML.includes('No stories selected'));
   console.log('Source-list link smoke checks passed');
 }

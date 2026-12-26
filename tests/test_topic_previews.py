@@ -98,6 +98,27 @@ def test_stale_malformed_and_private_rows_are_isolated(previews):
     assert topics["zulu"]["age_minutes"] == 120
 
 
+def test_a_quiet_edition_is_not_previewed(previews, monkeypatch):
+    client, _ = previews
+    from routes import api_feed
+
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.execute("CREATE TABLE briefing_cache (cache_key TEXT PRIMARY KEY, "
+                "generated_at TEXT, sources_json TEXT, meta_json TEXT)")
+    sources = json.dumps([story("Listed as earlier coverage", "c1")])
+    for view, meta in [("fresh", '{"quiet": true}'), ("zulu", '{"quiet": false}'),
+                       ("old", "not json"), ("unlisted", None)]:
+        con.execute("INSERT INTO briefing_cache VALUES (?,?,?,?)", ("now:" + view, stamp(minutes=5), sources, meta))
+
+    class Kept:
+        execute = con.execute
+        close = staticmethod(lambda: None)
+
+    monkeypatch.setattr(api_feed, "get_user_db", lambda: Kept())
+    assert sorted(client.get("/api/topic_previews").json["topics"]) == ["old", "zulu"]
+
+
 def test_frozen_snapshot_windows_end_at_the_snapshot(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "dashboard"))
     from routes import api_feed

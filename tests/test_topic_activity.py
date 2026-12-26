@@ -182,3 +182,89 @@ def test_snapshot_waits_only_for_a_held_database(activity, feed, monkeypatch, fa
         topic_activity.refresh(feed[1])
         assert topic_activity.SNAPSHOT.read_bytes() != before
     assert slept == waits and len(attempts) == len(waits) + 1
+
+
+def flood_db(path, rows):
+    now = datetime.utcnow().replace(microsecond=0)
+    with duckdb.connect(str(path)) as con:
+        con.execute("CREATE TABLE article_tags(article_id VARCHAR, category VARCHAR, "
+                    "source_type VARCHAR, crawled_at BIGINT)")
+        con.execute("CREATE TABLE gal(url VARCHAR, crawled_at BIGINT, title VARCHAR)")
+        for i, (category, hours, title) in enumerate(rows):
+            at = int((now - timedelta(hours=hours)).strftime("%Y%m%d%H%M%S"))
+            con.execute("INSERT INTO article_tags VALUES (?,?,'gal',?)", [f"u{i}", category, at])
+            con.execute("INSERT INTO gal VALUES (?,?,?)", [f"u{i}", at, title])
+
+
+def title_signals(tmp_path, monkeypatch, rows):
+    from pipeline import topic_activity
+
+    flood_db(tmp_path / "flood.duckdb", rows)
+    monkeypatch.setattr(topic_activity, "SNAPSHOT", tmp_path / "activity.json")
+    topic_activity.refresh(tmp_path / "flood.duckdb")
+    data = topic_activity.snapshot()
+    views = [{"id": c, "tag_category": c} for c in ("flood", "real", "fresh", "empty")]
+    # Read long after it was taken: the trend windows still end at the snapshot.
+    later = datetime.utcnow() + timedelta(hours=12)
+    return data, topic_activity.signals(data, views, 0, topic_activity.stamp(later), later)
+
+
+def test_one_syndicated_headline_is_one_report(tmp_path, monkeypatch):
+    rows = [("flood", 1, f"Shop visits fall on the holiday | Outlet {i}") for i in range(40)]
+    rows += [("flood", 1, "Shop visits fall on the holiday!"), ("flood", 1, None), ("flood", 1, "  ")]
+    rows += [("flood", 5 + i % 3, f"Earlier item {i}") for i in range(16)]
+    rows += [("real", 1, f"Distinct report number {i}") for i in range(12)]
+    rows += [("real", 4 + i, f"Earlier report number {i}") for i in range(16)]
+    rows += [("fresh", 1, f"Brand new {i}") for i in range(12)] + [("real", 30, "Outside both periods")]
+    data, topics = title_signals(tmp_path, monkeypatch, rows)
+    assert data["reports"]["flood"] == {"recent": 1, "prior": 16}
+    assert topics["flood"]["recent"] == 43 and topics["flood"]["trend"] > 1.5
+    assert topics["flood"]["recent_titles"] == 1 and topics["flood"]["title_trend"] == 0.5
+    assert topics["real"]["recent_titles"] == 12 and topics["real"]["title_trend"] == 6
+    assert topics["fresh"]["recent_titles"] == 12 and topics["fresh"]["title_trend"] is None
+    assert topics["empty"]["recent_titles"] == 0 and topics["empty"]["title_trend"] is None
+
+
+def test_an_older_snapshot_has_no_headline_counts():
+    from pipeline import topic_activity
+
+    data = {"generated_at": "2026-12-08T08:00:00Z", "categories": {"real": [[20261208070000], [0, 20]]}}
+    topics = topic_activity.signals(data, [{"id": "real", "tag_category": "real"}], 0,
+                                    20261209000000, datetime(2026, 12, 9))
+    assert topics["real"]["recent"] == 20
+    assert topics["real"]["recent_titles"] is None and topics["real"]["title_trend"] is None
+
+
+@pytest.mark.parametrize(("text", "tagged"), [
+    ("Boxing Day footfall down 3%, says MRI Software", False),
+    ("MRI Software reports fewer shoppers on the high street", False),
+    ("MRI scan finds the injury", True),
+    ("New MRI cuts waiting times for hospital patients", True),
+    ("Magnetic resonance advance: MRI of the spine", True),
+    ("Retailer MRI Software also sells a pacemaker", True),
+])
+def test_bare_mri_needs_clinical_context(text, tagged):
+    from pipeline import tagger
+
+    automaton = tagger._build_combined_automaton()
+    hits = dict((category, kw) for kw, category in tagger._keyword_scan_all(automaton, text))
+    assert ("medical_devices" in hits) is tagged, hits
+    single = tagger._keyword_scan(automaton, text)
+    assert (single is not None and single[1] == "medical_devices") is tagged, single
+    # A reader's own keyword is taken as written.
+    custom = tagger._build_combined_automaton({"custom_7": {"keywords": ["mri"]}})
+    assert tagger._keyword_scan_all(custom, "MRI Software footfall") == [("mri", "custom_7")]
+
+
+def test_a_failed_headline_pass_still_publishes_raw_counts(tmp_path, monkeypatch, caplog):
+    from pipeline import topic_activity
+
+    def broken(con, now):
+        assert con.execute("SELECT current_setting('threads')").fetchone() == (2,)
+        raise duckdb.OutOfMemoryException("headline pass")
+
+    monkeypatch.setattr(topic_activity, "report_counts", broken)
+    data, topics = title_signals(tmp_path, monkeypatch, [("real", 1, f"Report {i}") for i in range(12)])
+    assert "reports" not in data and topics["real"]["recent"] == 12
+    assert topics["real"]["title_trend"] is None
+    assert "Topic headline counts failed" in caplog.text

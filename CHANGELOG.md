@@ -35,6 +35,44 @@ of the 25 runtime paths on a separate copy. See `docs/discovery-dev.md` for the 
 **Notes** — JS v57, dashboard CSS v53, service worker v82. No production scheduler run or release
 is implied. No account migrations. Keep the last known good registry and index together on rollback.
 
+## 2026-12-26 — Candidate: rising topics need different headlines, bare "MRI" needs clinical context
+
+**What** — A topic is rising only if both raw article volume and different normalised headlines are up
+1.5× with at least 10 in the last three hours. Breakout cards show the two counts instead of a cached
+briefing headline. Medical Devices ignores a bare "mri" with no clinical word in the text. JS v58,
+shell v83.
+**Why** — Dec 26: 90 syndicated copies of a retail-footfall story citing MRI Software were tagged
+Medical Devices and drove a 23× spike, shown beside an unrelated cached headline.
+**How it was verified** — Candidate only, not deployed. `tests/test_topic_activity.py`,
+`test_topic_previews.py` and `CHANNEL=chrome node tests/topics_viewport.mjs` on synthetic data.
+Frozen-input checks are in the private release record. No new live model generation.
+**Files** — `pipeline/topic_activity.py`, `pipeline/tagger.py`, `dashboard/static/js/dashboard.js`,
+`dashboard/static/sw.js`, `dashboard/templates/index.html`, `dashboard/templates/methodology.html`
+**Notes** — Existing tags are not removed and age out. Snapshots written before this have no headline
+counts, so nothing is rising until the next ingest refresh. Rewritten copies still count separately.
+The context rule is English words only and applies to no other keyword or to readers' own keywords.
+
+## 2026-12-26 — Candidate: Now briefings claim only supported changes and stay quiet otherwise
+
+**What** — Now compares with what was published, not the candidate list; a change needs one sentence
+of a newer report stating it in the same words and order; repeats from the last 72 hours are not
+marked New; copies of one event are merged; thin or all-repeat feeds give a quiet edition and widened
+windows list only earlier coverage. With full text on, losing a story or change at the entailment
+step keeps the previous briefing.
+**Why** — A seven-day audit found reporting presented as new that readers had already been told,
+change bullets with no newer coverage, and context drawn from rejected candidates.
+**How it was verified** — Candidate only, not deployed. `tests/test_now_integrity.py`,
+`test_briefing_now_routes.py`, `test_briefing_evidence.py` and `test_briefing_entailment.py` with a
+scripted model.
+Frozen-input checks are in the private release record. No new live model generation.
+**Files** — `dashboard/now_integrity.py`, `dashboard/briefing_evidence.py`,
+`dashboard/briefing_entailment.py`, `dashboard/routes/api_briefing.py`,
+`dashboard/templates/about.html`, `dashboard/templates/methodology.html`, `docs/discovery-dev.md`
+**Notes** — Expect more quiet editions. The wording check rejects true changes phrased differently and
+cannot judge whether a source is right. Cached editions keep their old text until regenerated; the
+first run afterwards takes its memory from the cached one. One existing full-text route test now
+keeps a supported sentence, because losing a whole story is now a refusal.
+
 ## 2026-12-26 — Candidate: keep the tagger's key in the development slice
 
 **What** — `build_dev_snapshot.py` restores the `(category, source_type)` primary key on `tag_state`

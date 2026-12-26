@@ -91,16 +91,25 @@ function setBriefingCoverage(sources, quiet) {
       ? `<details class="coverage-latest"><summary>Latest coverage (${latest.length})</summary><ul>` +
         latest.map(m => {
           const memberTitle = esc(m.title || m.url || 'Source article');
-          const memberLink = m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener">${memberTitle}</a>` : memberTitle;
+          // The report that supports this story's stated change.
+          const supports = Boolean(s.change_url) && m.url === s.change_url;
+          let memberLink = memberTitle;
+          if (supports) {
+            if (typeof _safeCitationLink === 'function' && typeof _mdAttr === 'function' && _safeCitationLink(m.url)) {
+              memberLink = `<a href="${_mdAttr(m.url)}" target="_blank" rel="noopener">${memberTitle}</a>`;
+            }
+            memberLink = `<strong>Update source:</strong> ${memberLink}`;
+          } else if (m.url) {
+            memberLink = `<a href="${esc(m.url)}" target="_blank" rel="noopener">${memberTitle}</a>`;
+          }
           return `<li>${memberLink}<span>${esc(m.outlet || 'source')}</span></li>`;
         }).join('') + `</ul></details>`
       : '';
     return `<li>${link}<span>${outlet}${sourcesLabel}</span>${evidence}</li>`;
   }).join('');
-  const selectedLabel = quiet
-    ? (selected.length ? `${selected.length} ongoing context` : 'No ongoing context items')
-    : (selected.length ? `${selected.length} selected` : 'editor selection unavailable');
-  const selectedHeading = quiet ? 'Deterministic ongoing context' : 'Stories selected for this briefing';
+  const selectedLabel = selected.length ? `${selected.length} selected`
+    : (quiet ? 'No stories selected' : 'editor selection unavailable');
+  const selectedHeading = quiet ? 'Earlier coverage' : 'Stories selected for this briefing';
   host.innerHTML =
     `<span class="coverage-label">Coverage:</span>` +
     `<details class="coverage-detail"><summary>${candidates.length} events considered</summary>` +
@@ -2072,7 +2081,10 @@ let topicTab = starredTopics.size > 0 ? 'following' : 'all';
 const RISING_RATIO = 1.5;
 const RISING_MIN_RECENT = 10;
 const ACTIVITY_STALE_MS = 90 * 60000;
-const isRising = item => Number.isFinite(item?.trend) && item.trend >= RISING_RATIO && item.recent >= RISING_MIN_RECENT;
+const RISING_MIN_TITLES = 10;
+// Volume alone can be one report syndicated many times, so different headlines must rise too.
+const isRising = item => Number.isFinite(item?.trend) && item.trend >= RISING_RATIO && item.recent >= RISING_MIN_RECENT &&
+  item.recent_titles >= RISING_MIN_TITLES && Number.isFinite(item.title_trend) && item.title_trend >= RISING_RATIO;
 // Rows in their grouped order, each remembering the list it returns to.
 let topicRows = [];
 let activity = { topics: {}, generated_at: '', stale: false, failed: false };
@@ -2227,7 +2239,7 @@ function renderActivity() {
     signal.textContent = item.count.toLocaleString();
     const change = el('span', isRising(item) ? 'is-rising' : '', ratioLabel(item));
     signal.appendChild(change);
-    signal.title = 'Tagged articles in this window · Last 3h vs previous 24h average';
+    signal.title = 'Tagged articles in this window · Raw article volume, last 3h vs previous 24h average';
     if (item.hourly) {
       button.appendChild(sparkline(item.hourly, isRising(item)));
     }
@@ -2248,30 +2260,25 @@ function renderBreakout() {
   const list = document.getElementById('breakoutList');
   const top = topicTab === 'all' && !topicSearch.value.trim() ? risingTopics().slice(0, 2) : [];
   section.hidden = !top.length;
-  const signature = JSON.stringify(top.map(id => [id, liveItem(id), previews[id], previewsAt]));
+  const signature = JSON.stringify(top.map(id => [id, liveItem(id)]));
   if (list.dataset.signature === signature) return;
   list.dataset.signature = signature;
   const focused = document.activeElement?.dataset?.breakout;
   list.textContent = '';
   for (const id of top) {
     const item = liveItem(id);
-    const preview = previews[id];
     const card = el('button', 'breakout-item');
     card.type = 'button';
     card.dataset.breakout = id;
     const head = el('span', 'breakout-head');
     head.appendChild(el('span', 'breakout-name', topicName(id)));
-    head.appendChild(el('span', 'breakout-ratio', ratioLabel(item)));
+    const ratio = el('span', 'breakout-ratio', ratioLabel(item));
+    ratio.title = 'Raw article volume, not a count of events';
+    head.appendChild(ratio);
     card.appendChild(head);
     if (item.hourly) card.appendChild(sparkline(item.hourly, true));
-    if (preview) {
-      card.appendChild(el('span', 'breakout-headline', preview.stories[0].title));
-      const counts = [['NEW', 'New'], ['ONGOING', 'Developing']].map(([section, label]) => {
-        const count = preview.stories.filter(story => story.section === section).length;
-        return count ? `${count} ${label}` : '';
-      }).filter(Boolean);
-      card.appendChild(el('span', 'breakout-meta', [...counts, briefingAgeLabel(preview)].join(' · ')));
-    }
+    card.appendChild(el('span', 'breakout-meta',
+      `${item.recent.toLocaleString()} tagged articles · ${item.recent_titles.toLocaleString()} distinct headlines`));
     card.addEventListener('click', () => selectTopic(viewsById[id]));
     list.appendChild(card);
     if (focused === id) card.focus({ preventScroll: true });

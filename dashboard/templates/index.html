@@ -295,7 +295,7 @@
         <details class="topic-info">
           <summary>About these numbers</summary>
           <p>Counts are tagged articles across all languages, before grouping, so they differ from the stories in a Now briefing.</p>
-          <p>The ratio compares the last 3h with the average 3h period over the prior 24h. Rising means at least 1.5× and 10 or more articles in the last 3h. Lines run oldest to newest and each has its own scale. Gold marks rising topics.</p>
+          <p>The ratio compares the last 3h with the average 3h period over the prior 24h. It is raw article volume, not a count of events. Rising means at least 1.5×, at least 10 articles and 10 different headlines in the last 3h, with different headlines up at least 1.5× too. Lines run oldest to newest and each has its own scale. Gold marks rising topics.</p>
           <p id="chartHelp" hidden>Articles/hour for the past seven days. Choose a day to open its articles with your filters applied. Use ← and → to move between days.</p>
         </details>
       </div>
@@ -335,7 +335,7 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=57"></script>
+<script src="/static/js/dashboard.js?v=58"></script>
 <script src="/static/js/reading.js?v=1"></script>
 <script src="/static/js/markdown.js?v=42"></script>
 {% endblock %}

@@ -17,6 +17,20 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-27 — Candidate: Bluesky dispatches and source-led Radar threads
+
+**What** — Lead with the news, verify the actual post, link a compact footer and render
+branded PNGs. Order Radar highlights and replies together, quoting the source sentence
+or attributing the publisher headline. Preserve six standalone posts and four Radar
+threads per rolling day, up to 18 replies per thread. No scheduler edits.
+**Why** — 11 of 12 recent highlights were cut off. Free-form Radar rewrites introduced
+unsupported details even after a second model check.
+**How it was verified** — Offline fixtures and no-post replay of 40 cached picks; 18
+replies with matching destinations and intact UTF-8 link spans. Not deployed.
+**Files** — `pipeline/social_{publisher,editor,card}.py`, `pipeline/radar_social.py`,
+`requirements.txt`, social and Radar tests.
+**Notes** — Pillow enables dynamic cards; static artwork remains the fallback.
+
 ## 2026-12-27 — Candidate: one carried entry per story, and no site tagline as a summary
 
 **What** — Stories kept in view are deduplicated with the same rule as new ones within an edition, and a

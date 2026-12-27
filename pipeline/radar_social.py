@@ -1,13 +1,16 @@
 """Publish grouped Under the Radar Bluesky threads for @gdeltmonitor.com.
 
 Option B architecture: instead of flooding individual posts, each 6h Under the
-Radar editorial refresh publishes ONE Bluesky thread:
-  * Root post: summary count + topics + link to https://gdeltmonitor.com/?tab=radar
-  * Reply posts: one per unique new editorial pick across the pilot views
-    (deduped across views and against the last 72h of posted radar items),
-    with a clickable facet label + external link card pointing to
-    ``https://gdeltmonitor.com/event/<id>`` (clustered) or the direct source
-    URL (singleton).
+Radar editorial refresh publishes at most ONE Bluesky thread:
+  * New picks are deduplicated across the pilot views and against posted radar
+    items. No model is called: each reply quotes a complete sentence from the
+    source, or its original headline attributed to the outlet. Picks without the
+    publisher's original headline are left out.
+  * Root post: the pick count, up to three hooks in order and a link to
+    https://gdeltmonitor.com/?tab=radar
+  * Reply posts: up to 18, one per pick, with a clickable label and external
+    link card pointing to ``https://gdeltmonitor.com/event/<id>`` (clustered) or
+    the direct source URL (singleton).
 
 State lives in ``data/social.db`` (``radar_social_threads`` and
 ``radar_social_posts``), completely separate from the 6/day Main Stories
@@ -40,17 +43,18 @@ if str(REPO) not in sys.path:
 if str(REPO / "dashboard") not in sys.path:
     sys.path.insert(0, str(REPO / "dashboard"))
 
+from pipeline import social_card  # noqa: E402
+from pipeline import social_editor as editor  # noqa: E402
 from pipeline import social_publisher as sp  # noqa: E402
 from views import UNDER_THE_RADAR_VIEWS, find_view  # noqa: E402
 
 log = logging.getLogger("gdelt.radar_social")
 
 CANON_BASE = sp.CANON_BASE
-POST_LIMIT = 300
 MAX_RADAR_THREADS_24H = 4
-MAX_PICKS_PER_THREAD = 18
+# Deduplicated picks offered to the editor, which keeps the few worth posting.
+CURATION_POOL = 40
 MIN_THREAD_GAP_S = 3 * 3600
-ROOT_HIGHLIGHTS_MAX = 4
 DEDUP_LOOKBACK_H = 72
 DEDUP_OVERLAP = 0.65
 DEDUP_MIN_SHARED = 4
@@ -160,7 +164,7 @@ def _pick_key(url: str) -> str:
 
 
 def _facet_for_label(text: str, label: str, uri: str) -> dict:
-    start = text.index(label)
+    start = text.rindex(label)
     return {
         "index": {
             "byteStart": len(text[:start].encode("utf-8")),
@@ -168,16 +172,6 @@ def _facet_for_label(text: str, label: str, uri: str) -> dict:
         },
         "features": [{"$type": "app.bsky.richtext.facet#link", "uri": uri}],
     }
-
-
-def _trim(text: str, limit: int) -> str:
-    clean = " ".join((text or "").split()).strip()
-    if len(clean) <= limit:
-        return clean
-    if limit <= 1:
-        return clean[:limit]
-    cut = clean[: limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
-    return (cut or clean[: limit - 1]).rstrip() + "…"
 
 
 def load_cached_radar_picks(data_dir: Path | None = None, *,
@@ -207,7 +201,7 @@ def load_cached_radar_picks(data_dir: Path | None = None, *,
         gen_str = row["generated_at"] or ""
         try:
             gen_dt = datetime.strptime(gen_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-            if (ref - gen_dt).total_seconds() > RADAR_MAX_AGE_S:
+            if not 0 <= (ref - gen_dt).total_seconds() <= RADAR_MAX_AGE_S:
                 continue
         except ValueError:
             continue
@@ -226,6 +220,7 @@ def load_cached_radar_picks(data_dir: Path | None = None, *,
                 "view_id": vid,
                 "topic_label": _topic_label(vid),
                 "title": title,
+                "original_title": " ".join((p.get("original_title") or "").split()),
                 "why": " ".join((p.get("why") or "").split()).strip(),
                 "outlet": (p.get("outlet") or "").strip(),
                 "url": url,
@@ -234,7 +229,7 @@ def load_cached_radar_picks(data_dir: Path | None = None, *,
             })
 
     # Interleave across pilot views in canonical order so every beat gets fair
-    # representation if MAX_PICKS_PER_THREAD caps a busy slot.
+    # representation if CURATION_POOL caps a busy slot.
     ordered: list[dict] = []
     queues = [list(by_view.get(v, ())) for v in UNDER_THE_RADAR_VIEWS]
     while any(queues):
@@ -246,7 +241,7 @@ def load_cached_radar_picks(data_dir: Path | None = None, *,
 
 def select_unposted_picks(candidates: list[dict], social_con: sqlite3.Connection, *,
                           now: datetime | None = None,
-                          max_picks: int = MAX_PICKS_PER_THREAD) -> list[dict]:
+                          max_picks: int = CURATION_POOL) -> list[dict]:
     """Filter out already-posted URLs and 72h / within-thread near-duplicate titles."""
     ref = (now or _utcnow()).astimezone(timezone.utc)
     cutoff = (ref - timedelta(hours=DEDUP_LOOKBACK_H)).strftime("%Y-%m-%d %H:%M:%S")
@@ -277,100 +272,36 @@ def select_unposted_picks(candidates: list[dict], social_con: sqlite3.Connection
     return selected
 
 
-def _root_hook_picks(picks: list[dict]) -> list[dict]:
-    """Order picks for root-post one-liners: specialist topics first, 1 per topic before repeats."""
-    non_world = [p for p in picks if p.get("view_id")]
-    world = [p for p in picks if not p.get("view_id")]
-    ranked = non_world + world
-    first_per_topic: list[dict] = []
-    rest: list[dict] = []
-    seen_topics: set[str] = set()
-    for p in ranked:
-        tid = p.get("view_id") or ""
-        if tid not in seen_topics:
-            seen_topics.add(tid)
-            first_per_topic.append(p)
-        else:
-            rest.append(p)
-    return first_per_topic + rest
+def _topic_labels(picks: list[dict]) -> list[str]:
+    return list(dict.fromkeys(p["topic_label"] for p in picks))[:3]
 
 
 def build_root_post(picks: list[dict], *, now: datetime | None = None) -> tuple[str, list[dict], dict]:
-    """Build the thread's root post with concrete one-line story hooks (<= 300 chars)."""
-    ref = (now or _utcnow()).astimezone(timezone.utc)
-    stamp = ref.strftime("%b %d · %H:%M UTC")
-    link_label = "gdeltmonitor.com"
-    header = f"Under the Radar ({stamp}):"
-    n = len(picks)
-    noun = "story" if n == 1 else "stories"
-
-    ordered = _root_hook_picks(picks)
-    bullets: list[str] = []
-    used = 0
-    for idx, pick in enumerate(ordered[:ROOT_HIGHLIGHTS_MAX]):
-        rem_after = n - (idx + 1)
-        footer = (
-            f"+{rem_after} more in thread ↓ · {link_label}"
-            if rem_after > 0 else f"Details in thread ↓ · {link_label}"
-        )
-        # Account for header + existing bullets + newline before this bullet + newline before footer
-        fixed_len = len(header) + sum(len(b) + 1 for b in bullets) + 1 + len(footer) + 1
-        avail = POST_LIMIT - fixed_len - 2  # "- 2" for "• "
-        if avail < 24:
-            break
-        # Target crisp ~52-char one-liners so 4 distinct stories fit cleanly
-        hook = _trim(pick["title"], min(54, avail))
-        bullets.append(f"• {hook}")
-        used += 1
-
-    remaining = n - used
-    footer = (
-        f"+{remaining} more in thread ↓ · {link_label}"
-        if remaining > 0 else f"Details in thread ↓ · {link_label}"
-    )
-    text = "\n".join([header, *bullets, footer])
-    assert len(text) <= POST_LIMIT, f"root post exceeded {POST_LIMIT} chars: {len(text)}"
-
+    """The thread's opening post for curated picks."""
+    text = editor.root_text(picks)
     radar_url = f"{CANON_BASE}/?tab=radar"
-    facets = [_facet_for_label(text, link_label, radar_url)]
+    facets = [_facet_for_label(text, "Explore Radar →", radar_url)]
     embed = {
         "$type": "app.bsky.embed.external",
         "external": {
             "uri": radar_url,
             "title": "GDELT Monitor — Under the Radar",
-            "description": f"Niche developments Main Stories may have missed ({n} {noun}).",
+            "description": f"{' · '.join(_topic_labels(picks))}: developments Main Stories may have missed.",
         },
     }
     return text, facets, embed
 
 
 def build_reply_post(pick: dict, index: int, total: int) -> tuple[str, list[dict], dict]:
-    """Build one reply post in the thread, guaranteed <= 300 chars with UTF-8 link facet."""
-    host = (urllib.parse.urlsplit(pick["url"]).hostname or "").removeprefix("www.")
-    link_label = "Evidence · gdeltmonitor.com" if pick["is_event"] else f"Source · {host or 'link'}"
-    header = f"[{index}/{total}] {pick['topic_label']}"
-    if pick.get("outlet"):
-        header += f" · {pick['outlet']}"
-    footer = f"\n\n{link_label}"
-
-    # Reserve exact room for header + newlines + footer
-    avail = POST_LIMIT - len(header) - len(footer) - 1
-    title = _trim(pick["title"], min(125, max(40, avail)))
-    why = pick.get("why") or ""
-    body = title
-    rem = avail - len(title) - 1
-    if why and rem >= 28:
-        body = f"{title}\n{_trim(why, rem)}"
-    text = f"{header}\n{body}{footer}"
-    assert len(text) <= POST_LIMIT, f"reply exceeded {POST_LIMIT} chars: {len(text)}"
-
-    facets = [_facet_for_label(text, link_label, pick["url"])]
+    """One reply for one curated pick, linked to its original evidence."""
+    text, label = editor.reply_text(pick, index, total)
+    facets = [_facet_for_label(text, label, pick["url"])]
     embed = {
         "$type": "app.bsky.embed.external",
         "external": {
             "uri": pick["url"],
-            "title": _trim(pick["title"], 280),
-            "description": _trim(pick.get("why") or pick.get("outlet") or "Under the Radar pick", 280),
+            "title": pick["hook"],
+            "description": pick.get("outlet") or pick["topic_label"],
         },
     }
     return text, facets, embed
@@ -447,6 +378,11 @@ def publish_radar_thread(*, dry_run: bool = False, data_dir: Path | None = None,
                      len(candidates))
             return {"status": "skipped_empty", "cached": len(candidates), "posted": 0}
 
+        picks = editor.curate(editor.with_evidence(picks, (data_dir or _data_dir()) / "gdelt.duckdb"))
+        if not picks:
+            log.info("radar_social skipped: the editor kept no picks")
+            return {"status": "skipped_editor", "posted": 0}
+
         root_text, root_facets, root_embed = build_root_post(picks, now=ref)
         replies = [build_reply_post(p, i + 1, len(picks)) for i, p in enumerate(picks)]
 
@@ -472,7 +408,8 @@ def publish_radar_thread(*, dry_run: bool = False, data_dir: Path | None = None,
 
         poster = record_fn or _create_record
         upload_blob = blob_fn or sp._upload_blob
-        thumb = upload_blob(access, REPO / "dashboard" / "static" / "og-card.png")
+        card = social_card.render_card("Under the Radar", " / ".join(_topic_labels(picks)))
+        thumb = upload_blob(access, card or REPO / "dashboard" / "static" / "og-card.png")
         if thumb:
             root_embed["external"]["thumb"] = thumb
 

@@ -44,6 +44,13 @@ from social_store import (  # noqa: E402
 from webutil import usable_title  # noqa: E402
 
 try:
+    from . import social_card
+    from . import social_editor as editor
+except ImportError:
+    import social_card
+    import social_editor as editor
+
+try:
     from .config import DATA_DIR, DB_PATH, LOG_DIR
 except ImportError:
     from config import DATA_DIR, DB_PATH, LOG_DIR
@@ -111,7 +118,8 @@ MAX_POSTS_24H = 6
 MAX_TOPIC_POSTS_24H = 2
 MIN_POST_GAP_MIN = 5
 POST_LIMIT = 300
-EXPLANATION_LIMIT = 150
+EXPLANATION_LIMIT = 225
+LINK_LABEL = "Sources & timeline →"
 SHADOW_DAILY_CAP = 30  # hard cost guard; real volume is <= MAX_QUEUE_PER_DAY
 SEARCH_URL_FILE = DATA_DIR / ".social_search_url"
 _search_url_warned = False
@@ -125,7 +133,6 @@ SOCIAL_MODEL = os.environ.get(
 BSKY_SERVICE = os.environ.get("BLUESKY_SERVICE", "https://bsky.social")
 
 _WORD = re.compile(r"[a-z0-9]+")
-_NUMBER = re.compile(r"(?<!\w)\d[\d,.%/-]*")
 _BANNED = re.compile(
     r"\b(will|likely|could|may|might|expected to|set to|signals? that|"
     r"underscores?|highlights?|pressure|impact markets?|investors?|stocks?|"
@@ -256,10 +263,8 @@ def _title_grounding(title: str, explanation: str, source_text: str) -> tuple[bo
         return False, "all-caps wire style"
     if _BANNED.search(title):
         return False, "predictive or advisory language"
-    haystack = (explanation + " " + source_text).lower()
-    for number in _NUMBER.findall(title):
-        if number.lower() not in haystack:
-            return False, f"number absent from evidence: {number}"
+    if not editor.supported_numbers(title, source_text):
+        return False, "title number absent from evidence"
     return True, "ok"
 
 
@@ -271,23 +276,10 @@ def factual_explanation(title: str) -> str:
 
 
 def build_post_text(candidate: dict, explanation: str | None = None) -> str:
-    explanation = _trim_words(
-        explanation or factual_explanation(candidate.get("title", "")),
-        EXPLANATION_LIMIT,
-    )
-    header = (
-        f"{candidate['source_count']} sources · "
-        f"{_span_label(float(candidate['coverage_span_hours']))}"
-    )
-    url = candidate["event_url"]
-    fixed = f"{header}\n\n\n\nEvidence: {url}"
-    available = POST_LIMIT - len(fixed)
-    explanation = _trim_words(explanation, min(EXPLANATION_LIMIT, max(40, available)))
-    text = f"{header}\n\n{explanation}\n\nEvidence: {url}"
-    if len(text) > POST_LIMIT:
-        explanation = _trim_words(explanation, max(20, len(explanation) - (len(text) - POST_LIMIT)))
-        text = f"{header}\n\n{explanation}\n\nEvidence: {url}"
-    return text
+    """Raises ValueError when the copy cannot be posted whole."""
+    body = (explanation or candidate.get("explanation")
+            or factual_explanation(candidate["title"])).strip()
+    return editor.event_text(body, candidate["source_count"])
 
 
 def _read_secret_file(path: Path) -> dict[str, str]:
@@ -431,12 +423,13 @@ def _source_lines(members: list[dict]) -> tuple[str, dict[int, dict]]:
 def _deterministic_grounding(explanation: str, source_text: str) -> tuple[bool, str]:
     if not explanation or len(explanation) > EXPLANATION_LIMIT:
         return False, "missing or too long"
+    if not editor.complete(explanation):
+        return False, "incomplete or detached copy"
     if _BANNED.search(explanation):
         return False, "predictive, advisory, or causal language"
-    source_lower = source_text.lower()
-    for number in _NUMBER.findall(explanation):
-        if number.lower() not in source_lower:
-            return False, f"number absent from evidence: {number}"
+    # Whole numbers from the reporting only, not from the list's own numbering.
+    if not editor.supported_numbers(explanation, source_text):
+        return False, "number absent from evidence"
     if len(explanation.split()) < 5:
         return False, "too little context"
     return True, "deterministic checks passed"
@@ -453,7 +446,7 @@ def _draft_fields(raw: str) -> tuple[str, str, list[int]]:
     title = re.sub(r"\s+", " ", str(generated.get("title") or "")).strip().rstrip(".!?")
     explanation = re.sub(r"\s+", " ", str(generated.get("explanation") or "")).strip()
     support = sorted({int(n) for n in generated.get("support", []) if str(n).isdigit()})
-    return title, explanation, support
+    return title, editor.punctuate(explanation), support
 
 
 def grounded_explanation(candidate: dict) -> tuple[str, str, dict, str]:
@@ -471,22 +464,7 @@ def grounded_explanation(candidate: dict) -> tuple[str, str, dict, str]:
     source_text, by_n = _source_lines(candidate["members"])
     if not _gateway_key() or not source_text:
         return fallback, "facts", {"supported": False, "reason": "generator unavailable"}, fallback_title
-    prompt = (
-        "Write the text for an automated public-interest news signal. Use ONLY the "
-        "numbered source snippets below. Two outputs in one JSON object:\n"
-        f'- "title": at most {TITLE_LIMIT} characters, sentence case, no outlet or '
-        "publication names, no trailing punctuation. Name the event directly — what "
-        "happened, where, who is affected — so a reader who sees only the title knows "
-        "what the story is. No angle, no reaction framing, and only claims the "
-        "explanation also makes.\n"
-        f'- "explanation": one or two plain-language sentences, at most '
-        f"{EXPLANATION_LIMIT} characters total. State what happened, then why it "
-        "matters only when that consequence is explicitly stated by a source.\n"
-        "Do not predict, recommend, infer market effects, add causality, or add any "
-        "fact or number absent from the snippets. Neutral language only.\n\n"
-        'Output ONLY JSON: {"title":"...","explanation":"...","support":[1,2]}\n\n'
-        "Sources:\n" + source_text
-    )
+    prompt = editor.event_prompt(source_text, TITLE_LIMIT, EXPLANATION_LIMIT)
     try:
         try:
             title, explanation, support = _draft_fields(_gateway_call(prompt))
@@ -519,7 +497,8 @@ def grounded_explanation(candidate: dict) -> tuple[str, str, dict, str]:
                 "highlights, signals, sets up). Do not compare or rank against other "
                 "events. Only use a number if it appears verbatim in a source and is "
                 "restated the same way. Never write about markets, investors, or advice. "
-                "Write one or two complete sentences that name the subject explicitly — "
+                f"Write one or two complete sentences, at most {EXPLANATION_LIMIT} characters "
+                "in total, that name the subject explicitly — "
                 "never begin a sentence with He, She, It, They, His, Her, or Their, and "
                 "never leave a reader needing the original headline for context.\n"
                 f"Rejected because: {rejected}\n\n"
@@ -562,6 +541,7 @@ def grounded_explanation(candidate: dict) -> tuple[str, str, dict, str]:
         # explanation — the cleaned member headline fills in instead.
         ship_title = title if tok else fallback_title
         verify_prompt = (
+            editor.VERIFY +
             "Determine whether every factual and causal claim in TITLE and EXPLANATION "
             "is directly supported by at least one SOURCE. The title must not state or "
             "imply anything absent from the explanation. Reject implications, "
@@ -792,7 +772,9 @@ def queue_candidates(dry_run: bool = False) -> tuple[int, int]:
         verdict = None
         if not shadow_done(candidate["cluster_id"]) and count_shadow_today() < SHADOW_DAILY_CAP:
             try:
-                verdict = shadow_verdict(candidate)
+                # Check the copy that would be posted, not the cluster headline.
+                verdict = shadow_verdict(
+                    dict(candidate, title=social_title, explanation=explanation))
             except Exception as exc:
                 LOG.warning("shadow verdict failed for %s: %s", candidate["cluster_id"], exc)
         auto = mode == "auto" and _auto_ok(candidate, kind, grounding, verdict)
@@ -804,7 +786,12 @@ def queue_candidates(dry_run: bool = False) -> tuple[int, int]:
             "status": "approved" if auto else "pending",
             "expires_at": (_utcnow() + timedelta(hours=6)).strftime("%Y-%m-%d %H:%M:%S"),
         })
-        candidate["post_text"] = build_post_text(candidate, explanation)
+        try:
+            candidate["post_text"] = build_post_text(candidate, explanation)
+        except ValueError as exc:
+            # Still queued for a person to rewrite; nothing clipped is stored.
+            LOG.info("no post preview for %s: %s", candidate["cluster_id"], exc)
+            candidate["post_text"], candidate["status"] = "", "pending"
         if dry_run:
             LOG.info("dry-run candidate %s [%s]: %s",
                      candidate["cluster_id"], candidate["status"], candidate["post_text"])
@@ -844,12 +831,14 @@ def _bsky_session(creds: dict[str, str]) -> dict:
     )
 
 
-def _upload_blob(access_jwt: str, image_path: Path) -> dict | None:
-    if not image_path.exists():
-        return None
+def _upload_blob(access_jwt: str, image: Path | bytes) -> dict | None:
+    if isinstance(image, Path):
+        if not image.exists():
+            return None
+        image = image.read_bytes()
     req = urllib.request.Request(
         f"{BSKY_SERVICE}/xrpc/com.atproto.repo.uploadBlob",
-        data=image_path.read_bytes(),
+        data=image,
         headers={"Content-Type": "image/png", "Authorization": f"Bearer {access_jwt}"},
     )
     try:
@@ -861,11 +850,11 @@ def _upload_blob(access_jwt: str, image_path: Path) -> dict | None:
 
 
 def _link_facet(text: str, url: str) -> dict:
-    start = text.index(url)
+    start = text.rindex(LINK_LABEL)
     return {
         "index": {
             "byteStart": len(text[:start].encode("utf-8")),
-            "byteEnd": len(text[: start + len(url)].encode("utf-8")),
+            "byteEnd": len(text.encode("utf-8")),
         },
         "features": [{"$type": "app.bsky.richtext.facet#link", "uri": url}],
     }
@@ -896,12 +885,8 @@ def _tid_for(cluster_id: str, created_at: str) -> str:
 
 
 def _card_description(candidate: dict) -> str:
-    return _trim_words(
-        f"{candidate['source_count']} sources · "
-        f"{_span_label(float(candidate['coverage_span_hours']))}. "
-        f"{candidate.get('explanation') or ''}",
-        300,
-    )
+    return (f"Coverage from {candidate['source_count']} outlets · Reporting spans "
+            f"{_span_label(float(candidate['coverage_span_hours']))}")
 
 
 def publish_candidate(candidate: dict) -> tuple[str, str | None]:
@@ -924,7 +909,8 @@ def publish_candidate(candidate: dict) -> tuple[str, str | None]:
             "description": _card_description(candidate),
         },
     }
-    blob = _upload_blob(access, REPO / "dashboard" / "static" / "og-card.png")
+    card = social_card.render_card(candidate.get("topic_name") or "GDELT Monitor", candidate["title"])
+    blob = _upload_blob(access, card or REPO / "dashboard" / "static" / "og-card.png")
     if blob:
         external["external"]["thumb"] = blob
     record = {
@@ -998,6 +984,13 @@ def publish_one(dry_run: bool = False) -> int:
                 topic_counts.get(candidate["topic_id"], 0) >= cap:
             skipped.append(candidate["topic_id"])
             continue
+        # Approvals made under the old format may hold clipped or detached copy.
+        body = (candidate.get("explanation") or factual_explanation(candidate["title"])).strip()
+        try:
+            build_post_text(candidate, body)
+        except ValueError as exc:
+            LOG.info("publish skipped %s: %s", candidate["cluster_id"], exc)
+            continue
         if dry_run:
             LOG.info("dry-run would publish %s (%s)",
                      candidate["cluster_id"], candidate["topic_id"])
@@ -1011,8 +1004,8 @@ def publish_one(dry_run: bool = False) -> int:
         except Exception as exc:
             mark_publish_error(candidate["cluster_id"], str(exc))
             raise
-    LOG.info("publish skipped: all %d approved candidates are at their per-topic cap (%s)",
-             len(queue), ", ".join(sorted(set(skipped))))
+    LOG.info("publish skipped: none of %d approved candidates is publishable (at topic cap: %s)",
+             len(queue), ", ".join(sorted(set(skipped))) or "none")
     return 0
 
 

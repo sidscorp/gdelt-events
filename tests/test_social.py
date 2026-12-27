@@ -55,19 +55,72 @@ def _candidate(now=None):
 def test_post_format_is_bounded_and_link_facet_uses_utf8_bytes(social_modules):
     _, publisher, _ = social_modules
     candidate = _candidate()
-    explanation = "Équipes report a disruption. " + ("Evidence remains limited. " * 20)
-    text = publisher.build_post_text(candidate, explanation)
-    assert len(text) <= publisher.POST_LIMIT
-    assert text.endswith(candidate["event_url"])
-    assert text.startswith("4 sources · 2h\n\n")
-    assert "CYBERSECURITY" not in text
+    text = publisher.build_post_text(candidate, "Équipes report a disruption at three hospitals.")
+    assert text == ("Équipes report a disruption at three hospitals.\n\n"
+                    "4 outlets · Sources & timeline →")
+    assert len(text) <= publisher.POST_LIMIT and candidate["event_url"] not in text
+    # Oversized copy is refused, never clipped.
+    with pytest.raises(ValueError):
+        publisher.build_post_text(candidate, "Évidence remains limited. " * 20)
     description = publisher._card_description(candidate)
-    assert description.startswith("4 sources · 2h. ")
-    assert "Cybersecurity" not in description
+    assert description == "Coverage from 4 outlets · Reporting spans 2h"
     facet = publisher._link_facet(text, candidate["event_url"])
-    prefix = text[: text.index(candidate["event_url"])]
-    assert facet["index"]["byteStart"] == len(prefix.encode("utf-8"))
-    assert facet["index"]["byteEnd"] == len(text.encode("utf-8"))
+    raw = text.encode("utf-8")
+    assert raw[facet["index"]["byteStart"]:facet["index"]["byteEnd"]].decode() == "Sources & timeline →"
+    assert facet["index"]["byteEnd"] == len(raw)
+    assert facet["features"][0]["uri"] == candidate["event_url"]
+
+
+def test_the_shadow_check_reads_the_copy_that_would_be_posted(social_modules, monkeypatch):
+    _, publisher, _ = social_modules
+    candidate = _candidate()
+    seen = []
+    draft = "Hospitals confirmed that one ransomware incident disrupted three sites."
+    monkeypatch.setattr(publisher, "scan_candidates", lambda: [candidate])
+    monkeypatch.setattr(publisher, "grounded_explanation",
+                        lambda c: (draft, "generated", {"supported": True}, "Ransomware hits hospitals"))
+    monkeypatch.setattr(publisher, "shadow_verdict",
+                        lambda c: seen.append((c["title"], c["explanation"]))
+                        or {"post": True, "reason": "ok", "search_hits": 0})
+    assert publisher.queue_candidates(dry_run=True) == (1, 1)
+    assert seen == [("Ransomware hits hospitals", draft)]
+
+
+def test_copy_too_long_to_post_is_queued_without_a_preview(social_modules, monkeypatch):
+    store, publisher, _ = social_modules
+    candidate = _candidate()
+    monkeypatch.setattr(publisher, "scan_candidates", lambda: [candidate])
+    monkeypatch.setattr(publisher, "grounded_explanation",
+                        lambda c: ("Clipped facts…", "facts", {"supported": False}, c["title"]))
+    monkeypatch.setattr(publisher, "shadow_verdict", lambda c: None)
+    assert publisher.queue_candidates() == (1, 1)
+    with store.get_social_db() as con:
+        row = con.execute("SELECT status, post_text FROM social_candidates").fetchone()
+    assert tuple(row) == ("pending", "")
+
+
+def test_an_unsafe_old_approval_is_passed_over(social_modules, monkeypatch):
+    _, publisher, _ = social_modules
+    bad = dict(_candidate(), cluster_id="old", explanation="They reported a clipped…", reviewed_by=1)
+    good = dict(_candidate(), cluster_id="new", reviewed_by=1)
+    sent = []
+    monkeypatch.setattr(publisher, "approved_queue", lambda limit: [bad, good])
+    monkeypatch.setattr(publisher, "publish_candidate",
+                        lambda c: sent.append(c["cluster_id"]) or ("at://x", "cid"))
+    monkeypatch.setattr(publisher, "mark_published", lambda *a: None)
+    assert publisher.publish_one() == 1
+    assert sent == ["new"]
+
+
+def test_a_number_must_appear_whole_in_the_reporting_itself(social_modules):
+    _, publisher, _ = social_modules
+    draft = "Officials confirmed 3 hospitals were disrupted by the outage."
+    for sources in ("1. [ap] Outage disrupts 30 hospitals.", "3. [ap] Outage disrupts hospitals."):
+        assert not publisher._deterministic_grounding(draft, sources)[0]
+    assert publisher._deterministic_grounding(draft, "1. [ap] Hospitals disrupted by outage: 3.")[0]
+    assert publisher._deterministic_grounding(
+        "Officials confirmed the outage disrupted hospitals numbering 3.",
+        "1. [ap] Outage disrupts 3, officials say.")[0]
 
 
 def test_publication_caps_are_six_total_and_two_per_topic(social_modules):

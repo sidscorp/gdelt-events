@@ -495,6 +495,22 @@ def _source_freshness(url):
     return evaluate_source_freshness(url)
 
 
+THIN_POOL = 5           # this few current candidates and older reporting is offered too
+EARLIER_MAX = 16
+
+
+def _earlier_candidates(events, fresh, now):
+    """Distinct reports last seen 24 to 72 hours ago, marked as background only."""
+    newest, oldest = now - timedelta(hours=NOW_WINDOW_H), now - timedelta(hours=NOW_WIDENED_H)
+    earlier = []
+    for event in events:
+        seen = _ts_dt(event.get("latest_seen"))
+        if (len(earlier) < EARLIER_MAX and seen and oldest <= seen < newest
+                and not any(now_integrity.same_event(event, other) for other in fresh + earlier)):
+            earlier.append(dict(event, _earlier_only=True))
+    return earlier
+
+
 def _generate_now(view_id, trigger):
     """Generate one Now briefing through the evidence-first pipeline.
 
@@ -521,6 +537,8 @@ def _generate_now(view_id, trigger):
         windowed = [e for e in events
                     if widened_cutoff <= (_ts_dt(e.get("latest_seen")) or datetime.min)
                     <= candidate_observed_at]
+    elif len(windowed) <= THIN_POOL and not fulltext_fetch.enabled():
+        windowed = windowed + _earlier_candidates(events, windowed, candidate_observed_at)
     for i, e in enumerate(windowed):
         e["n"] = i + 1
     # Stories the page has been keeping in view were seen too. They only mark repeats:
@@ -578,7 +596,9 @@ def _generate_now(view_id, trigger):
                          "title": v.get("title")})
     gate_rejected = (list(pmeta.get("freshness_rejected") or [])
                      + list(pmeta.get("gate_rejections") or []))
-    explained = {r.get("n") for r in gate_rejected}
+    # Approved and set aside for the page is not a rejection.
+    explained = {r.get("n") for r in gate_rejected} | {
+        n for field in ("earlier_ids", "context_ids", "supporting_ids") for n in pmeta.get(field) or []}
     for v in pmeta.get("verdicts") or []:
         if v.get("include") and v["n"] not in chosen and v["n"] not in explained:
             status = pmeta.get("fulltext", {}).get(str(v["n"]), {}).get("status")
@@ -610,6 +630,7 @@ def _generate_now(view_id, trigger):
         "change_rejections": pmeta.get("change_rejections") or [],
         "selection_reused": bool(pmeta.get("selection_reused")),
         "selection_review": pmeta.get("selection_review"),
+        "impact_review": pmeta.get("impact_review"),
         "gate_rejections": pmeta.get("gate_rejections") or [],
         # Legacy keys the template/freshness line still reads, mapped onto the
         # server's labels so nothing in the UI has to change yet.
@@ -665,6 +686,8 @@ def _generate_now(view_id, trigger):
     meta["context_ids"] = pmeta.get("context_ids") or []
     meta["supporting_ids"] = pmeta.get("supporting_ids") or []
     meta["editorial_memory"] = pmeta.get("editorial_memory") or {}
+    meta["earlier_ids"] = pmeta.get("earlier_ids") or []
+    meta["earlier_searched"] = bool(pmeta.get("earlier_searched"))
     meta["disqualified_ids"] = (list(pmeta.get("disqualified_ids") or [])
                                 + [r.get("n") for r in pmeta.get("freshness_rejected") or []])
     meta["fulltext_mode"] = fulltext_fetch.enabled()

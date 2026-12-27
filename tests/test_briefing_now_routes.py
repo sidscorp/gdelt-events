@@ -262,12 +262,14 @@ def test_candidates_quiet_before_the_window_are_dropped(users_db, client, monkey
     seen = {}
 
     def fake_generate(ev, *a, **k):
-        seen["count"] = len(ev)
+        seen["count"] = len([e for e in ev if not e.get("_earlier_only")])
+        seen["earlier"] = [e["n"] for e in ev if e.get("_earlier_only")]
         return pipeline_result(ev)
 
     monkeypatch.setattr(route.briefing_evidence, "generate", fake_generate)
     client.post("/api/now?prewarm=1", headers=worker_headers(monkeypatch))
-    assert seen["count"] == 1
+    # The older one is not current; a thin feed offers it as background only.
+    assert seen == {"count": 1, "earlier": [2]}
 
 
 def test_pipeline_failure_keeps_the_previous_text(users_db, client, monkeypatch):

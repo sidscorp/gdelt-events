@@ -209,6 +209,8 @@ def selection_prompt(candidates, view_name, view_desc, hours):
         age = _seen_age(c.get("first_seen"), now) or "unknown"
         desc = (c.get("description") or "").strip()
         thin = "  [HEADLINE ONLY - no description]" if len(desc) < 40 else ""
+        if c.get("_earlier_only"):
+            thin += "  [EARLIER ONLY - older than the window]"
         rows.append(
             f"{c['n']}. [{c.get('n_sources') or 1} source(s), first seen {age}]{thin} "
             f"{c.get('title')}\n   {desc[:200]}"
@@ -244,7 +246,11 @@ def selection_prompt(candidates, view_name, view_desc, hours):
         "Return ONLY a JSON array:\n"
         '[{"id": <int>, "include": true|false, "priority": <1 = lead>, '
         '"reason": "<10 words max>"}]\n\n'
-        "CANDIDATES:\n" + "\n".join(rows)
+        + ("EARLIER ONLY rows are background from the last 72 hours: never new. Choose every "
+           "qualifying current story first; earlier ones, including regulatory decisions and "
+           "changes, may be added only as background.\n\n"
+           if any(c.get("_earlier_only") for c in candidates) else "")
+        + "CANDIDATES:\n" + "\n".join(rows)
     )
 
 
@@ -274,7 +280,8 @@ def decision_key(event, view_name, view_desc, hours):
                 for m in (event.get("new_coverage") or []) + (event.get("latest_coverage") or [])}
     evidence = {k: event.get(k) for k in ("title", "description", "link", "url", "cluster_id", "outlet",
                                           "n_sources", "first_seen", "latest_seen")}
-    payload = json.dumps([1, view_name, view_desc, hours, evidence, sorted(map(list, coverage), key=repr)],
+    evidence["earlier_only"] = bool(event.get("_earlier_only"))
+    payload = json.dumps([2, view_name, view_desc, hours, evidence, sorted(map(list, coverage), key=repr)],
                          sort_keys=True, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -292,8 +299,18 @@ _ACTIONS = frozenset("""
 approve approves approved announce announces announced warn warns warned reject rejects rejected
 sign signs signed challenge challenges challenged ban bans banned order orders ordered file files
 filed propose proposes proposed threaten threatens threatened impose imposes imposed clear clears
-cleared
+cleared expand expands expanded unveil unveils unveiled invest invests invested release releases
+released issue issues issued reopen reopens reopened lose loses lost cut cuts raise raises raised
+close closes closed halt halts halted launch launches launched suspend suspends suspended pass
+passes passed enact enacts enacted recall recalls recalled fine fines fined sue sues sued block
+blocks blocked acquire acquires acquired declare declares declared
 """.split())
+# Market talk and look-backs are not something that happened to anyone.
+_NOT_EVIDENCE = frozenset("""
+stock stocks shares analyst analysts forecast forecasts predict predicts predicted retrospective
+listing valuation
+""".split())
+_ATTRIBUTED = frozenset("says said claims claimed according alleges alleged".split())
 _UNSETTLED = frozenset("""
 may might could would should will shall can if whether expected expects likely unlikely possible
 possibly reportedly allegedly plans plan planning considering considers weighs seeks not no never
@@ -306,20 +323,90 @@ def supported_action(event, quote):
     def words(text):
         return re.findall(r"\w+", re.sub(r"n[’']t\b", " not", str(text or "").casefold()))
 
+    def flat(text):
+        return " ".join(str(text or "").split()).casefold()
+
     wanted = words(quote) if isinstance(quote, str) else []
-    if len(wanted) < 5 or not any(w in _ACTIONS for w in wanted[1:]) or wanted[0] in _ACTIONS:
+    acts = [i for i, w in enumerate(wanted) if w in _ACTIONS
+            or w in ("take", "takes", "took") and wanted[i + 1:i + 2] == ["effect"]]
+    # The actor comes first: a clause opening on its verb says nobody did anything.
+    if not 5 <= len(wanted) <= 45 or not acts or acts[0] == 0:
         return False
+    exact = flat(quote).strip(" .\"“”'")
     for text in (event.get("title"), event.get("description")):
         for sentence in re.split(r"(?<=[.!?])\s+", str(text or "")):
             said = words(sentence)
-            if (any(said[i:i + len(wanted)] == wanted for i in range(len(said) - len(wanted) + 1))
-                    and not set(said) & _UNSETTLED and not sentence.rstrip().endswith("?")):
+            if (exact in flat(sentence)
+                    and any(said[i:i + len(wanted)] == wanted for i in range(len(said) - len(wanted) + 1))
+                    and not set(said) & (_UNSETTLED | _NOT_EVIDENCE)
+                    # A claim may not be quoted without whoever is making it.
+                    and set(said) & _ATTRIBUTED <= set(wanted)
+                    and not sentence.rstrip().endswith("?")):
                 return True
     return False
 
 
+def impact_review_prompt(stories):
+    blocks = "\n\n".join(
+        f"STORY {c['n']}\nHEADLINE: {c.get('title')}\nDESCRIPTION: {c.get('description') or ''}"
+        for c in stories)
+    return (
+        "You check whether a report states something concrete that happened. For each story copy, "
+        "word for word, one self-contained clause of 5 to 45 words from its headline or description "
+        "that names who acted and a concrete action, change, warning, documented effect or measured "
+        "outcome. Keep any attribution. Announced plans are not enacted actions; speculation, "
+        "forecasts, commentary, share-price talk and year-end retrospectives do not count. If there "
+        "is no such clause, use \"\".\n\n"
+        "Return ONLY a JSON array: [{\"id\": <int>, \"quote\": \"<exact words or empty>\"}]\n\n" + blocks)
+
+
+def parse_impact_review(raw, stories):
+    """{id: quote} for quotes that really are in that story. Anything doubtful is ignored."""
+    items = _json_payload(raw)
+    if not isinstance(items, list):
+        raise PipelineError("impact review returned no array")
+    by_n = {c["n"]: c for c in stories}
+    ids = [i.get("id") for i in items if isinstance(i, dict) and type(i.get("id")) is int]
+    return {i["id"]: i["quote"].strip() for i in items
+            if isinstance(i, dict) and type(i.get("id")) is int and i["id"] in by_n
+            and ids.count(i["id"]) == 1 and supported_action(by_n[i["id"]], i.get("quote"))}
+
+
 def _no_impact(impact):
     return impact is None or impact.lower().strip(" .") in ("", "none", "n/a", "null")
+
+
+def _wide_enough(judged, world):
+    return (not world or judged["reach"] in ("national", "international")
+            or judged["reach"] == "sector" and judged["salience"] >= GLOBAL_SECTOR_SALIENCE)
+
+
+def _review_impacts(selected, evidence, events, known, world, use_fulltext, meta, call):
+    """One extra look, when a large pool is left nearly empty for want of a stated impact.
+
+    It can only supply an exact source clause as the impact. Returns the ids it could not judge.
+    """
+    if use_fulltext or len(events) < SPARSE_POOL:
+        return set()
+    strong = [c for c in selected if evidence[c["n"]]["relevance"] == "direct"
+              and evidence[c["n"]]["salience"] >= SALIENCE_FLOOR
+              and _wide_enough(evidence[c["n"]], world) and not c.get("_undated")]
+    viable = [c for c in strong if not _no_impact(evidence[c["n"]]["impact"])]
+    stories = [c for c in strong if _no_impact(evidence[c["n"]]["impact"])
+               and not c.get("_earlier_only") and c["n"] not in known][:10]
+    if len(viable) > SPARSE_PICKS or not stories:
+        return set()
+    attempted = [c["n"] for c in stories]
+    try:
+        quotes = parse_impact_review(
+            call("impact_review", impact_review_prompt(stories), 2200, 0.1), stories)
+    except Exception:            # optional: the first answers stand
+        meta["impact_review"] = {"attempted": attempted, "accepted": [], "usable": False}
+        return set(attempted)
+    for n, quote in quotes.items():
+        evidence[n]["impact"] = quote
+    meta["impact_review"] = {"attempted": attempted, "accepted": sorted(quotes), "usable": True}
+    return set()
 
 
 def parse_selection(raw, candidates, *, strict=False):
@@ -401,6 +488,8 @@ def consolidation_prompt(selected, previous, previous_at, now=None, *, view_name
             f"STORY {c['n']}  [{c.get('n_sources') or 1} source(s), first seen {fs_label}]",
             f"  REPRESENTATIVE: {c.get('title')} — {(c.get('description') or '')[:400]}",
         ]
+        if c.get("_earlier_only"):
+            lines.insert(1, "  EARLIER ONLY: background older than the window; material_change is null.")
         if c.get("bodies"):
             blocks.append("\n".join(lines) + fulltext_fetch.prompt_block(c))
             continue
@@ -1602,6 +1691,8 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
 
     if gated:
         meta["gate_rejections"], meta["change_rejections"] = [], []
+        # Recorded up front: a run that picks nothing still searched the older reporting.
+        meta["earlier_searched"] = any(c.get("_earlier_only") for c in events)
         if not events:
             meta.update(n_candidates=0, verdicts=[])
             return _quiet_result(view_name, hours, window_start, meta, {})
@@ -1698,7 +1789,12 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
             freshness = None
             if not selected:
                 raise PipelineError("every selected story failed the source-freshness check")
-        unique = now_integrity.dedupe(selected)
+        # Current reports first, so a copy never displaces one.
+        selected = sorted(selected, key=lambda c: bool(c.get("_earlier_only")))
+        unique = []
+        for c in selected:
+            if not any(now_integrity.edition_copy(c, other) for other in unique):
+                unique.append(c)
         kept = {c["n"] for c in unique}
         meta["gate_rejections"] += [_rejection(c, "same event as another selected story")
                                     for c in selected if c["n"] not in kept]
@@ -1709,18 +1805,37 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
     prompt_con = consolidation_prompt(selected, previous, previous_at, now=now,
                                       view_name=view_name, view_desc=view_desc)
     evidence, missing = parse_evidence(_call("consolidation", prompt_con, 9000, 0.1), selected)
-    if missing:
+    unfilled = []
+    if gated and len(events) >= SPARSE_POOL:
+        required = ["relevance", "impact"] + (["reach"] if _is_global(view_name) else [])
+        unfilled = sorted(c["n"] for c in selected if c["n"] in evidence
+                          and "relevance" not in known.get(c["n"], {})
+                          and any(evidence[c["n"]][k] is None for k in required))
+    if missing or unfilled:
         # One bounded correction, same principle as the writer: name the gap,
         # do not silently accept a thinner briefing.
-        prompt_fix = (prompt_con
-                      + "\n\nINCOMPLETE: these stories came back with no facts: "
-                      + ", ".join(map(str, missing))
-                      + ". Return the complete JSON array again with at least one fact for "
-                        "every story. If a story genuinely states nothing factual, say so in "
-                        "its facts as a single 'single source' item.")
+        prompt_fix = prompt_con
+        if missing:
+            prompt_fix += ("\n\nINCOMPLETE: these stories came back with no facts: "
+                           + ", ".join(map(str, missing))
+                           + ". Return the complete JSON array again with at least one fact for "
+                             "every story. If a story genuinely states nothing factual, say so in "
+                             "its facts as a single 'single source' item.")
+        if unfilled:
+            prompt_fix += ("\n\nMISSING FIELDS: these stories lack relevance, impact or reach: "
+                           + ", ".join(map(str, unfilled))
+                           + ". Return the complete JSON array again with every required field. impact "
+                             "may be an empty string; relevance and reach must be one of their values.")
         retry_evidence, _ = parse_evidence(
             _call("consolidation_fix", prompt_fix, 9000, 0.1), selected)
-        evidence.update(retry_evidence)
+        for n, again in retry_evidence.items():
+            if n not in evidence:
+                evidence[n] = again
+                continue
+            # A valid first answer stands; only what was missing is filled.
+            for field in ("relevance", "impact", "reach"):
+                if evidence[n][field] is None:
+                    evidence[n][field] = again[field]
         # Recompute against the MERGED evidence: the correction reply is allowed
         # to cover only the stories it was asked to fix.
         still_missing = sorted(c["n"] for c in selected
@@ -1754,9 +1869,6 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
             if (not world and not use_fulltext and judged["relevance"] == "direct"
                     and _no_impact(judged["impact"]) and supported_action(c, judged["action_quote"])):
                 judged["impact"] = judged["action_quote"].strip()
-            if (entry is not None and judged["relevance"] is not None and judged["impact"] is not None
-                    and (not world or judged["reach"] is not None)):
-                entry.update({k: judged[k] for k in _DECISION_FIELDS})
         # Judged off this feed; earlier editions' copies of these are not to be carried either.
         meta["disqualified_ids"] = []
         unjudged = [c["n"] for c in selected
@@ -1764,6 +1876,16 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
                     or world and evidence[c["n"]]["reach"] is None]
         if unjudged:
             raise PipelineError(f"no usable relevance judgement for stories {unjudged}")
+        unresolved = _review_impacts(selected, evidence, events, known, world, use_fulltext, meta, _call)
+        for c in selected:
+            judged, entry = evidence[c["n"]], memory.get(keys.get(c["n"]))
+            if entry is None:
+                continue
+            if c["n"] in unresolved:
+                memory.pop(keys[c["n"]])       # not judged, so ask again next time
+            elif judged["relevance"] is not None and judged["impact"] is not None and (
+                    not world or judged["reach"] is not None):
+                entry.update({k: judged[k] for k in _DECISION_FIELDS})
         relevant = []
         for c in selected:
             kept_so_far = len(relevant)
@@ -1816,6 +1938,23 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         selected = kept
     selected = sort_by_salience(selected, evidence)
     if gated:
+        # Background older than the window never reaches new, changed or the writer.
+        older = [c for c in selected if c.get("_earlier_only")]
+        selected = [c for c in selected if not c.get("_earlier_only")]
+        numbered = prior_items[:len(previous or [])]
+        listed = []
+        for c in older:
+            evidence[c["n"]].update(material_change=None, change_url=None)
+            reports = [c] + [copy for target, copy in copies if target == c["n"]]
+            told = any(now_integrity.same_event(r, item) for r in reports for item in prior_items)
+            n = evidence[c["n"]]["prior_story"]
+            told = told or bool(n and 0 < n <= len(numbered) and now_integrity.recalls(c, numbered[n - 1]))
+            if told or c.get("_undated") or not (c.get("link") or c.get("url")):
+                meta["gate_rejections"].append(_rejection(c, "earlier report already briefed or undated"))
+            elif len(listed) < 3:
+                listed.append(c["n"])
+        meta["earlier_ids"] = listed
+        copies = [(target, copy) for target, copy in copies if target not in {c["n"] for c in older}]
         prompts = {"selection": prompt_sel, "consolidation": prompt_con}
         for c in selected:
             why = now_integrity.gate(c, evidence[c["n"]], prior_items, baseline, now)

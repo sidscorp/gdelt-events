@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT))
 
 import briefing_evidence as be  # noqa: E402
+import now_integrity as ni  # noqa: E402
 import rolling_now as rn  # noqa: E402
 from routes import api_briefing as route  # noqa: E402
 from test_briefing_now_routes import client, users_db  # noqa: E402, F401
@@ -565,3 +566,228 @@ def test_large_calls_get_longer_to_answer(monkeypatch, tokens, timeout):
     monkeypatch.setattr(route, "_chat", lambda prompt, **kw: seen.update(kw) or ("", {}))
     route._evidence_chat("p", tokens, 0.1)
     assert seen["timeout"] == timeout and seen["max_tokens"] == tokens
+
+
+# --- thin feeds: earlier reporting beside current ----------------------------
+
+def older(key, title, hours=40, **extra):
+    return story(key, title, hours=hours, first=hours + 1, **extra)
+
+
+WEAK = story("fresh", "Ferry service resumes across the eastern strait")
+RULING = "Regulator approves a new infusion pump for home use"
+
+
+def test_a_thin_day_lists_earlier_reporting_under_its_own_date(run):
+    events = [WEAK, older("old", RULING), older("edge", "Paper mill announces closure of its second line", 23),
+              older("stale", "Library reopens after a long roof replacement project", 73),
+              story("future", "Council approves a new night bus route downtown", hours=-3, first=1),
+              older("copy", RULING)]
+    response, calls, row = run(
+        events, picks(1, 2, 3), [fact(1), fact(2), fact(3, change="Regulator approves the pump")],
+        writer(item(1, "Ferry resumes")))
+    assert row, response.json
+    briefing, meta, sources, _ = row
+    assert len(calls) == 3 and calls[0].count("EARLIER ONLY -") == 1 and "never new" in calls[0]
+    assert "EARLIER ONLY: background" in calls[1] and RULING not in calls[2]
+    assert "night bus" not in calls[0] and "Library" not in calls[0]
+    main, earlier = briefing.split("**Earlier coverage · last 72 hours**")
+    # Just inside 24 hours is current, not earlier: no longer new, so kept in focus.
+    assert "Ferry resumes" in main and RULING not in main and "Paper mill" not in earlier
+    seen = datetime.strptime(str(events[1]["latest_seen"]), "%Y%m%d%H%M%S")
+    assert f"- {RULING} — Wire · Last seen {seen:%b} {seen.day}, {seen:%H:%M} UTC [3]" in earlier
+    assert sources[2]["earlier"] and not sources[2]["chosen"] and sources[2]["new_fact"] is None
+    assert response.json["article_count"] == 2 and "What changed" not in briefing
+    assert all(r["n"] != 3 for r in meta["editor_selection"]["rejected"])
+    assert all(RULING not in str(x) for x in meta["recent_publications"] + meta["rolling_stories"])
+
+
+def test_six_current_reports_or_none_leave_the_window_alone(run):
+    events = harbor_events(6) + [older("old", RULING)]
+    _, calls, (_, meta, _, _) = run(events, picks(1), [fact(1)], writer(item(1, "Ferry notice")))
+    assert "EARLIER ONLY" not in calls[0] and not meta["earlier_searched"]
+    _, calls, (briefing, meta, _, _) = run([older("o2", RULING)], picks(1), [fact(1)])
+    assert meta["widened"] and "EARLIER ONLY" not in calls[0]
+
+
+def test_an_already_briefed_repeat_stays_in_focus_beside_earlier_reporting(run):
+    run([WEAK], picks(1), [fact(1)], writer(item(1, "Ferry resumes")))
+    _, _, (briefing, meta, sources, _) = run(
+        [dict(WEAK, description="Ferry crews confirmed the timetable."), older("old", RULING)],
+        picks(1, 2), [fact(1), fact(2)])
+    assert briefing.index("Ferry resumes") < briefing.index("**Earlier coverage") < briefing.index(RULING)
+    assert "[NEW]" not in briefing and meta["context_only"] and meta["earlier"] == 1
+    assert [s["section"] for s in sources if s["chosen"]] == ["ONGOING"]
+
+
+def test_earlier_alone_has_a_clear_heading_and_an_empty_search_says_so(run):
+    _, _, (briefing, meta, sources, _) = run(
+        [WEAK, older("old", RULING)], picks(1, 2), [fact(1, relevance="background"), fact(2)])
+    assert "This earlier reporting from the last 72 hours may still be useful." in briefing
+    assert "No significant" not in briefing and not any(s["chosen"] for s in sources)
+    with sqlite3.connect(run.path) as con:
+        con.execute("DELETE FROM briefing_cache")
+        con.execute("DELETE FROM briefing_history")
+    _, _, (briefing, meta, _, _) = run(
+        [WEAK, older("old", RULING)], picks(1, 2), [fact(1, relevance="background"), fact(2, salience=2)])
+    assert meta["quiet"] and "last 72 hours was also checked; nothing earlier qualified" in briefing
+
+
+def test_the_decision_key_knows_earlier_reporting():
+    event = older("old", RULING)
+    assert be.decision_key(event, "v", "", 24) != be.decision_key(dict(event, _earlier_only=True), "v", "", 24)
+
+
+# --- one extra look at missing impact ----------------------------------------
+
+EXPANDED = "The port operator expanded its night ferry service on Friday"
+
+
+def large(title=EXPANDED):
+    return [story("a", title)] + harbor_events(21)
+
+
+def test_a_literal_clause_can_supply_a_missing_impact(run):
+    consolidation = [fact(1, impact=""), fact(2, impact="", salience=2)]
+    reply = [{"id": 1, "quote": EXPANDED}, {"id": 2, "quote": "made up"}, {"id": 99, "quote": EXPANDED}]
+    events = large()
+    _, calls, (_, meta, sources, _) = run(events, picks(1, 2), [consolidation], writer(item(1, "Ferry expands")),
+                                          review=reply)
+    assert meta["impact_review"] == {"attempted": [1], "accepted": [1], "usable": True}
+    assert EXPANDED in calls[-2] and "HEADLINE: " + EXPANDED in calls[-2]
+    assert [s["impact"] for s in sources if s["chosen"]] == [EXPANDED]
+    stored = [d for d in meta["editorial_memory"].values() if d.get("impact") == EXPANDED]
+    assert len(stored) == 1
+
+
+@pytest.mark.parametrize("reply", [
+    "not json", {"id": 1, "quote": EXPANDED}, [{"id": 1, "quote": "The port operator greatly expanded its ferry fleet"}],
+    [{"id": 1, "quote": EXPANDED}, {"id": 1, "quote": EXPANDED}], [{"id": "1", "quote": EXPANDED}],
+], ids=["not json", "not an array", "invented", "duplicate", "string id"])
+def test_a_doubtful_impact_reply_changes_nothing(run, reply):
+    _, _, (_, meta, sources, _) = run(large(), picks(1), [fact(1, impact="")], review=reply)
+    assert meta["quiet"] and not any(s["chosen"] for s in sources)
+    assert meta["impact_review"]["accepted"] == [] and meta["editor_selection"]["rejected"]
+
+
+@pytest.mark.parametrize("text", [
+    "The port operator may have expanded its night ferry service",
+    "Analysts said the port operator expanded its night ferry service",
+    "The port operator expanded its stock listing on Friday",
+    "Expanded night ferry service on Friday, the operator",
+    "Did the port operator expanded its night ferry service?",
+    "The port operator expanded",
+])
+def test_speculation_markets_and_fragments_are_not_evidence(text):
+    assert not be.supported_action({"title": text, "description": ""}, text)
+
+
+def test_attribution_cannot_be_trimmed_and_taking_effect_counts():
+    said = "Officials said the port operator expanded its night ferry service"
+    assert not be.supported_action({"title": said}, "the port operator expanded its night ferry service")
+    assert be.supported_action({"title": said}, said)
+    rule = "A new harbour safety rule takes effect on Monday"
+    assert be.supported_action({"title": rule}, rule)
+
+
+def test_a_small_pool_or_enough_stories_gets_no_impact_review(run):
+    _, calls, (_, meta, _, _) = run([story("a", EXPANDED)], picks(1), [fact(1, impact="")])
+    assert len(calls) == 2 and meta["impact_review"] is None
+
+
+def test_missing_fields_are_asked_for_once_without_losing_valid_answers(run):
+    first = [fact(1), {k: v for k, v in fact(2).items() if k != "reach"}]
+    fix = [fact(1, relevance="background"), fact(2)]
+    _, calls, (_, meta, sources, _) = run(
+        large(), picks(1, 2), [first, fix], writer(item(1, "Ferry expands"), item(2, "Ferry notice")))
+    fixes = [c for c in calls if "MISSING FIELDS" in c]
+    assert len(fixes) == 1 and "relevance, impact or reach: 2. Return" in fixes[0]
+    assert sorted(s["n"] for s in sources if s["chosen"]) == [1, 2]
+    run.previous([OLD])
+    response, calls, (briefing, _, _, _) = run(large("The quarry authority posts its notice"), picks(1, 2),
+                                               [first, first])
+    assert response.json["last_attempt_outcome"] == "failed:now_pipeline" and briefing == "## Old\n\nold text"
+
+
+# --- copies inside one edition ------------------------------------------------
+
+IRAQ = [("Iraq deploys security forces on highest alert after militia threatens US embassy",
+         "Baghdad moved troops after Kataib Hezbollah issued a warning to American diplomats."),
+        ("Iraq puts security forces on highest alert after militia threat",
+         "Troops were placed on alert after a warning from Kataib Hezbollah on Friday.")]
+
+
+def report(title, description):
+    return {"title": title, "description": description}
+
+
+def test_a_paraphrase_in_one_edition_is_one_story():
+    assert ni.edition_copy(report(*IRAQ[0]), report(*IRAQ[1]))
+    assert not ni.same_event(report(*IRAQ[0]), report("Another headline entirely", IRAQ[1][1]))
+
+
+@pytest.mark.parametrize(("title", "description"), [
+    ("Iran puts security forces on highest alert after militia threat", IRAQ[1][1]),
+    (IRAQ[1][0], "Troops were placed on alert on Friday."),
+    (IRAQ[1][0].replace("after militia", "after 3 militia"), IRAQ[1][1] + " Some 40 units moved."),
+    ("Iraq plans to put security forces on highest alert after militia threat", IRAQ[1][1]),
+    ("Iraq will not put security forces on highest alert after militia threat", IRAQ[1][1]),
+], ids=["country", "no shared name", "numbers", "proposal", "negation"])
+def test_differences_keep_two_stories(title, description):
+    first = report(IRAQ[0][0], IRAQ[0][1] + " Some 20 units moved.")
+    assert not ni.edition_copy(first, report(title, description))
+
+
+def test_the_writer_sees_a_paraphrased_pair_once(run):
+    events = [dict(story(str(i), title), description=text) for i, (title, text) in enumerate(IRAQ)]
+    _, calls, (_, _, sources, _) = run(events, picks(1, 2), [fact(1)], writer(item(1, "Iraq on alert")))
+    assert "STORY 2" not in calls[1] and [s["n"] for s in sources if s["chosen"]] == [1]
+
+
+def test_a_mixed_pool_with_no_picks_still_says_what_was_searched(run):
+    _, calls, (briefing, meta, sources, _) = run([WEAK, older("old", RULING)], [{"id": 1, "include": False}])
+    assert len(calls) == 1 and meta["quiet"] and meta["earlier_searched"]
+    assert "Reporting from the last 72 hours was also checked; nothing earlier qualified." in briefing
+    assert not any(s["chosen"] for s in sources)
+
+
+# --- extra links that only repeat a story on the page -------------------------
+
+LIVE = [("Iraq deploys security forces on highest alert after militia threatens US embassy",
+         "The latest threat follows an unconfirmed claim by Kataib Hezbollah that it attacked a U.S. "
+         "military installation in Kuwait."),
+        ("Iraq puts security forces on highest alert after militia threat",
+         "Iraq put its security and military forces on the highest alert on Saturday after the Iran-backed "
+         "militia Kataib Hezbollah told people living near the U.S. embassy in Baghdad t")]
+
+
+def test_the_live_pair_is_only_suppressed_as_an_extra_link():
+    first, second = (report(*pair) for pair in LIVE)
+    assert not ni.edition_copy(first, second) and not ni.same_event(first, second)
+    assert ni.redundant_link(first, second) and ni.redundant_link(second, first)
+
+
+@pytest.mark.parametrize(("title", "description"), [
+    (LIVE[1][0].replace("Iraq", "Iran"), LIVE[1][1]),
+    (LIVE[1][0].replace("after militia", "after 3 militia"), LIVE[1][1] + " Some 40 units moved."),
+    (LIVE[1][0], LIVE[1][1] + " Some 40 units moved."),
+    (LIVE[1][0].replace("puts", "will not put"), LIVE[1][1]),
+    (LIVE[1][0], "Troops moved after a warning was issued."),
+], ids=["country", "numbers throughout", "summary numbers", "negation", "no shared name"])
+def test_a_different_story_keeps_its_link(title, description):
+    first = report(LIVE[0][0], LIVE[0][1] + " Some 20 units moved.")
+    assert not ni.redundant_link(first, report(title, description))
+
+
+@pytest.mark.parametrize("field", ["supporting_ids", "earlier_ids"])
+def test_a_repeating_extra_link_is_dropped_from_the_page(field):
+    main = source(1, chosen=True, title=LIVE[0][0], description=LIVE[0][1])
+    extra = source(2, title=LIVE[1][0], description=LIVE[1][1], undated=field == "supporting_ids", hours=30)
+    page, sources, meta = compose([], item(1, LIVE[0][0]), sources=[main, extra], **{field: [2]})
+    assert "Also worth reading" not in page and "Earlier coverage" not in page
+    assert not sources[1].get("supporting") and not sources[1].get("earlier")
+
+
+def test_conflicting_headline_numbers_keep_both_links():
+    first = report(LIVE[0][0].replace("after militia", "after 2 militia"), LIVE[0][1])
+    assert not ni.redundant_link(first, report(LIVE[1][0].replace("after militia", "after 3 militia"), LIVE[1][1]))

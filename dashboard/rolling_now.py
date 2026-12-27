@@ -28,6 +28,8 @@ MATTERS = "**What matters now**"
 CHANGED = "**What changed since the previous briefing**"
 FOCUS = "**Still in focus**"
 ALSO = "**Also worth reading**"
+EARLIER = "**Earlier coverage · last 72 hours**"
+MAX_EARLIER = 3
 
 
 def windows(view_id):
@@ -251,21 +253,26 @@ def _layout(briefing, payload, carried):
     return "\n".join(out) + "\n"
 
 
-def _supporting(sources, meta, overflow, listed):
+def _repeats(source, primary, links):
+    return (any(now_integrity.redundant_link(source, story) for story in primary)
+            or any(now_integrity.edition_copy(source, other) for other in links))
+
+
+def _supporting(sources, meta, overflow, primary):
     """Reviewed stories left off only for want of a date or of room, as plain links."""
     if meta.get("fulltext_mode"):
         return []
     wanted = set(meta.get("supporting_ids") or [])
     offers = [(s, None) for s in sources if s.get("n") in wanted and not s.get("chosen")]
     offers += [(r["source"], r) for r in overflow]
-    lines, listed = [], list(listed)
+    lines, listed = [], []
     for source, record in offers:
         link = source.get("link")
         headline = clean(source.get("title"))
         if len(lines) == MAX_SUPPORTING:
             break
         if (not headline or not (_external(link) or str(link or "").startswith("/event/"))
-                or any(now_integrity.same_event(source, other) for other in listed)):
+                or _repeats(source, primary, listed)):
             continue
         listed.append(source)
         if record is None:
@@ -285,6 +292,30 @@ def _supporting(sources, meta, overflow, listed):
         outlet = clean(source.get("outlet"))
         said = " · ".join(x for x in (outlet, note) if x)
         lines.append(f"- {headline} — {said} [{index + 1}]")
+    return lines
+
+
+def _earlier(sources, meta, primary, links):
+    """Older reporting approved in this run, under its own headline and last-seen date."""
+    if meta.get("fulltext_mode"):
+        return []
+    lines, listed = [], list(links)
+    for number in meta.get("earlier_ids") or []:
+        source = next((s for s in sources if s.get("n") == number), None)
+        if source is None or source.get("chosen") or source.get("supporting"):
+            continue
+        headline, latest = clean(source.get("title")), _latest({"source": source})
+        link = source.get("link")
+        if (len(lines) == MAX_EARLIER or not headline or latest is None
+                or not (_external(link) or str(link or "").startswith("/event/"))
+                or _repeats(source, primary, listed)):
+            continue
+        listed.append(source)
+        source.update(chosen=False, supporting=True, earlier=True, section=None,
+                      temporal_display=None, temporal_tooltip=None, new_fact=None, change_url=None)
+        said = " · ".join(x for x in (clean(source.get("outlet")),
+                                      f"Last seen {latest:%b} {latest.day}, {latest:%H:%M} UTC") if x)
+        lines.append(f"- {headline} — {said} [{number}]")
     return lines
 
 
@@ -322,17 +353,26 @@ def compose(briefing, sources, meta, prior, view_id, now):
     on_page = shown + carries + records(sources, {"what_matters_now": listed})
     also = _supporting(sources, meta, overflow,
                        [dict(r["source"], headline=r["headline"]) for r in on_page])
-    if quiet and (carries or also and not listed):
+    older = _earlier(sources, meta, [dict(r["source"], headline=r["headline"]) for r in on_page],
+                     [s for s in sources if s.get("supporting")])
+    if quiet and (carries or (also or older) and not listed):
         out = [briefing.strip().partition("\n")[0]]
         if meta.get("widened"):
             out += ["", "The search for new reporting was widened to 72 hours."]
         if not carries:
             out += ["", "No new or continuing story qualified this time. "
-                        "These reviewed reports may still be useful."]
+                        + ("This earlier reporting from the last 72 hours may still be useful."
+                           if older else "These reviewed reports may still be useful.")]
         briefing = "\n".join(out + _bullets(MATTERS, lines)) + "\n"
         meta.update(quiet=False, context_only=True)
     elif not quiet:
         briefing = _layout(briefing, payload, lines)
+    elif meta.get("earlier_searched"):
+        briefing = (briefing.rstrip("\n") + "\n\nReporting from the last 72 hours was also checked; "
+                                            "nothing earlier qualified.\n")
+    if older:
+        briefing = briefing.rstrip("\n") + "\n" + "\n".join(_bullets(EARLIER, older)) + "\n"
+        meta["earlier"] = len(older)
     if also:
         briefing = briefing.rstrip("\n") + "\n" + "\n".join(_bullets(ALSO, also)) + "\n"
         meta["supporting"] = len(also)

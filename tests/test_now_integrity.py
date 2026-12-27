@@ -506,10 +506,11 @@ def run(users_db, client, monkeypatch):  # noqa: F811
     monkeypatch.setattr(route, "_source_freshness", lambda url: {"fresh": True})
     headers = worker_headers(monkeypatch)
 
-    def go(events, selection=(), consolidation=(), written=None, view="Global News"):
+    def go(events, selection=(), consolidation=(), written=None, view="Global News", review=None):
         calls = []
         replies = {"editor of a news briefing": selection, "fact extraction stage": consolidation,
-                   "You are writing a briefing": written}
+                   "You are writing a briefing": written,
+                   "whether a report states something concrete": review}
 
         def chat(prompt, max_tokens, temperature):
             key = next(k for k in replies if k in prompt)
@@ -518,7 +519,7 @@ def run(users_db, client, monkeypatch):  # noqa: F811
             sequence = isinstance(reply, list) and reply and isinstance(reply[0], (list, str))
             if key == "You are writing a briefing" and isinstance(reply, list):
                 reply = reply.pop(0)
-            elif key == "editor of a news briefing" and sequence:
+            elif key in ("editor of a news briefing", "fact extraction stage") and sequence:
                 reply = reply.pop(0)
             return reply if isinstance(reply, str) else json.dumps(reply), {}
 

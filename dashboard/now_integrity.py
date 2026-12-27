@@ -191,6 +191,62 @@ def _counts(text):
     return _figures(_DATES.sub(" ", str(text or "")))
 
 
+# Where a measure or event stands; two headlines at different stages are two stories.
+_STAGES = {word: stage for stage, words in {
+    "proposed": "propose proposes proposed proposal plan plans planned draft seeks",
+    "passed": "pass passes passed approve approves approved enact enacts enacted sign signs signed adopts",
+    "refused": "reject rejects rejected block blocks blocked veto vetoes withdraw withdraws withdrawn",
+}.items() for word in words.split()}
+
+
+def edition_copy(a, b):
+    """Two reports of one story inside a single edition, told in slightly different words.
+
+    Looser than ``same_event`` and therefore never used against older editions.
+    """
+    if same_event(a, b):
+        return True
+    titles = [_headline_text(r.get("title") or r.get("headline"), r.get("outlet")) for r in (a, b)]
+    bodies = [_summary_text(r.get("description"), r.get("outlet"))[:600] for r in (a, b)]
+    if len(_distinctive(titles[0]) & _distinctive(titles[1])) < 5:
+        return False
+    if not {name for _, name in _names([bodies[0]])} & {name for _, name in _names([bodies[1]])}:
+        return False
+    words = [set(_words(t)) for t in titles]
+    if ({_STAGES[w] for w in words[0] if w in _STAGES} != {_STAGES[w] for w in words[1] if w in _STAGES}
+            or _clash(_counts(titles[0]), _counts(titles[1]))
+            or _conflicts([titles[0], bodies[0]], [titles[1], bodies[1]])):
+        return False
+    # Each headline naming a place or actor the other does not is a different story.
+    only = [{w.casefold() for w in re.findall(r"\b[A-Z][^\W\d_]*", title)} - words[1 - i] - _ARTICLES
+            for i, title in enumerate(titles)]
+    return not all(only)
+
+
+def redundant_link(a, b):
+    """Whether an extra link would only repeat a story already on the page.
+
+    Looser than ``edition_copy``: enough to drop a link, never enough to merge facts.
+    """
+    if edition_copy(a, b):
+        return True
+    titles = [_headline_text(r.get("title") or r.get("headline"), r.get("outlet")) for r in (a, b)]
+    bodies = [_summary_text(r.get("description"), r.get("outlet"))[:600] for r in (a, b)]
+    if len(_distinctive(titles[0]) & _distinctive(titles[1])) < 6:
+        return False
+    if len({name for _, name in _names([bodies[0]])} & {name for _, name in _names([bodies[1]])}) < 2:
+        return False
+    words = [set(_words(t)) for t in titles]
+    if ({_STAGES[w] for w in words[0] if w in _STAGES} != {_STAGES[w] for w in words[1] if w in _STAGES}
+            or _conflicts([titles[0]], [titles[1]])
+            or _clash(_figures(bodies[0]), _figures(bodies[1]))):
+        return False
+    # A place or actor in each headline alone, the opening word included, is another story.
+    only = [{w.casefold() for w in re.findall(r"\b[A-Z][^\W\d_]*", title)} - words[1 - i] - _ARTICLES
+            for i, title in enumerate(titles)]
+    return not all(only)
+
+
 def dedupe(items):
     """Keep the first of each event, in order. Records are not renumbered."""
     kept = []

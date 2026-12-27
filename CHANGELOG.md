@@ -35,6 +35,24 @@ of the 25 runtime paths on a separate copy. See `docs/discovery-dev.md` for the 
 **Notes** — JS v57, dashboard CSS v53, service worker v82. No production scheduler run or release
 is implied. No account migrations. Keep the last known good registry and index together on rollback.
 
+## 2026-12-26 — Candidate: thin feeds show dated earlier reporting and recover missing impact
+
+**What** — With 1 to 5 current candidates, up to 16 distinct reports from 24–72 hours ago are judged in
+the same calls and up to 3 are listed as dated "Earlier coverage". A large pool left with two or fewer
+stories for want of an impact gets one review that may only copy an exact source clause. Missing
+relevance, impact or reach is asked for once more. Paraphrased copies within one edition are merged.
+Decision keys are version 2.
+**Why** — On the development instance one article in 24 hours blocked the fallback although 32 existed
+in 72, and AI and Energy lost 11 and 10 picks to a missing impact.
+**How it was verified** — Pre-deployment checks: the offline suite with synthetic data and a scripted
+model. No new live model generation.
+**Files** — `dashboard/routes/api_briefing.py`, `dashboard/briefing_evidence.py`,
+`dashboard/now_integrity.py`, `dashboard/rolling_now.py`, `dashboard/templates/methodology.html`, tests
+**Notes** — Earlier reports never reach new, changed or the writer, and are off in full-text mode. The
+main 24-hour rule is unchanged. The impact review and field correction apply only to pools of 20 or
+more. Version 2 keys mean earlier cached judgements are made again once. The in-edition copy rule is
+literal English and needs a shared name in both summaries; different legislative stages stay separate.
+
 ## 2026-12-26 — Candidate: fuller Now feeds with stable editorial decisions
 
 **What** — Larger candidate pools (100 Global, 70 per topic), an editor asked only for its

@@ -61,9 +61,19 @@ Browser  ←→  routes/ → services (articles.py, briefing.py) → db.py
 
 ## Design decisions
 
-**One writer, many readers.** Ingest is the only process that writes DuckDB; the web
-tier opens read-only connections with a statement timeout. The file lock never sits in
-a request path, and the cost is freshness: the feed is the last completed 15-minute load.
+**One writer at a time.** Independent DuckDB readers can coexist, but a writer
+needs exclusive access. Ingest, cluster merges and scoring writes can contend.
+Semantic jobs retry recognized lock conflicts, not arbitrary I/O errors. Clustering
+loads its index before opening the production reader, refreshes the vector manifest,
+and builds in scratch before merging. Embedding closes the reader before inference;
+a partial run keeps stored vectors but fails before scoring. Check the missing-URL
+count and cluster watermark separately: late vectors do not replay older articles.
+
+**Briefing availability.** A failed Global query with no usable cards returns
+an uncached 503 on the importance feed. Scheduled generation treats that as a
+query error, not a quiet news window. After the normal deferred retry, persistent
+`db_busy` gets one more attempt. Check `/api/now` for a nonempty briefing,
+sources, generation timestamp and attempt outcome: cached text alone can be stale.
 
 **Cluster before rendering.** One wire story typically arrives as dozens of syndicated
 copies. Articles are embedded, near-duplicates found with FAISS and re-ranked by exact

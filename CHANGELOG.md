@@ -17,6 +17,18 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-27 — Production: semantic recovery and Global candidate handling
+
+**What** — Promoted the three candidate entries below together at `18ecab7`.
+**Why** — Repeated database contention blocked scheduled work; a Global refresh
+reported no candidates even as ingestion continued. Its exact cause is unproven.
+**How it was verified** — 64 isolated checks passed on each of Windows and macOS.
+All nine installed files matched the release. After the scoped restart, all 20
+public smoke checks passed, the homepage served 50 cards and Global Now was fresh.
+**Files** — The nine runtime Python files in the entries below. No static or schema changes.
+**Notes** — No historical cluster replay. A separate external monitor checks the
+public homepage, date feed and Global Now every five minutes.
+
 ## 2026-12-27 — Candidate: failed Global candidate queries are not reported as an empty window
 
 **What** — When the Global window yields no cards and a source query failed, the error is now

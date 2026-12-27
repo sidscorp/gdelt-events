@@ -17,6 +17,21 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-27 — Candidate: undatable current reports fall back to dated background
+
+**What** — When every selected report fails the source date check but dated earlier or related
+coverage passes, the page publishes that alone, says the latest dates could not be verified and marks
+`current_freshness_failed`. Without such coverage the run still fails and the previous page stays. A
+lone overview that only repeats its one story is dropped, a cut-off carried headline can use the
+publisher's complete one, and the writer is told to state consequences directly.
+**Why** — On development every VA pick failed the date check although reviewed history existed.
+**How it was verified** — Candidate only, not deployed: focused offline tests with synthetic data and
+a scripted model. No live generation.
+**Files** — `dashboard/briefing_evidence.py`, `dashboard/routes/api_briefing.py`,
+`dashboard/rolling_now.py`, `dashboard/templates/methodology.html`, tests
+**Notes** — Failed links are never counted as new or listed as related, and nothing is added to
+publication memory. Full-text mode still fails as before.
+
 ## 2026-12-27 — Candidate: ongoing badges say where they go, and plainer overview writing
 
 **What** — Ongoing badges end in "Event" or "Source". A carried story whose event page still exists

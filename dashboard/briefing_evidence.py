@@ -1803,6 +1803,9 @@ def writer_prompt(selected, evidence, view_name, hours, previous, previous_at, n
         "or what remains undecided, only when the supplied evidence supports it. Do not repeat the "
         "headline or lead as the explanation. Prefer a documented consequence to generic "
         "speculation. Preserve attribution and uncertainty. Never invent context to fill space.\n\n"
+        "Write documented consequences directly, never preface them with 'The reported consequence "
+        "is'. Split long sentences instead of chaining clauses. A fundraising goal is not money raised, and "
+        "partial funding does not establish a purchase. Never turn a plan into a completed outcome.\n\n"
         "HARD RULES - these matter more than prose quality:\n"
         "1. Never introduce an event, person, number, date, location or claim that is not in the "
         "story's supplied facts or claims. " + reasoning + " may not expand the factual universe.\n"
@@ -2512,6 +2515,10 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
             selected, meta["freshness_rejected"] = filter_stale_sources(selected, freshness, strict=True)
             freshness = None
             if not selected:
+                if not use_fulltext:
+                    # Nothing current can be dated; the route decides whether older reporting stands.
+                    meta['current_freshness_failed'] = True
+                    return _quiet_result(view_name, hours, window_start, meta, {'selection': prompt_sel})
                 raise PipelineError("every selected story failed the source-freshness check")
         unique = []
         for c in selected:

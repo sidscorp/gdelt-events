@@ -309,6 +309,130 @@ def test_dated_overflow_links_carry_a_summary_and_undated_ones_do_not():
     assert "Publication date unverified [1]" in page and FIRST not in page
 
 
+CHIPS = ("SK Hynix will invest 4 billion dollars in an Indiana chip packaging plant employing "
+         "1000 workers.")
+
+
+def lone(intro, what=CHIPS, changed=()):
+    story_item = item(1, "SK Hynix plans Indiana plant", what)
+    briefing, meta = edition(story_item, changed=changed)
+    briefing = briefing.replace("Lead [1].", f"{intro} [1]").replace("It happened.", what)
+    return rn.compose(briefing, [source(1, chosen=True)], meta, [], "", NOW)[0]
+
+
+def test_an_overview_that_only_repeats_its_one_story_is_dropped():
+    intro = "SK Hynix will invest 4 billion dollars in an Indiana chip packaging plant."
+    page = lone(intro)
+    assert intro + " [1]" not in page and page.count("SK Hynix will invest") == 1
+    assert "**What matters now**" in page
+
+
+@pytest.mark.parametrize("intro", [
+    "SK Hynix will invest 5 billion dollars in an Indiana chip packaging plant.",
+    "Federal subsidies of 458 million dollars back the Hynix project announced this spring.",
+    "Chip plant announced.",
+])
+def test_an_overview_with_something_of_its_own_stays(intro):
+    assert intro in lone(intro)
+
+
+@pytest.mark.parametrize("word", ["will not invest", "won't invest", "may invest"])
+def test_an_overview_that_hedges_or_denies_differently_stays(word):
+    intro = f"SK Hynix {word} 4 billion dollars in an Indiana chip packaging plant."
+    assert intro in lone(intro)
+
+
+def test_a_caption_and_what_follows_it_are_not_part_of_a_summary():
+    said = "The foundation raised K250 million toward a K300 million dialysis machine for Zomba."
+    junk = said + ' [caption id="attachment_1" width="600"] Read the latest breaking news on Nyasa Times.'
+    assert rn._short_description(junk, "Foundation fundraises for dialysis") == said
+
+
+def test_an_overview_beside_a_change_stays():
+    intro = "SK Hynix will invest 4 billion dollars in an Indiana chip packaging plant."
+    assert intro + " [1]" in lone(intro, changed=(1,))
+
+
+def test_a_cut_off_carried_headline_takes_the_complete_publisher_one():
+    title = "County approves repair plan for the old river bridge"
+
+    def shown(headline, original):
+        old = record(headline=headline)
+        old["source"]["title"] = original
+        return compose([old], quiet=True)[0]
+
+    assert f"**{title}** —" in shown("County approves repair plan for the old...", title)
+    for original in ("County approves repair plan for the...", "Mayor rejects repair plan for the bridge",
+                     title + " <b>", title + " after a very long debate " * 3):
+        assert "**County approves repair plan for the old...**" in shown(
+            "County approves repair plan for the old...", original)
+
+
+# --- latest reports that cannot be dated -------------------------------------
+
+def refuse(monkeypatch, *keys, reason="stale_publication"):
+    monkeypatch.setattr(route, "_source_freshness",
+                        lambda url: {"fresh": url.rsplit("/", 1)[1] not in keys, "reason": reason})
+
+
+@pytest.mark.parametrize("reason", ["stale_publication", "fetch_failed:URLError"])
+def test_dated_earlier_reporting_stands_as_background(run, client, monkeypatch, reason):
+    refuse(monkeypatch, "a", reason=reason)
+    events = [story("a", "Ferry service resumes across the eastern strait", n_sources=1),
+              older("old", RULING, n_sources=1)]
+    response, calls, (briefing, meta, sources, _) = run(events, picks(1), earlier=[pick(2, RULING)])
+    assert response.status_code == 200 and len(calls) == 2
+    assert briefing.startswith("## Global News — Now\n\nWe could not verify the dates of the latest reports. "
+                               "The coverage below is background, not a new development.\n\n**")
+    assert RULING in briefing and "Ferry" not in briefing and "[NEW]" not in briefing
+    assert "No significant" not in briefing and "No new or continuing" not in briefing
+    assert meta["current_freshness_failed"] and meta["context_only"] and not meta["quiet"]
+    assert response.json["current_freshness_failed"] and response.json["article_count"] == 0
+    assert client.get("/api/now").json["current_freshness_failed"]
+    assert meta["recent_publications"] == [] and not any(s["chosen"] for s in sources)
+    assert meta["last_substantive"]["published"] == []
+
+
+def test_an_earlier_story_whose_page_was_not_checked_cannot_stand_alone(run, monkeypatch):
+    run.previous([OLD])
+    refuse(monkeypatch, "a")
+    events = [story("a", "Ferry service resumes across the eastern strait", n_sources=1), older("old", RULING)]
+    response, _, (briefing, _, _, _) = run(events, picks(1), earlier=[pick(2, RULING)])
+    assert response.json["last_attempt_outcome"] == "failed:now_pipeline" and briefing == "## Old\n\nold text"
+
+
+def test_stories_in_focus_stay_under_their_own_heading(run, client, monkeypatch):
+    run([story("m", MILL)], picks(1), [fact(1)], writer(item(1, "Mill line closes")))
+    refuse(monkeypatch, "a")
+    events = [story("a", FERRY, n_sources=1), older("old", RULING, n_sources=1)]
+    _, _, (briefing, _, _, _) = run(events, picks(1), earlier=[pick(2, RULING)])
+    assert "**Still in focus**" in briefing and "**What matters now**" not in briefing
+    assert briefing.index("Mill line closes") < briefing.index(RULING)
+    assert '"current_freshness_failed": true' in client.get("/api/now?stream=1").get_data(as_text=True)
+
+
+@pytest.mark.parametrize("earlier", [[], None], ids=["nothing earlier", "no history"])
+def test_with_no_dated_background_the_previous_page_stays(run, monkeypatch, earlier):
+    run.previous([OLD])
+    refuse(monkeypatch, "a")
+    events = [story("a", "Ferry service resumes across the eastern strait", n_sources=1)]
+    if earlier is not None:
+        events.append(older("old", RULING))
+    response, _, (briefing, _, _, _) = run(events, picks(1), earlier=[])
+    assert response.json["last_attempt_outcome"] == "failed:now_pipeline" and briefing == "## Old\n\nold text"
+    assert "source-freshness" in response.json["last_attempt_detail"]
+
+
+def test_full_text_mode_still_fails_when_nothing_can_be_dated(run, monkeypatch):
+    run.previous([OLD])
+    refuse(monkeypatch, "a")
+    monkeypatch.setattr(be.fulltext_fetch, "enabled", lambda: True)
+    monkeypatch.setattr(be.fulltext_fetch, "enrich", lambda selected: (selected, {}))
+    response, _, (briefing, _, _, _) = run(
+        [story("a", "Ferry service resumes across the eastern strait", n_sources=1)], picks(1))
+    assert response.json["last_attempt_outcome"] == "failed:now_pipeline" and briefing == "## Old\n\nold text"
+
+
 # --- consecutive route runs --------------------------------------------------
 
 FERRY = "Ferry service resumes across the eastern strait"

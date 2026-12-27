@@ -101,7 +101,8 @@ def _opening_sentence(text):
 
 
 def _short_description(description, title):
-    text = clean(description)
+    # A photo caption and whatever the publisher appended after it are not the summary.
+    text = clean(re.split(r"\s+\[caption\b", str(description or ""), maxsplit=1, flags=re.I)[0])
     words = lambda value: re.findall(r"\w+", value.casefold())  # noqa: E731
     head = words(clean(title))
     if not text or head and words(text)[:len(head)] == head:
@@ -193,6 +194,14 @@ def _pool(shown, sources, meta, prior, view_id, now):
     return pool
 
 
+def _same_opening(cut, title):
+    """A short, complete publisher headline that starts as the cut-off one does."""
+    raw, title = str(title or ""), clean(title)
+    words = lambda value: re.findall(r"\w+", value.casefold())[:5]  # noqa: E731
+    return (len(title) <= 110 and not any(mark in raw for mark in ("…", "...", "<", ">"))
+            and len(words(title)) == 5 and words(title) == words(cut))
+
+
 def _carried_source(record, number, when):
     source = dict(record["source"], n=number, chosen=True, carried=True, section="ONGOING",
                   discovery="ONGOING", temporal_display="ONGOING", new_fact=None, change_url=None,
@@ -225,6 +234,8 @@ def _attach(carries, sources, meta):
         # Cleaned again here: a stored copy must not be able to add its own citation.
         headline, said = clean(record["headline"]), clean(record.get("text"))
         title = clean(original.get("title"))
+        if headline.endswith(("…", "...")) and _same_opening(headline, original.get("title")):
+            headline = title
         if not said or said.casefold().rstrip(".") in (headline.casefold().rstrip("."), title.casefold().rstrip(".")):
             said = _short_description(original.get("description"), headline)
         if _CHALLENGE.search(title) and _LEGAL.search(title):
@@ -269,6 +280,30 @@ def _wording(text):
     return re.sub(r"\[\d+\]|[\s*.]", "", text)
 
 
+_QUALIFIERS = re.compile(r"\b(?:not|no|never|without|may|might|could|would|if|unless|denied|alleged|"
+                         r"reportedly|disputed|proposed|pending|only|but|however)\b")
+
+
+def _vocabulary(text):
+    words = re.findall(r"\w+", re.sub(r"\[\d+\]", " ", text).casefold())
+    return {w for w in words if len(w) > 3 or w.isdigit()}
+
+
+def _only_repeats(paragraph, line, item):
+    """Whether an overview says nearly nothing its one story does not already say."""
+    said = " ".join((item.get("what_happened") or "").split())
+    cites = set(re.findall(r"\[\d+\]", paragraph))
+    if not cites or not cites <= set(re.findall(r"\[\d+\]", line)) or _wording(said) not in _wording(line):
+        return False
+    # A hedge or negation on one side only changes what is being said.
+    hedges = [set(_QUALIFIERS.findall(re.sub(r"n['’]t\b", " not", t.casefold()))) for t in (paragraph, said)]
+    if hedges[0] != hedges[1]:
+        return False
+    lead, body = _vocabulary(paragraph), _vocabulary(said)
+    return (len(lead) >= 6 and len(lead & body) >= 0.8 * len(lead)
+            and {w for w in lead if any(c.isdigit() for c in w)} <= body)
+
+
 def _bullets(heading, lines):
     return ["", heading] + [part for line in lines for part in ("", line)] if lines else []
 
@@ -294,6 +329,9 @@ def _layout(briefing, payload, carried):
                 and _wording(context) not in _wording(changes[index])):
             changes[index] += f" {context} {cite}"
     main = [line for i, line in enumerate(main) if i not in moved]
+    if len(main) == 1 and len(matters) == 1 and len(intro) == 1 and not changes \
+            and _only_repeats(intro[0], main[0], matters[0]):
+        intro = []
     out = [header]
     if changes:
         out += ["", CHANGED, ""] + changes

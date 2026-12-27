@@ -348,6 +348,7 @@ def _now_payload(view_id, cached, stale):
         "delta_mode": meta.get("delta_mode", "asof"),
         "delta_comprehensive": bool(meta.get("delta_comprehensive")),
         "quiet": bool(meta.get("quiet")),
+        "current_freshness_failed": bool(meta.get("current_freshness_failed")),
         "counts": meta.get("counts") or {"new": 0, "material": 0, "continuing": 0},
         **_official(view_id, meta),
         **_now_freshness_fields(view_id, _next_now_run(view_id, cached[2])),
@@ -362,7 +363,7 @@ def _sse_now(payload):
         clean["done"] = True
         if payload.get("briefing") is not None:
             yield f"data: {json.dumps({'sources': payload.get('sources') or []})}\n\n"
-            yield (f"data: {json.dumps({'text': payload['briefing'], 'cached': True, 'done': False, 'stale': payload.get('stale'), 'generated_at': payload.get('generated_at'), 'article_count': payload.get('article_count'), 'cache_ttl_s': payload.get('cache_ttl_s'), 'candidate_observed_at': payload.get('candidate_observed_at'), 'baseline_observed_at': payload.get('baseline_observed_at'), 'baseline_generated_at': payload.get('baseline_generated_at'), 'baseline_kind': payload.get('baseline_kind'), 'asof_reason': payload.get('asof_reason'), 'delta_mode': payload.get('delta_mode'), 'delta_comprehensive': payload.get('delta_comprehensive'), 'quiet': payload.get('quiet'), 'counts': payload.get('counts'), 'next_eligible_at': payload.get('next_eligible_at'), 'last_attempt_at': payload.get('last_attempt_at'), 'last_attempt_outcome': payload.get('last_attempt_outcome'), 'consecutive_failures': payload.get('consecutive_failures')})}\n\n")
+            yield (f"data: {json.dumps({'text': payload['briefing'], 'cached': True, 'done': False, 'stale': payload.get('stale'), 'generated_at': payload.get('generated_at'), 'article_count': payload.get('article_count'), 'cache_ttl_s': payload.get('cache_ttl_s'), 'candidate_observed_at': payload.get('candidate_observed_at'), 'baseline_observed_at': payload.get('baseline_observed_at'), 'baseline_generated_at': payload.get('baseline_generated_at'), 'baseline_kind': payload.get('baseline_kind'), 'asof_reason': payload.get('asof_reason'), 'delta_mode': payload.get('delta_mode'), 'delta_comprehensive': payload.get('delta_comprehensive'), 'quiet': payload.get('quiet'), 'current_freshness_failed': payload.get('current_freshness_failed'), 'counts': payload.get('counts'), 'next_eligible_at': payload.get('next_eligible_at'), 'last_attempt_at': payload.get('last_attempt_at'), 'last_attempt_outcome': payload.get('last_attempt_outcome'), 'consecutive_failures': payload.get('consecutive_failures')})}\n\n")
         yield f"data: {json.dumps(clean)}\n\n"
 
     return Response(stream(), mimetype="text/event-stream",
@@ -643,6 +644,9 @@ def _generate_now(view_id, trigger):
         # Nothing current and no judgement on the rest: keep what the reader has.
         raise BriefingGenerationError("now_pipeline", "earlier coverage review failed with nothing current: "
                                       + pmeta["earlier_review"].get("error", ""))
+    if pmeta.get('current_freshness_failed'):
+        # Only a page whose own date was checked can stand in; several sources skip that check.
+        earlier = [c for c in earlier if int(c.get('n_sources') or 1) == 1 and not c.get('_undated')]
     evidence.update({c["n"]: c["judged"] for c in earlier})
     window_start = result["window_start"]
     chosen = {c["n"] for c in selected}
@@ -776,11 +780,28 @@ def _generate_now(view_id, trigger):
     edition_text = briefing
     briefing, sources_payload, meta = rolling_now.compose(
         briefing, sources_payload, meta, rolling, view_id, candidate_observed_at)
+    if pmeta.get('current_freshness_failed'):
+        # A page that just failed its date check does not return as related reporting.
+        refused = {r.get("n") for r in pmeta.get("freshness_rejected") or []}
+        failed = {e.get(key) for e in windowed if e["n"] in refused for key in ("url", "link")} - {None, ""}
+        everything = [e for e in everything if e.get("url") not in failed and e.get("link") not in failed]
     if view_id in briefing_evidence._AGENCIES and not fulltext:
         related = briefing_evidence.review_related(
             view_id, everything, sources_payload, candidate_observed_at,
             _evidence_chat, _source_freshness, meta)
+        if pmeta.get('current_freshness_failed'):
+            related = [e for e in related if not e.get('_undated')]
         briefing, sources_payload, meta = rolling_now.add_related(briefing, sources_payload, meta, related)
+    if pmeta.get('current_freshness_failed'):
+        if not any(s.get('supporting') and (s.get('earlier') or s.get('related')) and not s.get('undated')
+                   for s in sources_payload):
+            raise BriefingGenerationError('now_pipeline', 'every selected story failed the source-freshness check')
+        meta.update(current_freshness_failed=True, context_only=True, quiet=False)
+        header, _, body = briefing.partition('\n')
+        body = body[body.index('**'):] if '**' in body else body
+        body = body.replace('**What matters now**', '**Still in focus**', 1)
+        briefing = (header + '\n\nWe could not verify the dates of the latest reports. The coverage below is '
+                             'background, not a new development.\n\n' + body.lstrip())
     _restore_carried_events(sources_payload)
     meta["briefing_chars"] = len(briefing)
     if view_id == OFFICIAL_NOTICES_VIEW:
@@ -991,6 +1012,7 @@ def api_now():
             "delta_mode": meta.get("delta_mode"),
             "delta_comprehensive": bool(meta.get("delta_comprehensive")),
             "quiet": bool(meta.get("quiet")),
+            "current_freshness_failed": bool(meta.get("current_freshness_failed")),
             "counts": meta.get("counts"),
             **_official(view_id, meta),
             **_now_freshness_fields(view_id, _next_now_run(view_id, generated_at)),

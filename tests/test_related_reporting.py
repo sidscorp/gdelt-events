@@ -406,3 +406,21 @@ def test_an_outlet_name_is_not_flagged_as_an_invented_entity():
     text = "According to Digital Journal and Harbor Gazette, China vowed to retaliate. Zephyr agreed."
     assert be._entity_and_number_flags(text, be._attributed_corpus(event)) == ["entity not in sources: Zephyr"]
     assert "Digital Journal" not in be.story_corpus(event)
+
+
+@pytest.mark.parametrize(("verdict", "published"), [
+    (DATED, True), ({"fresh": False, "reason": "no_date"}, False),
+], ids=["dated", "undated"])
+def test_only_dated_related_reporting_can_stand_for_undatable_news(run, monkeypatch, verdict, published):
+    monkeypatch.setattr(route, "_source_freshness", lambda url: {"fresh": False, "reason": "stale_publication"}
+                        if url.endswith("/act") else dict(verdict))
+    main = story("act", "CMS finalizes Medicare home care payment rule for next year", n_sources=1)
+    response, _, row = cms(run, [main, related_story("cover", COVERAGE)], [1], selection=picks(1))
+    if not published:
+        assert response.json["last_attempt_outcome"] == "failed:now_pipeline" and row is None
+        return
+    briefing, meta, sources, _ = row
+    assert response.status_code == 200 and response.json["current_freshness_failed"]
+    assert COVERAGE in briefing and "payment rule" not in briefing and "could not verify the dates" in briefing
+    assert "No significant" not in briefing and meta["related_review"]["considered"] == 1
+    assert [s["link"] for s in sources if s.get("chosen") or s.get("supporting")] == ["https://site.test/cover"]

@@ -55,6 +55,8 @@ agency's name, or "CMS" with Medicare or Medicaid. The Aa time zone choice appea
 dashboard; a Daily Recap page shows its generation time in that choice, and its day stays UTC. Server-painted tooltips stay UTC
 until the page script repaints. New cache files: `fda_notices_press.json` and
 `fda_notices_recall.json` under the data directory.
+A carried story whose publisher headline reports an appeal or challenge to a court decision now shows
+only that headline and the outlet, because a stored summary of one CMS appeal contradicted its source.
 
 ## 2026-12-26 — Candidate: earlier coverage is reviewed separately, over each feed's own window
 

@@ -34,6 +34,10 @@ ALSO = "**Also worth reading**"
 MAX_EARLIER = 3
 
 
+_CHALLENGE = re.compile(r"\b(?:appeals|appealed|challenges|challenged|seeks to overturn)\b", re.I)
+_LEGAL = re.compile(r"\b(?:court|judge|ruling|decision|injunction)\b", re.I)
+
+
 def windows(view_id):
     """(core hours, extended hours) a story may stay in view."""
     return _WINDOWS.get(view_id, (24, 48))
@@ -194,9 +198,13 @@ def _attach(carries, sources, meta):
         else:
             sources[index] = source
         # Cleaned again here: a stored copy must not be able to add its own citation.
-        said = clean(record.get("text"))
+        headline, said = clean(record["headline"]), clean(record.get("text"))
+        title = clean(original.get("title"))
+        if _CHALLENGE.search(title) and _LEGAL.search(title):
+            # A paraphrase can reverse who is challenging what, so only the publisher's words stand.
+            headline, said = title, clean(original.get("outlet"))
         text = f" · {said}" if said else ""
-        lines.append(f"- **{clean(record['headline'])}** — [ONGOING] {when}{text} [{number}]")
+        lines.append(f"- **{headline}** — [ONGOING] {when}{text} [{number}]")
     if meta.get("fulltext_mode"):
         for source in sources:
             source.setdefault("passages", [])

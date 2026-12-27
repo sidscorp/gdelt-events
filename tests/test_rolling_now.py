@@ -305,7 +305,8 @@ def test_global_candidates_reach_every_topic_and_survive_without_tags(tmp_path, 
     import articles
 
     monkeypatch.setattr(articles, "_gal_recent_exists", False)
-    recent = int((datetime.utcnow() - timedelta(hours=1)).strftime("%Y%m%d%H%M%S"))
+    # On the minute: a second is added to some rows below, which must stay a real time.
+    recent = int((datetime.utcnow() - timedelta(hours=1)).strftime("%Y%m%d%H%M00"))
     cutoff = int((datetime.utcnow() - timedelta(hours=72)).strftime("%Y%m%d%H%M%S"))
     with duckdb.connect(str(tmp_path / "g.duckdb")) as con:
         con.execute("CREATE TABLE gal(url VARCHAR, crawled_at BIGINT, domain VARCHAR, outlet_name VARCHAR, "
@@ -806,6 +807,29 @@ def test_earlier_links_carry_a_short_distinct_publisher_description(run):
     said = "The agency cleared it for adults after a review of [3] two studies."
     _, _, (briefing, _, _, _) = run([older("old", RULING, description=said)], earlier=[pick(1, RULING)])
     assert "UTC · The agency cleared it for adults after a review of two studies. [1]" in briefing
+
+
+def carried_line(title, outlet="Health Wire"):
+    old = record(headline="Administration appeals a ruling")
+    old["text"] = "According to one outlet, the court decision stripped people of the requirement."
+    old["source"].update(title=title, outlet=outlet)
+    briefing, sources, meta = compose([old], quiet=True)
+    assert sources[0]["title"] == title and meta["rolling_stories"] == [old]
+    return briefing.strip().splitlines()[-1]
+
+
+def test_a_carried_legal_challenge_uses_only_the_publisher_headline():
+    title = "Trump CMS Appeals Decision Shielding ‘Medically Frail’ People From Medicaid Work Requirements"
+    assert carried_line(title) == f"- **{title}** — [ONGOING] Dec 26, 18:00 UTC · Health Wire [1]"
+
+
+@pytest.mark.parametrize("title", [
+    "Charity appeals for winter coats as donations fall",
+    "Court announces new opening hours for the public",
+])
+def test_other_carried_stories_keep_their_published_wording(title):
+    line = carried_line(title)
+    assert line.startswith("- **Administration appeals a ruling** —") and "According to one outlet" in line
 
 
 def test_a_long_carried_headline_is_cut_at_a_word():

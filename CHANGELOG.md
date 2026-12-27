@@ -17,6 +17,20 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-27 — Candidate: optional checked overview on quiet pages
+
+**What** — With `GDELT_DESK_OPENING=1`, or a `.desk_opening_enabled` file in the data directory, a quiet
+or background-only Now page may open with two model-written sentences, each checked against its own
+source by a second call. Otherwise, and on any doubt, the quoted opening applies, which now skips
+summaries that restate their headline or open on "The company", "The device" or "The agency".
+**Why** — Quoted summaries often repeated the headline or meant little away from their entry.
+**How it was verified** — Candidate only, not deployed: offline tests with a scripted model. No live
+generation, so the prose and the check's judgement are unmeasured.
+**Files** — `dashboard/briefing_evidence.py`, `dashboard/routes/api_briefing.py`,
+`dashboard/rolling_now.py`, `dashboard/templates/methodology.html`, `tests/test_rolling_now.py`
+**Notes** — Off by default. Up to two extra model calls per quiet run when on. Current-news writing is
+unchanged.
+
 ## 2026-12-27 — Candidate: carried headlines are no longer cut off
 
 **What** — Carried entries keep the whole headline instead of cutting it at 110 characters, and an

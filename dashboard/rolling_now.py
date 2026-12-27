@@ -440,6 +440,11 @@ _DETACHED = re.compile(
     r"|\b(?:the requirement|raising (?:fears|questions|concerns)|highlighting the importance)\b", re.I)
 
 
+def _restates(quote, title):
+    said = _vocabulary(quote)
+    return len(said) >= 6 and len(said & _vocabulary(title)) >= 0.75 * len(said)
+
+
 def _quotable(source):
     """(entry text, quotation, outlet) where the publisher's summary can stand under its name."""
     nothing = "", "", ""
@@ -453,6 +458,8 @@ def _quotable(source):
     quote = said.removeprefix(f"By {name} — ")
     words = lambda value: re.findall(r"\w+", value.casefold())  # noqa: E731
     if (not said or said not in " ".join(raw.split()) or _DETACHED.search(quote) or not quote[:1].isupper()
+            # A bare "The company" or a restated headline adds nothing away from its entry.
+            or quote.startswith(("The device ", "The company ", "The agency ")) or _restates(quote, title)
             or "<" in raw or len(quote.split()) < 9 or not quote.endswith(".") or quote.endswith("...")
             or re.search(r"[…<>\[\]*`_?\"“”]", quote) or words(quote) == words(title)
             or _CHALLENGE.search(f"{title} {raw}") and _LEGAL.search(f"{title} {raw}")):

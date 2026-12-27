@@ -1441,10 +1441,10 @@ def test_the_outlets_own_byline_is_left_out_of_the_quotation():
 
 
 def test_a_route_run_quotes_the_earlier_story_and_keeps_memory(run):
-    events = [older("old", RULING, description="The agency cleared it for adults after reviewing two "
+    events = [older("old", RULING, description="Adults were cleared to use it after reviewers weighed two "
                                                "separate clinical studies.")]
     _, _, (briefing, meta, sources, _) = run(events, earlier=[pick(1, RULING)])
-    assert "In earlier coverage, Wire reported: “The agency cleared it for adults" in briefing
+    assert "In earlier coverage, Wire reported: “Adults were cleared to use it" in briefing
     assert briefing.count("clinical studies") == 1 and briefing.count("[1]") == 2
     assert meta["recent_publications"] == [] and sources[0]["description"].endswith("studies.")
 
@@ -1459,3 +1459,101 @@ def test_both_cached_read_paths_restore_the_headline(run, client):
     from routes import pages
 
     assert "no comparison group" in pages._now_html("")[0]
+
+
+# --- the optional checked overview --------------------------------------------
+
+PUMP = "The pump remains limited to adults while a study of children has not reported results."
+MILL = "About 300 workers still do not know whether the second line will reopen this year."
+
+
+def opening_sources(**second):
+    base = {"outlet": "Wire", "link": "https://s.test/x"}
+    return [dict(base, n=1, title="Regulator clears infusion pump", description=PUMP, carried=True, chosen=True),
+            dict(base, **{"n": 2, "link": "https://s.test/y", "title": "Paper mill closes line", "description": MILL, "supporting": True,
+                          "earlier": True, **second})]
+
+
+def desk(sources=None, items=None, verdicts=None, **meta):
+    calls = []
+    items = [{"id": 1, "text": PUMP}, {"id": 2, "text": MILL}] if items is None else items
+
+    def chat(prompt, max_tokens, temperature):
+        calls.append(prompt)
+        reply = items if "desk overview" in prompt else {"1": "1", "2": "2"} if verdicts is None else verdicts
+        return (reply if isinstance(reply, str) else json.dumps(reply)), {}
+
+    meta = dict({"context_only": True}, **meta)
+    return be.desk_opening(opening_sources() if sources is None else sources, meta, chat), calls, meta
+
+
+def test_two_checked_sentences_cite_their_own_sources():
+    text, calls, meta = desk()
+    assert text == f"{PUMP} [1] {MILL} [2]" and len(calls) == 2
+    assert set(meta["stage"]) == {"desk_opening", "desk_opening_check"}
+    related = opening_sources(earlier=False, related=True)
+    assert desk(related)[0] == f"{PUMP} [1] Related reporting: {MILL} [2]"
+    # Related reporting cannot lead.
+    assert not desk(related, items=[{"id": 2, "text": MILL}, {"id": 1, "text": PUMP}])[0]
+
+
+@pytest.mark.parametrize(("sources", "meta"), [
+    (opening_sources()[:1], {}), (opening_sources(link="https://s.test/x"), {}),
+    (opening_sources(undated=True), {}), (opening_sources(description="Short."), {}),
+    (opening_sources(outlet=""), {}), (opening_sources(supporting=False, earlier=False), {}),
+    (None, {"context_only": False}), (None, {"fulltext_mode": True}), (None, {"current_freshness_failed": True}),
+], ids=["one source", "same page", "undated", "thin", "no outlet", "not shown", "new news", "full text", "undatable"])
+def test_no_call_without_two_shown_sources_on_a_quiet_page(sources, meta):
+    text, calls, _ = desk(sources, **meta)
+    assert text == "" and not calls
+
+
+@pytest.mark.parametrize("items", [
+    "not json", [{"id": 1, "text": PUMP}], [{"id": 1, "text": PUMP}, {"id": 1, "text": PUMP}],
+    [{"id": 1, "text": PUMP}, {"id": 9, "text": MILL}], [{"id": "1", "text": PUMP}, {"id": 2, "text": MILL}],
+    [{"id": 1, "text": PUMP}, {"id": 2, "text": MILL.replace("300", "900")}],
+    [{"id": 1, "text": PUMP}, {"id": 2, "text": MILL.replace("second line", "7 lines")}],
+    [{"id": 1, "text": PUMP}, {"id": 2, "text": MILL.replace("workers", "Zephyr workers")}],
+    [{"id": 1, "text": "Regulator clears the infusion pump for the public."}, {"id": 2, "text": MILL}],
+    [{"id": 1, "text": PUMP[:-1]}, {"id": 2, "text": MILL}],
+    [{"id": 1, "text": PUMP.replace("results.", "results today.")}, {"id": 2, "text": MILL}],
+], ids=["junk", "one", "same source", "unknown id", "string id", "number", "single digit", "name", "headline", "unfinished",
+        "relative date"])
+def test_a_doubtful_sentence_drops_the_whole_overview(items):
+    text, calls, _ = desk(items=items)
+    assert text == "" and len(calls) == 1
+
+
+@pytest.mark.parametrize("verdicts", [
+    {"1": "1", "2": None}, {"1": "2", "2": "1"}, {"1": "1"}, "not json", [],
+], ids=["rejected", "other source", "missing", "junk", "not an object"])
+def test_the_second_call_has_to_accept_both_from_their_own_source(verdicts):
+    assert desk(verdicts=verdicts)[0] == ""
+
+
+@pytest.mark.parametrize("description", [
+    "The company cleared the site and moved every worker to another plant nearby.",
+    "The device was cleared for adults after reviewers weighed two separate studies.",
+    "Regulators approve a new infusion pump for home use by adult patients.",
+])
+def test_vague_or_restating_summaries_are_no_longer_quoted(description):
+    title = "Regulators approve new infusion pump for home use by adult patients"
+    before, page = quiet_page({"description": description, "title": title})
+    assert page == before
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_overview_is_opt_in_and_leads_a_quiet_route_run(run, monkeypatch, enabled):
+    monkeypatch.setenv("GDELT_DESK_OPENING", "1" if enabled else "0")
+    pump = older("a", RULING, description=PUMP)
+    mill = older("b", CLOSURE, description=MILL)
+    asked = []
+    monkeypatch.setattr(be, "desk_opening", lambda sources, meta, chat: asked.append(1)
+                        or f"{PUMP} [1] {MILL} [2]")
+    _, _, (briefing, meta, _, _) = run([pump, mill], earlier=[pick(1, RULING), pick(2, CLOSURE)])
+    assert bool(asked) is enabled and bool(meta.get("desk_opening")) is enabled
+    assert ("**In context**" in briefing) is enabled
+    if enabled:
+        assert briefing.index("**In context**") < briefing.index("**Earlier coverage")
+    else:
+        assert "In earlier coverage, Wire reported" in briefing

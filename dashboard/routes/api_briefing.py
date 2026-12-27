@@ -8,6 +8,7 @@ by the CURATED_VIEWS allow-list. Legacy per-window briefings are read-only.
 
 import json
 import logging
+import os
 import re
 import threading
 from datetime import datetime, timedelta, timezone
@@ -816,7 +817,15 @@ def _generate_now(view_id, trigger):
         body = body.replace('**What matters now**', '**Still in focus**', 1)
         briefing = (header + '\n\nWe could not verify the dates of the latest reports. The coverage below is '
                              'background, not a new development.\n\n' + body.lstrip())
-    briefing = rolling_now.context_lead(briefing, sources_payload, meta)
+    from _paths import DATA_DIR
+    wanted = os.environ.get('GDELT_DESK_OPENING') == '1' or (DATA_DIR / '.desk_opening_enabled').is_file()
+    opening = briefing_evidence.desk_opening(sources_payload, meta, _evidence_chat) if wanted else ''
+    if opening and '\n**' in briefing:
+        meta['desk_opening'] = True
+        at = briefing.index('\n**')
+        briefing = briefing[:at].rstrip() + '\n\n**In context**\n\n' + opening + '\n' + briefing[at:]
+    else:
+        briefing = rolling_now.context_lead(briefing, sources_payload, meta)
     _restore_carried_events(sources_payload)
     meta["briefing_chars"] = len(briefing)
     if view_id == OFFICIAL_NOTICES_VIEW:

@@ -633,6 +633,16 @@ _CONSEQUENCE = re.compile(
     r"backlog|polic\w+|requirements?|reimburs\w*|payments?|patients?|families|residents|researchers|fellows|"
     r"claims|shortages?|warns?|warning|outbreak)\b")
 _TIER_SCORE = {"direct": 6, "material": 5, "consequential": 4}
+# Digests, lists, case studies, emptied summaries and one person's alleged crime are not developments.
+_NON_DEVELOPMENT = re.compile(
+    r"(?i)(?<!\w)(?:wrap[- ]?up|round[- ]?up|top \d+|stocks? (?:to watch|facing)|case stud(?:y|ies)|"
+    r"the initial verified report was\s*\.|(?:man|woman|resident) (?:is )?(?:accused|charged|indicted|convicted)|"
+    r"charged with (?:theft|fraud))(?!\w)")
+# The anonymised subject of a case study; case matters, so "company a" in prose does not count.
+_ANONYMOUS_COMPANY = re.compile(r"\b[Cc]ompany [A-Z]\b(?![.\w&'’-])")
+MAX_REPORT_TITLE = 220
+_AFFECTED = re.compile(r"(?i)\b(?:community groups|families|caregivers|patients)\b")
+_AFFECTS = re.compile(r"(?i)\b(?:coverage|lose[sd]?|losing|access|changes?|push(?:es|ed)? back|costs?)\b")
 
 
 def interest_rank(view_id, event):
@@ -640,7 +650,8 @@ def interest_rank(view_id, event):
     title = str(event.get("title") or "")
     description = str(event.get("description") or "")
     text = f"{title}. {description}"
-    if not agency_connection(view_id, event) or _CRIME_OR_FILLER.search(text):
+    if (len(title) > MAX_REPORT_TITLE or _NON_DEVELOPMENT.search(text) or _ANONYMOUS_COMPANY.search(text)
+            or not agency_connection(view_id, event) or _CRIME_OR_FILLER.search(text)):
         return "incidental", "no substantive connection to the remit"
     if _AGENCY_ACTS[view_id].search(text):
         return "direct", "names the agency as acting"
@@ -651,6 +662,9 @@ def interest_rank(view_id, event):
         return _ANCHORS[view_id].search(part) or bridged and _BRIDGED[view_id].search(part)
 
     anchored = named(title) or named(description) and (material or consequence)
+    # A headline saying what people stand to lose is about them, even where it mentions a rule.
+    if anchored and _AFFECTED.search(title) and _AFFECTS.search(title):
+        return "consequential", "an effect on access, funding, services or policy"
     if anchored and material:
         return "material", "a filing, trial, recall, rule or challenge"
     if anchored and consequence:

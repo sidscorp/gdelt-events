@@ -53,6 +53,11 @@ tests
 **Notes** — Tagging, the main and earlier candidate lists and the official feeds are unchanged. Off with
 full-text checks. A failed query leaves the briefing as before and is recorded in
 `interest_retrieval`. The ranking is English word rules.
+**First trial follow-up** — The live candidate list took in a weekend digest with an emptied summary, a
+"Top 5 articles" list, an anonymised case study and one man's alleged benefits theft. Digests, numbered
+lists, stock watchlists, case studies, individual allegations and headlines over 220 characters are now
+left out. A headline about families, patients, caregivers or community groups and what they stand to
+lose is labelled "Impact and access" even when it mentions a rule.
 
 ## 2026-12-26 — Candidate: related reporting on agency pages, page openings and freer explanations
 

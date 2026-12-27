@@ -182,6 +182,39 @@ def test_tiers(view, title, description, tier):
     assert rank(view, title, description) == tier
 
 
+EMPTIED = "A look at the week. The initial verified report was ."
+
+
+@pytest.mark.parametrize(("view", "title", "description"), [
+    ("fda-agency", "Weekend Wrap-Up: FDA decisions and drug trial news", EMPTIED),
+    ("fda-agency", "FDA drug news from the past week", EMPTIED),
+    ("fda-agency", "Top 5 FDA Drug Approval Articles of 2026", ""),
+    ("fda-agency", "Optimizing Chronic Cough Phase 3 Trials With Point-Of-Need Eye Assessments",
+     "A case study of how Company W met FDA trial safety requirements."),
+    ("fda-agency", "Faster FDA drug trials with home testing", "Company W cut visits in its FDA trial."),
+    ("va-news", "Las Vegas man accused of receiving VA benefits meant for late father", ""),
+    ("cms-news", "Woman charged with fraud over Medicaid claims", ""),
+    ("fda-agency", "Drug stocks facing an FDA decision this month", ""),
+    ("cms-news", "Medicare news round-up for the week", ""),
+    ("cms-news", "Medicare coverage changes " + "and more " * 25, ""),
+])
+def test_digests_lists_case_studies_and_allegations_are_left_out(view, title, description):
+    assert rank(view, title, description) == "incidental"
+
+
+@pytest.mark.parametrize(("view", "title", "description", "tier"), [
+    ("cms-news", "State challenges Medicaid fraud rule", "", "material"),
+    ("va-news", "VA announces new health clinics", "", "direct"),
+    ("fda-agency", "FDA reviews a drug filing", "The company a regulator cited filed again.", "material"),
+    ("cms-news", "Families lose access as Medicaid rule changes", "", "consequential"),
+    ("cms-news", "Community groups push back on Medicare rule costs", "", "consequential"),
+    ("cms-news", "CMS proposes Medicare rule changes for patients", "", "direct"),
+    ("cms-news", "Court ruling on Medicare rule expected", "", "material"),
+])
+def test_developments_near_those_shapes_stay(view, title, description, tier):
+    assert rank(view, title, description) == tier
+
+
 def test_a_registry_company_needs_filing_language():
     title = "Acme files an IND application for its implant"
     assert rank("fda-agency", title, paths=["terminology", "registry"]) == "material"

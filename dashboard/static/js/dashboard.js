@@ -1871,11 +1871,28 @@ if (typeof ResizeObserver === 'function' && siteHeader) {
   if (coverageNav) ro.observe(coverageNav);
 }
 window.addEventListener('resize', syncStickyHeaderOffset, { passive: true });
+const compactTopics = window.matchMedia('(max-width: 60rem)');
+const topicSearch = document.getElementById('topicSearch');
+topicSearch.addEventListener('input', () => {
+  showTopics(onlyStarred);
+  (compactTopics.matches ? topicsAside : document.getElementById('viewsBar')).scrollTop = 0;
+});
+document.getElementById('topicClose').addEventListener('click', () => {
+  setTopicMenu(false);
+  topicMenu.focus({ preventScroll: true });
+});
 function setTopicMenu(open) {
-  if (open) syncStickyHeaderOffset();
+  if (open) {
+    siteMenu.setAttribute('aria-expanded', 'false');
+    syncStickyHeaderOffset();
+  } else if (compactTopics.matches && topicSearch.value) {
+    topicSearch.value = '';
+    showTopics(onlyStarred);
+  }
   topicMenu.setAttribute('aria-expanded', String(open));
-  if (open) siteMenu.setAttribute('aria-expanded', 'false');
+  if (open && compactTopics.matches) topicsAside.scrollTop = 0;
 }
+compactTopics.addEventListener('change', () => setTopicMenu(false));
 topicMenu.addEventListener('click', () => {
   const open = topicMenu.getAttribute('aria-expanded') !== 'true';
   setTopicMenu(open);
@@ -1890,6 +1907,13 @@ document.addEventListener('click', (event) => {
   if (!topicMenu.offsetWidth || topicMenu.getAttribute('aria-expanded') !== 'true') return;
   if (topicsAside && topicsAside.contains(event.target)) return;
   if (topicMenu.contains(event.target)) return;
+  if (event.target.closest('#skipTopics, #backToTopics')) return;
+  setTopicMenu(false);
+});
+// Keyboard focus must not move behind the open sheet.
+document.addEventListener('focusin', (event) => {
+  if (!topicMenu.offsetWidth || topicMenu.getAttribute('aria-expanded') !== 'true') return;
+  if (topicsAside.contains(event.target) || event.target === topicMenu) return;
   setTopicMenu(false);
 });
 window.addEventListener('resize', () => {
@@ -1902,7 +1926,8 @@ document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || !topicMenu.offsetWidth || document.querySelector('dialog[open]')) return;
   for (const button of [topicMenu, siteMenu]) {
     if (button.getAttribute('aria-expanded') !== 'true') continue;
-    button.setAttribute('aria-expanded', 'false');
+    if (button === topicMenu) setTopicMenu(false);
+    else button.setAttribute('aria-expanded', 'false');
     button.focus();
   }
 });
@@ -2041,9 +2066,11 @@ function showTopics(starred) {
   document.getElementById('myTopics').title = hasStars ? 'Show starred topics' : 'Star a topic to save it here';
   document.getElementById('myTopics').setAttribute('aria-pressed', String(onlyStarred));
   document.getElementById('allTopics').setAttribute('aria-pressed', String(!onlyStarred));
+  const query = topicSearch.value.trim().toLowerCase();
   for (const el of choices) {
     const saved = starredTopics.has(el.dataset.topic);
-    el.hidden = onlyStarred && !saved;
+    el.hidden = (onlyStarred && !saved) ||
+      !el.querySelector('.view-pill-name').textContent.toLowerCase().includes(query);
     const star = el.querySelector('.topic-star');
     star.textContent = saved ? '★' : '☆';
     star.setAttribute('aria-pressed', String(saved));
@@ -2051,6 +2078,8 @@ function showTopics(starred) {
   for (const row of document.querySelectorAll('#viewsBar .topic-row')) {
     row.hidden = !row.querySelector('.topic-choice:not([hidden])');
   }
+  document.getElementById('topicEmpty').hidden =
+    !query || !choices.length || choices.some(el => !el.hidden);
 }
 
 function topicChoice(view, button) {

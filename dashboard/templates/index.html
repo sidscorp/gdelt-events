@@ -18,7 +18,7 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=48">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=49">{% endblock %}
 {% block theme_toggle %}{% endblock %}
 {% block content %}
 <a class="skip-link" href="#coverage">Skip to briefing</a>
@@ -268,10 +268,14 @@
 </section>
 </main>
 <div class="topics-resizer" id="topicsResizer" role="separator" aria-orientation="vertical"
-     aria-label="Resize topics panel" aria-valuemin="240" aria-valuemax="544" aria-valuenow="368"
+     aria-label="Resize topics panel" aria-valuemin="272" aria-valuemax="544" aria-valuenow="368"
      tabindex="0" title="Drag to resize topics; double-click to reset"><span class="topics-resizer-handle" aria-hidden="true"></span></div>
 <aside id="topics" aria-label="Topics" tabindex="-1">
   <div id="topicPanel">
+    <div class="topic-tools">
+      <input id="topicSearch" type="search" placeholder="Find a topic" aria-label="Find a topic" aria-controls="viewsBar" autocomplete="off">
+      <button type="button" id="topicClose" aria-label="Close topics">Close</button>
+    </div>
     <div class="topic-tabs" role="group" aria-label="Topics to display">
       <button id="allTopics" aria-pressed="true">All topics</button>
       <button id="myTopics" aria-pressed="false" disabled title="Star a topic to save it here">My topics</button>
@@ -282,6 +286,7 @@
     <p class="topic-key"><span id="countWindow">Articles in 24h</span> · All languages<br>Trend compares the last 3h with the average 3h period over the prior 24h.</p>
     <p class="topic-key" id="chartHelp" hidden>Articles/hour across all languages before grouping. Choose a day to open its articles with your filters applied. Use ← and → to move between days.</p>
     <p class="topic-key" id="activityError" role="status" hidden>Topic activity unavailable. Toggle charts to retry.</p>
+    <p class="topic-key" id="topicEmpty" role="status" hidden>No matching topics.</p>
     <div class="views-bar" id="viewsBar"></div>
   </div>
 </aside>
@@ -305,6 +310,6 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=50"></script>
+<script src="/static/js/dashboard.js?v=51"></script>
 <script src="/static/js/markdown.js?v=42"></script>
 {% endblock %}

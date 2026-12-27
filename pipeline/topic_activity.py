@@ -1,15 +1,13 @@
 """Per-topic GAL article counts, published once per ingest for dashboard readers."""
 import json
 import logging
-import time
 from bisect import bisect_left, bisect_right
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 
-import duckdb
-
 from .config import DATA_DIR, RETENTION_DAYS
+from .db_retry import connect_with_retry
 
 SNAPSHOT = DATA_DIR / "topic_activity.json"
 log = logging.getLogger(__name__)
@@ -54,25 +52,12 @@ def report_counts(con, now):
     return reports
 
 
-def _open_snapshot_source(db_path):
-    """Read-only connection, waiting briefly for another process to let go of the file."""
-    for attempt in range(1, 5):
-        try:
-            return duckdb.connect(str(db_path), read_only=True)
-        except duckdb.IOException as exc:
-            # Imported here: the dashboard reads this module and needs no loader.
-            from .loader import is_lock_conflict
-            if attempt == 4 or not is_lock_conflict(exc):
-                raise
-            time.sleep(attempt)
-
-
 def refresh(db_path):
     # Keep the native batch timestamps. Rounding to hours changes sliding
     # counts at :15/:30/:45 and prevents accurate historical window selection.
     now = datetime.utcnow()
     cutoff = stamp(now - timedelta(days=RETENTION_DAYS))
-    with _open_snapshot_source(db_path) as con:
+    with connect_with_retry(db_path, read_only=True, budget_s=15.0) as con:
         rows = con.execute("""
             SELECT category, crawled_at, count(*)
             FROM article_tags

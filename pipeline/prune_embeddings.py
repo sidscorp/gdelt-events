@@ -12,17 +12,16 @@ Usage:
 import logging
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
-
-import duckdb
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("prune")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import embedding_store
-
-DB_PATH = Path(__file__).resolve().parent.parent / "data" / "gdelt.duckdb"
+from config import DB_PATH
+from db_retry import connect_with_retry
 
 
 def main():
@@ -42,12 +41,11 @@ def main():
 
     # Get all current URLs from GAL
     log.info("Loading current URLs from GAL...")
-    duck = duckdb.connect(str(DB_PATH), read_only=False)
-    duck.execute("SET threads = 4")
-    gal_urls = {r[0] for r in duck.execute(
-        "SELECT url FROM gal WHERE language = 'en'"
-    ).fetchall()}
-    duck.close()
+    with closing(connect_with_retry(DB_PATH, read_only=True)) as duck:
+        duck.execute("SET threads = 4")
+        gal_urls = {r[0] for r in duck.execute(
+            "SELECT url FROM gal WHERE language = 'en'"
+        ).fetchall()}
     log.info("URLs in GAL: %d", len(gal_urls))
 
     # URLs in store but no longer in GAL = pruned by retention

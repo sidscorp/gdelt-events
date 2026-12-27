@@ -21,7 +21,7 @@ from parsers import (
     parse_enhanced_list, parse_locations, format_timestamp, time_ago,
 )
 from articles import (
-    _api_articles_inner, _feed_cache, _feed_cache_key, _data_version, _BOOT_ID,
+    GlobalCandidatesUnavailable, _api_articles_inner, _feed_cache, _feed_cache_key, _data_version, _BOOT_ID,
     _FEED_TTL_S, _FEED_CACHE_MAX, _parse_date_filters, GAL_COLS, _gal_table,
 )
 
@@ -439,6 +439,9 @@ def api_articles():
             if len(_feed_cache) > _FEED_CACHE_MAX:
                 _feed_cache.pop(min(_feed_cache, key=lambda k: _feed_cache[k][0]), None)
         return resp
+    except GlobalCandidatesUnavailable:
+        return jsonify({'error': 'Global articles temporarily unavailable. Try again shortly.',
+                        'articles': [], 'total': 0, 'page': 1, 'per_page': 50, 'pages': 0}), 503
     except duckdb.InterruptException:
         return jsonify({
             "error": "Query timed out server-side. Try a narrower time window.",

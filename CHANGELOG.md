@@ -17,6 +17,82 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-27 — Candidate: Integrated reader recovery
+
+**What** — Merges production's recovery fixes (`18ecab7`, documented at `c84454a`) into the reader
+candidate: semantic jobs and the topic activity refresh wait out another process's DuckDB lock through
+one shared helper, a partial embedding run fails, and a Global window whose source query failed is
+reported as an error rather than as empty. The candidate keeps its richer Topics sheet and search,
+which already contain production's compact-sheet fix.
+**Why** — The reader candidate has to carry the fixes already live before it can be staged.
+**How it was verified** — Candidate only, not deployed. Offline on macOS: the non-live pytest suite,
+the topic activity, topics layout, reader zone and Topics viewport scripts, and pinned ruff. No model
+calls, not run on Windows. Dev staging is prepared separately.
+**Files** — merge of the files in the entries below; conflicts resolved in `CHANGELOG.md`,
+`dashboard/articles.py`, `pipeline/loader.py`, `pipeline/topic_activity.py`, static files and tests
+
+## 2026-12-27 — Production: semantic recovery and Global candidate handling
+
+**What** — Promoted the three candidate entries below together at `18ecab7`.
+**Why** — Repeated database contention blocked scheduled work; a Global refresh
+reported no candidates even as ingestion continued. Its exact cause is unproven.
+**How it was verified** — 64 isolated checks passed on each of Windows and macOS.
+All nine installed files matched the release. After the scoped restart, all 20
+public smoke checks passed, the homepage served 50 cards and Global Now was fresh.
+**Files** — The nine runtime Python files in the entries below. No static or schema changes.
+**Notes** — No historical cluster replay. A separate external monitor checks the
+public homepage, date feed and Global Now every five minutes.
+
+## 2026-12-27 — Candidate: failed Global candidate queries are not reported as an empty window
+
+**What** — When the Global window yields no cards and a source query failed, the error is now
+raised (briefings report `event_query_failed`, which prewarm retries) instead of returning an empty
+list. A missing clusters table is still tolerated, and partial results are still served. Prewarm
+gives a product still failing `db_busy` after its retry one more attempt.
+**Why** — Global Now warned `insufficient_articles`, while both candidate queries in
+`_global_window_events` discarded their exceptions. Nothing shows whether a query actually failed
+or the window was short; this stops a failure from looking like the latter.
+**How it was verified** — Candidate only, not deployed. `pytest -q tests/test_global_candidate_recovery.py tests/test_importance.py
+tests/test_prewarm_concurrency.py tests/test_topic_activity.py` on macOS with synthetic data:
+47 passed; `git diff --check`
+passed. No model calls; not run on Windows.
+**Files** — `dashboard/articles.py`, `dashboard/routes/api_feed.py`,
+`pipeline/prewarm_briefings.py`, `tests/test_global_candidate_recovery.py`
+**Notes** — The Global importance feed uses the same function, so a query failure with no other
+cards now answers a JSON 503 there instead of an empty 200 page. The reply is not cached and does
+not include the database error.
+
+## 2026-12-27 — Candidate: topic activity refresh waits out a DuckDB lock
+
+**What** — The topic activity refresh waits up to 15s on another process's DuckDB lock before
+failing. Other open errors still fail at once and leave the published snapshot in place.
+**Why** — At 09:15 on 2026-12-27, 4962 GAL articles loaded but the topic activity refresh failed
+opening DuckDB on another process's lock. The failure was nonfatal to the ingest.
+**How it was verified** — Candidate only, not deployed. `pytest -q tests/test_semantic_recovery.py
+tests/test_topic_activity.py` on macOS: first 23 passed, 1 failed (`test_starred_selection`, a
+stale Node harness raising `topicSearch is not defined`); after updating the harness, 24 passed.
+`git diff --check` passed. Synthetic lock injection only; no UI changes; not run on Windows.
+**Files** — `pipeline/topic_activity.py`, `tests/test_semantic_recovery.py`,
+`tests/js/topic_activity.mjs`
+
+## 2026-12-27 — Candidate: semantic jobs wait for DuckDB and fail on partial embedding
+
+**What** — Embedding, pruning and clustering open DuckDB with a bounded lock-conflict retry;
+embed and prune read it read-only. Clustering loads its manifest, FAISS index and vectors before
+opening production, then adds any vectors committed during that load. The loader reads a lock
+holder's command line with `ps` on macOS. An embedding run that stores fewer articles than it found now raises before
+pill scoring; batches already stored are kept.
+**Why** — On 2026-12-27: DuckDB contention errors on Windows; the scorer timed out after 90s while
+clustering held a production reader during its index load (more than 140s observed); and an embed
+run stored 0 of 2072 articles yet reported success, following a missing Ollama runtime. The root
+cause of the prune failure is not established.
+**How it was verified** — Candidate only, not deployed. `pytest -q tests/test_semantic_recovery.py
+tests/test_loader_lock_retry.py` with synthetic temporary data: 16 passed on macOS; no live app,
+FAISS index or model. Not run on Windows.
+**Files** — `pipeline/db_retry.py`, `pipeline/loader.py`, `pipeline/embed_new_articles.py`,
+`pipeline/build_clusters.py`, `pipeline/prune_embeddings.py`, `tests/test_semantic_recovery.py`
+**Notes** — No scoring, watermark, clustering or retention changes.
+
 ## 2026-12-26 — Topics and reader release rehearsal (not production)
 
 **What** — Runtime `af018db` brings together the Topics explorer, search, reading settings,

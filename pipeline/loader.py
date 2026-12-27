@@ -25,6 +25,7 @@ from pathlib import Path
 import duckdb
 
 from .config import DB_PATH
+from .db_retry import is_lock_conflict
 from .downloader import FILENAME_RE
 from .schema import TABLE_MAP, create_tables, read_csv_sql, select_columns
 
@@ -59,14 +60,6 @@ LOCK_RETRY_MAX_SLEEP_S = 5.0
 # Progress line this often while waiting, so a long queue is visible in the log.
 LOCK_WAIT_PROGRESS_EVERY_S = 60.0
 
-# A failed open can mean "another process holds it" or a real IO fault. Only the
-# former deserves the bulk budget; a full disk must not stall a load for 30 minutes.
-_LOCK_HINTS = (
-    "being used by another process",
-    "File is already open in",
-    "Could not set lock",
-    "Conflicting lock",
-)
 _HOLDER_RE = re.compile(
     r"File is already open in\s+(?P<exe>.+?)\s*\(PID (?P<pid>\d+)\)", re.S
 )
@@ -87,12 +80,6 @@ class DbLockTimeout(RuntimeError):
         self.waited_s = waited_s
         self.attempts = attempts
         self.last_error = last_error
-
-
-def is_lock_conflict(exc: BaseException) -> bool:
-    """True when the error says another process holds the database file."""
-    text = str(exc)
-    return any(hint in text for hint in _LOCK_HINTS)
 
 
 def holder_from_error(exc: BaseException) -> tuple[str | None, int | None]:

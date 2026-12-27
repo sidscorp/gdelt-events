@@ -40,7 +40,7 @@ function mount() {
     choices.push(choice);
   }
   vm.runInContext('showTopics(topicTab)', context);
-  return { tabs: ids, choices };
+  return { tabs: ids, choices, search(value) { context.topicSearch.value = value; vm.runInContext('showTopics(topicTab)', context); } };
 }
 const initial = mount();
 assert.equal(initial.tabs.allTopics.attrs['aria-pressed'], 'true');
@@ -60,3 +60,13 @@ assert.deepEqual(choices.map(c => c.hidden), [true, true]);
 assert.equal(tabs.topicEmpty.hidden, false);
 tabs.trendingTopics.click();
 assert.equal(tabs.topicEmpty.textContent, 'Trending needs current activity data.');
+initial.search('ENER');
+assert.deepEqual(initial.choices.map(c => c.hidden), [true, false]);
+// On All, three characters also search stories and names, so only a shorter miss says nothing matched.
+initial.search('missing');
+assert.deepEqual(initial.choices.map(c => c.hidden), [true, true]);
+assert.equal(initial.tabs.topicEmpty.hidden, true);
+initial.search('zz');
+assert.equal(initial.tabs.topicEmpty.hidden, false);
+initial.search('');
+assert.deepEqual(initial.choices.map(c => c.hidden), [false, false]);

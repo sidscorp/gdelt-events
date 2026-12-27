@@ -16,18 +16,18 @@ Usage:
 import logging
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
-
-import duckdb
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("embed_new")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import embedding_store
+from config import DB_PATH
+from db_retry import connect_with_retry
 from embedder import embed_texts
 
-DB_PATH = Path(__file__).resolve().parent.parent / "data" / "gdelt.duckdb"
 BATCH_SIZE = 256
 MAX_PER_RUN = 50_000  # cap per run to keep cycle short
 DUCKDB_CHUNK = 5_000  # rows per DuckDB query
@@ -111,13 +111,12 @@ def status():
     log.info("  Total file rows: %d", s["total_rows"])
     log.info("  Vectors file:    %.1f MB", s["vectors_file_mb"])
 
-    con = duckdb.connect(str(DB_PATH))
-    n_gal = con.execute(
-        "SELECT count(*) FROM gal WHERE language = 'en'"
-    ).fetchone()[0]
+    with closing(connect_with_retry(DB_PATH, read_only=True)) as con:
+        n_gal = con.execute(
+            "SELECT count(*) FROM gal WHERE language = 'en'"
+        ).fetchone()[0]
     log.info("  GAL English:     %d articles", n_gal)
     log.info("  Coverage:        %.1f%%", s["active"] / max(n_gal, 1) * 100)
-    con.close()
 
 
 def main():
@@ -134,12 +133,11 @@ def main():
     log.info("Looking for missing URLs (max %d, hours_back=%d)...",
              max_per_run, hours_back)
 
-    con = duckdb.connect(str(DB_PATH))  # same mode as dashboard (no read_only)
-    con.execute("SET threads = 2")
+    with closing(connect_with_retry(DB_PATH, read_only=True)) as con:
+        con.execute("SET threads = 2")
 
-    t0 = time.time()
-    missing = find_missing_urls(con, max_per_run, hours_back=hours_back)
-    con.close()  # release DuckDB immediately so dashboard isn't blocked
+        t0 = time.time()
+        missing = find_missing_urls(con, max_per_run, hours_back=hours_back)
     log.info("Found %d missing URLs in %.1fs", len(missing), time.time() - t0)
 
     if not missing:
@@ -152,6 +150,8 @@ def main():
     elapsed = time.time() - t0
     rate = n / elapsed if elapsed > 0 else 0
     log.info("Embedded %d articles in %.1fs (%.0f/sec)", n, elapsed, rate)
+    if n != len(missing):
+        raise RuntimeError(f'Incomplete embedding run: stored {n} of {len(missing)} articles')
 
     s = embedding_store.stats()
     log.info("Store now has %d active vectors", s["active"])

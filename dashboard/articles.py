@@ -1254,6 +1254,10 @@ def _global_day_events(con, start, end, en_only=True):
     return cards
 
 
+class GlobalCandidatesUnavailable(RuntimeError):
+    """No usable Global cards after a source query failed."""
+
+
 def _global_window_events(con, cutoff, en_only=True, end=None,
                           cluster_limit=IMP_GLOBAL_CLUSTERS, singles_limit=IMP_GLOBAL_SINGLES):
     """Global view candidates: the window's most-covered events (clusters table,
@@ -1264,6 +1268,7 @@ def _global_window_events(con, cutoff, en_only=True, end=None,
     """
     if end is not None:
         return _global_day_events(con, cutoff, end, en_only=en_only)
+    query_error = None
     cards = []
     try:
         rows = con.execute(
@@ -1276,8 +1281,10 @@ def _global_window_events(con, cutoff, en_only=True, end=None,
             card = _card_from_cluster(*row)
             if card:
                 cards.append(card)
-    except Exception:
-        pass  # clusters table absent -> singletons only
+    except duckdb.CatalogException:
+        pass  # older snapshots may not have clusters
+    except Exception as exc:
+        query_error = exc
     try:
         lang_cond = "AND language = 'en' " if en_only else ""
         srows = con.execute(
@@ -1299,8 +1306,10 @@ def _global_window_events(con, cutoff, en_only=True, end=None,
             art["variants"] = []
             cards.append(art)
             added += 1
-    except Exception:
-        pass
+    except Exception as exc:
+        query_error = exc
+    if not cards and query_error is not None:
+        raise GlobalCandidatesUnavailable('Global candidate query unavailable') from query_error
     return cards
 
 

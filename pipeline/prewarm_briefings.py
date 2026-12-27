@@ -431,7 +431,9 @@ def run_products(tasks, *, workers=None, stagger=STAGGER_S, busy_retries=1,
     once after the queue drains - it is a skip, not a failure, since the
     generation it collided with is still running and the next scheduled run
     would pick it up anyway. The same deferral covers RETRYABLE_FAILURES, which
-    also clear on their own within seconds.
+    also clear on their own within seconds. With the default ``busy_retries=1``,
+    a task still failing db_busy after that retry gets one more: no model call
+    was made, so it costs nothing to ask again.
     """
     cap = regen_cap()
     workers = max(1, min(int(workers), cap)) if workers else cap
@@ -471,7 +473,11 @@ def run_products(tasks, *, workers=None, stagger=STAGGER_S, busy_retries=1,
                 if out.status == "busy" or (out.status == "fail"
                                             and out.reason in RETRYABLE_FAILURES):
                     deferred.append((key, fn))
-            if not deferred or tries >= busy_retries:
+            if tries >= busy_retries:
+                if tries != 1 or busy_retries != 1:
+                    break
+                deferred = [(key, fn) for key, fn in deferred if report.outcomes[key].reason == 'db_busy']
+            if not deferred:
                 break
             tries += 1
             report.retried += len(deferred)
@@ -744,8 +750,8 @@ def main():
     skipped = report.count("skip")
     print(f"[{time.strftime('%H:%M:%S')}] no LLM call: {skipped}/{total}", flush=True)
     if report.retried:
-        print(f"[{time.strftime('%H:%M:%S')}] {report.retried} product(s) hit a held resource "
-              f"(generation cap or a database lock) and were retried once", flush=True)
+        print(f"[{time.strftime('%H:%M:%S')}] {report.retried} retry attempt(s) after a held or "
+              f"failing resource (generation cap, database lock or event query)", flush=True)
 
     ok_count = report.count("ok")
     busy_count = report.count("busy")

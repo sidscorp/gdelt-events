@@ -35,6 +35,25 @@ of the 25 runtime paths on a separate copy. See `docs/discovery-dev.md` for the 
 **Notes** — JS v57, dashboard CSS v53, service worker v82. No production scheduler run or release
 is implied. No account migrations. Keep the last known good registry and index together on rollback.
 
+## 2026-12-26 — Candidate: earlier coverage is reviewed separately, over each feed's own window
+
+**What** — Each feed has its own retention and look-back window (24/48 hours up to 72/168). Older
+reports are retrieved in separate bounded queries, core and deeper ages apart, and judged by one
+dedicated editor call that quotes the source; up to 3 are listed with a date they were covered. This
+replaces mixing earlier rows into the main editor's list when current candidates were few, and the
+72-hour widening outside full-text mode. The new-story cut-off stays 24 hours.
+**Why** — One shared 72-hour rule fitted neither fast nor slow topics, and earlier reporting only
+appeared when current candidates were almost absent.
+**How it was verified** — Pre-deployment checks: the offline suite with synthetic data, stubbed
+queries and a scripted model. No new live model generation; query cost over up to 7 days on real data
+has not been measured.
+**Files** — `dashboard/rolling_now.py`, `dashboard/briefing.py`, `dashboard/briefing_evidence.py`,
+`dashboard/routes/api_briefing.py`, `dashboard/templates/methodology.html`, tests
+**Notes** — One more model call on most runs. A failed review or older-report query keeps current news;
+with nothing current it keeps the previous briefing. Full-text mode keeps the old widening and has no earlier review.
+"Already briefed" memory is still 72 hours, so an older briefed story can reappear as earlier coverage.
+Decision keys change, so cached judgements are made again once.
+
 ## 2026-12-26 — Candidate: thin feeds show dated earlier reporting and recover missing impact
 
 **What** — With 1 to 5 current candidates, up to 16 distinct reports from 24–72 hours ago are judged in

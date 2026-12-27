@@ -33,6 +33,7 @@ from briefing_evidence import (
 from db import get_db
 from pipeline.prewarm_briefings import CADENCE_HOURS, fresh_s, next_run_at, now_ttl_s, prewarm_due
 from briefing import (
+    NOW_EARLIER_LIMIT,
     BRIEFING_MODEL,
     _build_daily_prompt, _chat, _daily_fulltext,
     _fetch_daily_events, _fetch_now_events, _ts_dt,
@@ -495,20 +496,20 @@ def _source_freshness(url):
     return evaluate_source_freshness(url)
 
 
-THIN_POOL = 5           # this few current candidates and older reporting is offered too
-EARLIER_MAX = 16
-
-
-def _earlier_candidates(events, fresh, now):
-    """Distinct reports last seen 24 to 72 hours ago, marked as background only."""
-    newest, oldest = now - timedelta(hours=NOW_WINDOW_H), now - timedelta(hours=NOW_WIDENED_H)
-    earlier = []
-    for event in events:
+def _earlier_pool(events, known, core_from, oldest, first_number):
+    """Reports last seen before the current window, distinct from everything already on the page."""
+    pool = []
+    # The dedicated, age-balanced retrieval goes first.
+    for event in sorted(events, key=lambda e: not e.get("_history")):
         seen = _ts_dt(event.get("latest_seen"))
-        if (len(earlier) < EARLIER_MAX and seen and oldest <= seen < newest
-                and not any(now_integrity.same_event(event, other) for other in fresh + earlier)):
-            earlier.append(dict(event, _earlier_only=True))
-    return earlier
+        if (event.get("_history_failed") or len(pool) >= NOW_EARLIER_LIMIT or not seen or not oldest <= seen < core_from
+                or not (event.get("link") or event.get("url"))
+                or any(now_integrity.redundant_link(event, other) for other in known + pool)
+                or any(event.get("url") and event["url"] in (other.get("url"), other.get("link"))
+                       for other in known + pool)):
+            continue
+        pool.append(dict(event, n=first_number + len(pool)))
+    return pool
 
 
 def _generate_now(view_id, trigger):
@@ -527,24 +528,28 @@ def _generate_now(view_id, trigger):
     # The candidate pool is a 72h importance list; this briefing covers the
     # window, so a story whose coverage went quiet before it is out of scope.
     cutoff = candidate_observed_at - timedelta(hours=hours)
-    windowed = [e for e in events
-                if cutoff <= (_ts_dt(e.get("latest_seen")) or datetime.min) <= candidate_observed_at]
-    if not windowed:
-        # A narrow curated feed (NIH, VA) can have no coverage at all inside the
-        # window. Widen once; what turns up is listed as earlier coverage.
+    fulltext = fulltext_fetch.enabled()
+    core, extended = rolling_now.windows(view_id)
+    windowed = [e for e in events if not e.get("_history")
+                and cutoff <= (_ts_dt(e.get("latest_seen")) or datetime.min) <= candidate_observed_at]
+    if not windowed and fulltext:
+        # Full-text mode has no earlier-coverage review: a narrow curated feed with nothing
+        # current widens once, and what turns up is listed as earlier coverage.
         hours = NOW_WIDENED_H
         widened_cutoff = candidate_observed_at - timedelta(hours=hours)
-        windowed = [e for e in events
-                    if widened_cutoff <= (_ts_dt(e.get("latest_seen")) or datetime.min)
+        windowed = [e for e in events if not e.get("_history")
+                    and widened_cutoff <= (_ts_dt(e.get("latest_seen")) or datetime.min)
                     <= candidate_observed_at]
-    elif len(windowed) <= THIN_POOL and not fulltext_fetch.enabled():
-        windowed = windowed + _earlier_candidates(events, windowed, candidate_observed_at)
     for i, e in enumerate(windowed):
         e["n"] = i + 1
     # Stories the page has been keeping in view were seen too. They only mark repeats:
     # they come after the numbered items the model is shown and are never a baseline.
     on_page = [dict(r["source"], headline=r.get("headline"), text=r.get("text"))
                for r in rolling if isinstance(r, dict) and isinstance(r.get("source"), dict)]
+    unavailable = not fulltext and any(e.get("_history_failed") for e in events)
+    older = [] if fulltext or unavailable else _earlier_pool(
+        events, windowed + on_page + history + prior_items, cutoff,
+        candidate_observed_at - timedelta(hours=extended), len(windowed) + 1)
 
     t0 = _time.time()
     try:
@@ -568,6 +573,20 @@ def _generate_now(view_id, trigger):
     selected = result["selected"]
     evidence = {int(k): v for k, v in (result["evidence"] or {}).items()}
     pmeta = result["meta"]
+    if unavailable:
+        # Not having the older reporting is not the same as it holding nothing.
+        earlier = []
+        pmeta["earlier_review"] = {"status": "failed", "considered": 0, "accepted": [],
+                                   "error": "earlier retrieval unavailable"}
+    else:
+        earlier = briefing_evidence.review_earlier(
+            older, view_name, view_desc, core, extended, candidate_observed_at,
+            _evidence_chat, _source_freshness, pmeta)
+    if pmeta["earlier_review"]["status"] == "failed" and not selected:
+        # Nothing current and no judgement on the rest: keep what the reader has.
+        raise BriefingGenerationError("now_pipeline", "earlier coverage review failed with nothing current: "
+                                      + pmeta["earlier_review"].get("error", ""))
+    evidence.update({c["n"]: c["judged"] for c in earlier})
     window_start = result["window_start"]
     chosen = {c["n"] for c in selected}
     by_n = {c["n"]: c for c in windowed}
@@ -598,7 +617,7 @@ def _generate_now(view_id, trigger):
                      + list(pmeta.get("gate_rejections") or []))
     # Approved and set aside for the page is not a rejection.
     explained = {r.get("n") for r in gate_rejected} | {
-        n for field in ("earlier_ids", "context_ids", "supporting_ids") for n in pmeta.get(field) or []}
+        n for field in ("context_ids", "supporting_ids") for n in pmeta.get(field) or []}
     for v in pmeta.get("verdicts") or []:
         if v.get("include") and v["n"] not in chosen and v["n"] not in explained:
             status = pmeta.get("fulltext", {}).get(str(v["n"]), {}).get("status")
@@ -615,7 +634,7 @@ def _generate_now(view_id, trigger):
         "pipeline": "evidence-first/v1",
         "window_hours": hours,
         "widened": hours != NOW_WINDOW_H,
-        "n_candidates": pmeta.get("n_candidates"),
+        "n_candidates": (pmeta.get("n_candidates") or 0) + len(older),
         "n_sources": len(selected),
         "candidate_observed_at": _utc_stamp(candidate_observed_at),
         "baseline_generated_at": previous_at,
@@ -646,7 +665,7 @@ def _generate_now(view_id, trigger):
         "prompts": result.get("prompts") or {},
         "payload": result["payload"],
         "editor_selection": {
-            "n_candidates": pmeta.get("n_candidates"),
+            "n_candidates": (pmeta.get("n_candidates") or 0) + len(older),
             "n_chosen": len(selected),
             "fell_back": False,
             "verdicts": verdicts,
@@ -666,7 +685,7 @@ def _generate_now(view_id, trigger):
 
     cache_key = now_cache_key(view_id)
     sources_payload = _now_sources_payload(
-        windowed, selected, evidence, window_start, now=candidate_observed_at
+        windowed + older, selected, evidence, window_start, now=candidate_observed_at
     )
     # A quiet edition has no writer prose to check.
     if "fulltext" in pmeta and not meta["quiet"]:
@@ -686,8 +705,10 @@ def _generate_now(view_id, trigger):
     meta["context_ids"] = pmeta.get("context_ids") or []
     meta["supporting_ids"] = pmeta.get("supporting_ids") or []
     meta["editorial_memory"] = pmeta.get("editorial_memory") or {}
-    meta["earlier_ids"] = pmeta.get("earlier_ids") or []
-    meta["earlier_searched"] = bool(pmeta.get("earlier_searched"))
+    meta["desk_hours"] = [core, extended]
+    meta["earlier_review"] = pmeta["earlier_review"]
+    meta["earlier_ids"] = [c["n"] for c in earlier]
+    meta["earlier_searched"] = pmeta["earlier_review"]["status"] == "ok"
     meta["disqualified_ids"] = (list(pmeta.get("disqualified_ids") or [])
                                 + [r.get("n") for r in pmeta.get("freshness_rejected") or []])
     meta["fulltext_mode"] = fulltext_fetch.enabled()

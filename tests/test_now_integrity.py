@@ -258,6 +258,15 @@ def test_a_named_earlier_item_needs_more_than_two_shared_words():
                           dict(old, text="It cost 90 million."))
 
 
+@pytest.fixture
+def widening(monkeypatch):
+    """Full-text mode, the one path that still widens the main pipeline to 72 hours."""
+    import briefing_evidence
+
+    monkeypatch.setattr(briefing_evidence.fulltext_fetch, "enabled", lambda: True)
+    monkeypatch.setattr(briefing_evidence.fulltext_fetch, "enrich", lambda selected: (selected, {}))
+
+
 # --- frozen audit reports ----------------------------------------------------
 
 def report(title, description):
@@ -362,7 +371,7 @@ def test_frozen_vessel_reports_reach_the_writer_once(run):
     assert [s["n"] for s in sources if s["chosen"]] == [1]
 
 
-def test_a_merged_report_stands_for_its_story_in_a_widened_window(run):
+def test_a_merged_report_stands_for_its_story_in_a_widened_window(run, widening):
     reports = [report("Dock workers approve new contract", "Dock workers approved a new contract."),
                report("Port labour deal approved by dock union",
                       "Dock workers approved a contract covering crane operators at the port."),
@@ -375,7 +384,7 @@ def test_a_merged_report_stands_for_its_story_in_a_widened_window(run):
     assert meta["widened"] and [s["n"] for s in sources if s["chosen"]] == [1]
 
 
-def test_a_widened_window_does_not_list_what_was_already_briefed(run):
+def test_a_widened_window_does_not_list_what_was_already_briefed(run, widening):
     run.previous([OLD])
     events = [story("dredge", BASE, hours=30, first=40),
               story("new", "Library reopens after a long roof replacement project", hours=30, first=40)]
@@ -506,11 +515,13 @@ def run(users_db, client, monkeypatch):  # noqa: F811
     monkeypatch.setattr(route, "_source_freshness", lambda url: {"fresh": True})
     headers = worker_headers(monkeypatch)
 
-    def go(events, selection=(), consolidation=(), written=None, view="Global News", review=None):
+    def go(events, selection=(), consolidation=(), written=None, view="Global News", review=None,
+           earlier=()):
         calls = []
         replies = {"editor of a news briefing": selection, "fact extraction stage": consolidation,
                    "You are writing a briefing": written,
-                   "whether a report states something concrete": review}
+                   "whether a report states something concrete": review,
+                   "earlier coverage editor": earlier}
 
         def chat(prompt, max_tokens, temperature):
             key = next(k for k in replies if k in prompt)
@@ -663,7 +674,7 @@ def test_an_empty_pool_is_quiet_without_any_model_call(run, events):
     assert "No significant new reporting" in briefing and "Earlier coverage" not in briefing
 
 
-def test_widened_window_lists_earlier_coverage_without_writer_claims(run):
+def test_widened_window_lists_earlier_coverage_without_writer_claims(run, widening):
     events = [story(str(i), title, hours=30 + i, first=40) for i, title in enumerate([
         "Bridge repairs finish ahead of the spring season",
         "Library reopens after a long roof replacement project",
@@ -740,9 +751,15 @@ def test_a_future_baseline_is_refused(run):
     assert meta["delta_mode"] == "asof" and meta["baseline_generated_at"] is not None
 
 
-def test_a_quiet_edition_without_a_baseline_does_not_promote_what_it_listed(run):
+def test_a_quiet_edition_without_a_baseline_does_not_promote_what_it_listed(run, monkeypatch):
+    import briefing_evidence
+
     old = story("old", "Library reopens after a long roof replacement project", hours=30, first=40)
-    _, _, (briefing, meta, _, _) = run([old], picks(1), [fact(1)])
+    # Full-text mode, the one path that still widens, for the quiet edition only.
+    with monkeypatch.context() as patch:
+        patch.setattr(briefing_evidence.fulltext_fetch, "enabled", lambda: True)
+        patch.setattr(briefing_evidence.fulltext_fetch, "enrich", lambda selected: (selected, {}))
+        _, _, (briefing, meta, _, _) = run([old], picks(1), [fact(1)])
     assert "Earlier coverage" in briefing
     assert meta["last_substantive"] == {"generated_at": None, "published": []}
     _, _, (_, meta, _, _) = run([story("x", "Ferry service resumes across the eastern strait")],
@@ -755,7 +772,7 @@ def test_a_quiet_edition_without_a_baseline_does_not_promote_what_it_listed(run)
     ([story("old", "Parish fete raffle draws a modest crowd", hours=30, first=40)],
      [{"id": 1, "include": False}], ()),
 ], ids=["nothing at all", "nothing selected"])
-def test_the_wider_search_is_stated_even_with_nothing_to_list(run, events, selection, consolidation):
+def test_the_wider_search_is_stated_even_with_nothing_to_list(run, events, selection, consolidation, widening):
     _, _, (briefing, meta, _, _) = run(events, selection, consolidation)
     assert meta["widened"] and "widened to the last 72 hours" in briefing
 

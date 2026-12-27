@@ -86,8 +86,9 @@ def test_nothing_eligible_stays_quiet_and_claims_no_update():
 
 
 @pytest.mark.parametrize(("view", "core", "extended"), [
-    ("", 24, 48), ("energy-climate", 24, 48), ("cyber-attacks", 24, 72),
-    ("geopolitics-conflict", 24, 72), ("medical-devices", 48, 168), ("fda-agency", 72, 168),
+    ("", 24, 48), ("us", 24, 48), ("cyber-attacks", 24, 72), ("ai-general", 24, 72),
+    ("geopolitics-conflict", 24, 72), ("energy-climate", 48, 168), ("public-health", 48, 168),
+    ("medical-devices", 72, 168), ("fda-agency", 72, 168),
 ])
 def test_retention_depends_on_the_feed_and_salience(view, core, extended):
     assert rn.windows(view) == (core, extended)
@@ -251,7 +252,7 @@ def test_consecutive_runs_keep_a_supported_story_and_never_feed_it_back(run):
         response, calls, (briefing, meta, sources, _) = run([], ())
         assert not calls and meta["context_only"] and not response.json["quiet"]
         assert "Ferry resumes" in briefing and "Mill line closes" in briefing
-        assert "No significant" not in briefing and "widened to 72 hours" in briefing
+        assert "No significant" not in briefing and "widened" not in briefing
     assert {r["headline"] for r in meta["rolling_stories"]} == {"Ferry resumes", "Mill line closes"}
     assert len(meta["recent_publications"]) == 2
     assert all("rolling_stories" not in r["source"] for r in meta["rolling_stories"])
@@ -568,7 +569,7 @@ def test_large_calls_get_longer_to_answer(monkeypatch, tokens, timeout):
     assert seen["timeout"] == timeout and seen["max_tokens"] == tokens
 
 
-# --- thin feeds: earlier reporting beside current ----------------------------
+# --- earlier coverage, reviewed on its own -----------------------------------
 
 def older(key, title, hours=40, **extra):
     return story(key, title, hours=hours, first=hours + 1, **extra)
@@ -576,66 +577,222 @@ def older(key, title, hours=40, **extra):
 
 WEAK = story("fresh", "Ferry service resumes across the eastern strait")
 RULING = "Regulator approves a new infusion pump for home use"
+CLOSURE = "Paper mill announces closure of its second line"
 
 
-def test_a_thin_day_lists_earlier_reporting_under_its_own_date(run):
-    events = [WEAK, older("old", RULING), older("edge", "Paper mill announces closure of its second line", 23),
-              older("stale", "Library reopens after a long roof replacement project", 73),
-              story("future", "Council approves a new night bus route downtown", hours=-3, first=1),
-              older("copy", RULING)]
-    response, calls, row = run(
-        events, picks(1, 2, 3), [fact(1), fact(2), fact(3, change="Regulator approves the pump")],
-        writer(item(1, "Ferry resumes")))
-    assert row, response.json
-    briefing, meta, sources, _ = row
-    assert len(calls) == 3 and calls[0].count("EARLIER ONLY -") == 1 and "never new" in calls[0]
-    assert "EARLIER ONLY: background" in calls[1] and RULING not in calls[2]
-    assert "night bus" not in calls[0] and "Library" not in calls[0]
-    main, earlier = briefing.split("**Earlier coverage · last 72 hours**")
-    # Just inside 24 hours is current, not earlier: no longer new, so kept in focus.
-    assert "Ferry resumes" in main and RULING not in main and "Paper mill" not in earlier
-    seen = datetime.strptime(str(events[1]["latest_seen"]), "%Y%m%d%H%M%S")
-    assert f"- {RULING} — Wire · Last seen {seen:%b} {seen.day}, {seen:%H:%M} UTC [3]" in earlier
-    assert sources[2]["earlier"] and not sources[2]["chosen"] and sources[2]["new_fact"] is None
-    assert response.json["article_count"] == 2 and "What changed" not in briefing
-    assert all(r["n"] != 3 for r in meta["editor_selection"]["rejected"])
-    assert all(RULING not in str(x) for x in meta["recent_publications"] + meta["rolling_stories"])
+def pick(n, title, salience=4, reach="national", relevance="direct", quote=None):
+    return {"id": n, "relevance": relevance, "salience": salience, "reach": reach, "quote": quote or title}
 
 
-def test_six_current_reports_or_none_leave_the_window_alone(run):
+def cached(run):
+    with sqlite3.connect(run.path) as con:
+        row = con.execute("SELECT briefing, meta_json, sources_json, article_count FROM briefing_cache").fetchone()
+    return row[0], json.loads(row[1]), json.loads(row[2]), row[3]
+
+
+def test_earlier_coverage_is_reviewed_even_beside_a_full_current_pool(run):
     events = harbor_events(6) + [older("old", RULING)]
-    _, calls, (_, meta, _, _) = run(events, picks(1), [fact(1)], writer(item(1, "Ferry notice")))
-    assert "EARLIER ONLY" not in calls[0] and not meta["earlier_searched"]
-    _, calls, (briefing, meta, _, _) = run([older("o2", RULING)], picks(1), [fact(1)])
-    assert meta["widened"] and "EARLIER ONLY" not in calls[0]
+    response, calls, (briefing, meta, sources, _) = run(
+        events, picks(1), [fact(1)], writer(item(1, "Ferry notice")), earlier=[pick(7, RULING)])
+    prompts = [c for c in calls if "earlier coverage editor" in c]
+    assert len(prompts) == 1 and RULING in prompts[0] and "7. [last seen" in prompts[0]
+    assert all(RULING not in c for c in calls if c not in prompts)
+    main, earlier = briefing.split("**Earlier coverage · last 48 hours**")
+    seen = datetime.strptime(str(events[6]["latest_seen"]), "%Y%m%d%H%M%S")
+    assert f"- {RULING} — Wire · Covered {seen:%b} {seen.day}, {seen:%H:%M} UTC [7]" in earlier
+    assert RULING not in main and "[NEW]" not in earlier
+    source = sources[6]
+    assert source["n"] == 7 and source["earlier"] and source["supporting"] and not source["chosen"]
+    assert response.json["article_count"] == 1 and meta["n_candidates"] == 7
+    assert meta["desk_hours"] == [24, 48] and meta["earlier_ids"] == [7]
+    assert meta["earlier_review"] == {"status": "ok", "considered": 1, "accepted": [7], "rejected": []}
+    assert "earlier_selection" in meta["stage"] and not meta["widened"]
+    assert all(RULING not in str(x) for x in meta["recent_publications"] + meta["rolling_stories"])
+    assert all(d.get("impact") != RULING for d in meta["editorial_memory"].values())
 
 
-def test_an_already_briefed_repeat_stays_in_focus_beside_earlier_reporting(run):
+def test_with_nothing_current_earlier_coverage_stands_on_its_own(run):
+    _, calls, (briefing, meta, sources, _) = run([older("old", RULING)], earlier=[pick(1, RULING)])
+    assert len(calls) == 1 and meta["window_hours"] == 24 and not meta["widened"]
+    assert "This earlier reporting from the last 48 hours may still be useful." in briefing
+    assert "No significant" not in briefing and "widened" not in briefing and "[NEW]" not in briefing
+    assert meta["context_only"] and not any(s["chosen"] for s in sources)
+
+
+def test_no_older_reports_means_no_extra_call(run):
+    _, calls, (_, meta, _, _) = run([WEAK], picks(1), [fact(1)], writer(item(1, "Ferry resumes")))
+    assert len(calls) == 3 and meta["earlier_review"]["status"] == "skipped" and not meta["earlier_searched"]
+
+
+def test_an_empty_recommendation_is_stated_truthfully(run):
+    _, _, (briefing, meta, _, _) = run([older("old", RULING)])
+    assert meta["quiet"] and "Reporting from the last 48 hours was also checked; nothing earlier qualified." in briefing
+
+
+def test_stories_already_on_the_page_or_briefed_are_not_offered_as_earlier(run):
     run([WEAK], picks(1), [fact(1)], writer(item(1, "Ferry resumes")))
-    _, _, (briefing, meta, sources, _) = run(
-        [dict(WEAK, description="Ferry crews confirmed the timetable."), older("old", RULING)],
-        picks(1, 2), [fact(1), fact(2)])
+    again = dict(older("fresh", WEAK["title"]), cluster_id=None)
+    retold = older("retold", WEAK["title"] + " - Harbor News")
+    _, calls, (briefing, meta, _, _) = run([again, retold, older("old", RULING)], earlier=[pick(1, RULING)])
+    prompt = next(c for c in calls if "earlier coverage editor" in c)
+    assert prompt.count("[last seen") == 1 and RULING in prompt
     assert briefing.index("Ferry resumes") < briefing.index("**Earlier coverage") < briefing.index(RULING)
-    assert "[NEW]" not in briefing and meta["context_only"] and meta["earlier"] == 1
-    assert [s["section"] for s in sources if s["chosen"]] == ["ONGOING"]
 
 
-def test_earlier_alone_has_a_clear_heading_and_an_empty_search_says_so(run):
-    _, _, (briefing, meta, sources, _) = run(
-        [WEAK, older("old", RULING)], picks(1, 2), [fact(1, relevance="background"), fact(2)])
-    assert "This earlier reporting from the last 72 hours may still be useful." in briefing
-    assert "No significant" not in briefing and not any(s["chosen"] for s in sources)
+@pytest.mark.parametrize("reply", [
+    [pick(1, RULING, quote="Regulator approves a brand new pump today")],
+    [pick(1, RULING, quote="Regulator approves a new")],
+    [pick(1, RULING, relevance="background")],
+    [pick(1, RULING, salience=2)],
+    [pick(1, RULING, reach="local")],
+    [pick(1, RULING, reach="sector", salience=3)],
+    [pick(1, RULING), pick(1, RULING)],
+    [pick(9, RULING)],
+], ids=["invented", "too short", "background", "weak", "local", "minor sector", "duplicate", "unknown"])
+def test_a_recommendation_that_fails_a_check_is_not_listed(run, reply):
+    _, _, (briefing, meta, sources, _) = run([older("old", RULING)], earlier=reply)
+    assert meta["earlier_review"]["status"] == "ok" and meta["earlier_ids"] == []
+    assert RULING not in briefing and not any(s.get("earlier") for s in sources)
+
+
+def test_older_than_the_core_needs_more_significance(run):
+    events = [older("core", RULING, 30), older("deep", CLOSURE, 40)]
+    _, _, (briefing, meta, _, _) = run(events, earlier=[pick(1, RULING, salience=3), pick(2, CLOSURE, salience=3)])
+    # Global News has a 24-hour core, so both are past it.
+    assert meta["earlier_ids"] == []
     with sqlite3.connect(run.path) as con:
         con.execute("DELETE FROM briefing_cache")
         con.execute("DELETE FROM briefing_history")
-    _, _, (briefing, meta, _, _) = run(
-        [WEAK, older("old", RULING)], picks(1, 2), [fact(1, relevance="background"), fact(2, salience=2)])
-    assert meta["quiet"] and "last 72 hours was also checked; nothing earlier qualified" in briefing
+    _, _, (briefing, meta, _, _) = run(events, earlier=[pick(1, RULING), pick(2, CLOSURE)])
+    assert meta["earlier_ids"] == [1, 2]
 
 
-def test_the_decision_key_knows_earlier_reporting():
-    event = older("old", RULING)
-    assert be.decision_key(event, "v", "", 24) != be.decision_key(dict(event, _earlier_only=True), "v", "", 24)
+def test_stale_undated_and_unfetched_single_sources_are_refused(run, monkeypatch):
+    titles = [RULING, CLOSURE, "Council approves a new night bus route downtown",
+              "Museum returns artefacts to the island community", "Library reopens after a long roof project"]
+    events = [older(k, t, n_sources=1) for k, t in zip("abcde", titles)]
+    reasons = {"a": "current", "b": "no_publication_date", "c": "stale_publication", "d": "fetch_failed:URLError"}
+
+    def check(url):
+        key = url.rsplit("/", 1)[1]
+        if key == "e":
+            raise RuntimeError("resolver down")
+        return {"fresh": key == "a", "reason": reasons[key]}
+
+    monkeypatch.setattr(route, "_source_freshness", check)
+    _, _, (briefing, meta, _, _) = run(events, earlier=[pick(n, t) for n, t in enumerate(titles, 1)])
+    assert meta["earlier_ids"] == [1] and CLOSURE not in briefing
+    assert len(meta["earlier_review"]["rejected"]) == 3
+
+
+def test_a_thin_listing_without_a_summary_is_not_listed(run):
+    event = dict(older("old", RULING), description=RULING)
+    _, _, (_, meta, _, _) = run([event], earlier=[pick(1, RULING)])
+    assert meta["earlier_ids"] == []
+
+
+@pytest.mark.parametrize("reply", ["not json", {"id": 1}, [{"id": "1"}]], ids=["text", "object", "no shape"])
+def test_a_broken_earlier_reply_never_reads_as_nothing_qualified(run, reply):
+    _, _, (briefing, meta, _, _) = run([WEAK, older("old", RULING)], picks(1), [fact(1)],
+                                       writer(item(1, "Ferry resumes")), earlier=reply)
+    assert meta["earlier_review"]["status"] == "failed" and "Ferry resumes" in briefing
+    assert "nothing earlier qualified" not in briefing and not meta["earlier_searched"]
+    before = cached(run)
+    response, _, _ = run([older("other", CLOSURE)], earlier=reply)
+    assert response.json["last_attempt_outcome"] == "failed:now_pipeline" and cached(run) == before
+
+
+def test_unavailable_history_is_a_failure_and_never_an_empty_result(run):
+    lost = {"_history": True, "_history_failed": True}
+    _, calls, (briefing, meta, _, _) = run([WEAK, older("old", RULING), lost], picks(1), [fact(1)],
+                                           writer(item(1, "Ferry resumes")))
+    assert not any("earlier coverage editor" in c for c in calls)
+    assert meta["earlier_review"] == {"status": "failed", "considered": 0, "accepted": [],
+                                      "error": "earlier retrieval unavailable"}
+    assert "Ferry resumes" in briefing and "nothing earlier qualified" not in briefing
+    before = cached(run)
+    response, calls, _ = run([lost])
+    assert not calls and response.json["last_attempt_outcome"] == "failed:now_pipeline"
+    assert cached(run) == before
+
+
+def test_a_failed_history_query_is_marked_not_swallowed(monkeypatch):
+    import articles
+    import briefing
+
+    class Con:
+        def close(self):
+            pass
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("history unavailable")
+
+    monkeypatch.setattr(briefing, "get_db", lambda: Con())
+    monkeypatch.setattr(articles, "global_now_candidates", lambda con, cutoff: [])
+    monkeypatch.setattr(briefing, "_attach_new_coverage", lambda *a: None)
+    monkeypatch.setattr(briefing, "_earlier_now_events", broken)
+    assert briefing._fetch_now_events("")[0] == [{"_history": True, "_history_failed": True}]
+
+
+@pytest.mark.parametrize(("core", "extended", "expected"), [
+    (24, 48, "All reports here are beyond the core window and need salience 4 or more."),
+    (72, 168, "Prefer reports from the last 72 hours; those need salience 3 or more."),
+])
+def test_the_earlier_editor_is_told_a_rule_it_can_follow(core, extended, expected):
+    prompt = be._earlier_prompt([], "Global News", "", core, extended, datetime(2026, 12, 26))
+    assert expected in prompt and "technical detail" not in prompt and "public warnings" in prompt
+    assert ("Prefer reports from the last 24 hours" in prompt) is False
+
+
+def test_full_text_mode_keeps_its_own_path(run, monkeypatch):
+    monkeypatch.setattr(be.fulltext_fetch, "enabled", lambda: True)
+    monkeypatch.setattr(be.fulltext_fetch, "enrich", lambda selected: (selected, {}))
+    _, calls, (_, meta, _, _) = run([older("old", RULING)], picks(1), [fact(1)])
+    assert not any("earlier coverage editor" in c for c in calls) and meta["widened"]
+    assert meta["earlier_review"]["status"] == "skipped"
+
+
+@pytest.mark.parametrize("extended", [48, 72, 168])
+def test_the_earlier_pool_is_exactly_the_feeds_window(extended):
+    base = datetime(2026, 12, 26, 12)
+
+    def event(hours):
+        return {"title": f"Report number {hours} about a distinct matter", "link": f"https://e.test/{hours}",
+                "latest_seen": int((base - timedelta(hours=hours)).strftime("%Y%m%d%H%M%S"))}
+
+    events = [event(h) for h in (-1, 1, 24, 25, extended, extended + 1)]
+    pool = route._earlier_pool(events, [], base - timedelta(hours=24), base - timedelta(hours=extended), 5)
+    assert [e["link"] for e in pool] == ["https://e.test/25", f"https://e.test/{extended}"]
+    assert [e["n"] for e in pool] == [5, 6]
+
+
+def test_deep_reports_survive_a_saturated_recent_window(monkeypatch):
+    import articles
+    import briefing
+
+    now = datetime(2026, 12, 26, 12)
+    asked = []
+
+    def window(con, view, start, en_only=True, end=None):
+        asked.append((start, end))
+        hours = (now - datetime.strptime(str(end), "%Y%m%d%H%M%S")).total_seconds() / 3600
+        tag = "core" if hours < 48 else "deep"
+        rows = 400 if tag == "core" else 3
+        return [{"title": f"A distinct {tag} report number {n}", "url": f"https://{tag}.test/{n}",
+                 "outlet_name": f"Outlet {n % 100 if tag == 'core' else 0}", "sort_key": end} for n in range(rows)]
+
+    monkeypatch.setattr(articles, "_window_events", window)
+    got = briefing._earlier_now_events(None, {"id": "medical-devices"}, "medical-devices", [], now)
+    deep = [e for e in got if "deep" in e["url"]]
+    assert len(got) == 24 and len(deep) == 3 and all(e["_history"] and e["new_coverage"] == [] for e in got)
+    assert asked == [(20261223120000, 20261225115959), (20261219120000, 20261223115959)]
+    # A current report is not offered again, and one outlet is capped per bucket.
+    monkeypatch.setattr(articles, "_window_events", lambda *a, **k: [
+        {"title": f"Same outlet report number {n}", "url": f"https://o.test/{n}", "outlet_name": "Wire"}
+        for n in range(9)])
+    current = [{"title": "x" * 20, "url": "https://o.test/0", "latest_seen": 20261226110000}]
+    got = briefing._earlier_now_events(None, None, "", current, now)
+    assert [e["url"] for e in got] == [f"https://o.test/{n}" for n in range(1, 6)]
 
 
 # --- one extra look at missing impact ----------------------------------------
@@ -746,8 +903,9 @@ def test_the_writer_sees_a_paraphrased_pair_once(run):
 
 def test_a_mixed_pool_with_no_picks_still_says_what_was_searched(run):
     _, calls, (briefing, meta, sources, _) = run([WEAK, older("old", RULING)], [{"id": 1, "include": False}])
-    assert len(calls) == 1 and meta["quiet"] and meta["earlier_searched"]
-    assert "Reporting from the last 72 hours was also checked; nothing earlier qualified." in briefing
+    assert len(calls) == 2 and meta["quiet"] and meta["earlier_searched"]
+    assert "earlier coverage editor" in calls[1] and RULING in calls[1]
+    assert "Reporting from the last 48 hours was also checked; nothing earlier qualified." in briefing
     assert not any(s["chosen"] for s in sources)
 
 

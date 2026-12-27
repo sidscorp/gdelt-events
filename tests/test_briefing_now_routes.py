@@ -76,6 +76,8 @@ def users_db(tmp_path, monkeypatch):
     con.close()
     monkeypatch.setattr(models, "get_user_db", connect)
     monkeypatch.setattr(route, "should_update_threads", lambda *a: False)
+    # No test here reaches a model; the earlier-coverage editor recommends nothing.
+    monkeypatch.setattr(route, "_evidence_chat", lambda *a, **k: ("[]", {}))
     route._regen_in_flight.clear()
     return path
 
@@ -262,14 +264,13 @@ def test_candidates_quiet_before_the_window_are_dropped(users_db, client, monkey
     seen = {}
 
     def fake_generate(ev, *a, **k):
-        seen["count"] = len([e for e in ev if not e.get("_earlier_only")])
-        seen["earlier"] = [e["n"] for e in ev if e.get("_earlier_only")]
+        seen["count"] = len(ev)
         return pipeline_result(ev)
 
     monkeypatch.setattr(route.briefing_evidence, "generate", fake_generate)
     client.post("/api/now?prewarm=1", headers=worker_headers(monkeypatch))
-    # The older one is not current; a thin feed offers it as background only.
-    assert seen == {"count": 1, "earlier": [2]}
+    # The older one is not current news; only the earlier-coverage editor sees it.
+    assert seen["count"] == 1
 
 
 def test_pipeline_failure_keeps_the_previous_text(users_db, client, monkeypatch):
@@ -303,6 +304,7 @@ def test_sources_payload_carries_server_labels(users_db, client, monkeypatch):
 
 
 def test_quiet_feed_widens_once_instead_of_failing(users_db, client, monkeypatch):
+    monkeypatch.setattr(route.fulltext_fetch, "enabled", lambda: True)
     """A narrow feed (NIH, VA) with nothing inside 24h must still produce a
     briefing, and must say which window it used."""
     events = [event(1, hours_ago=30), event(2, hours_ago=50)]

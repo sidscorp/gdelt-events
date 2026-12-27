@@ -17,10 +17,13 @@ _CAPACITY = {
     **dict.fromkeys(("public-health", "medical-devices"), 8),
     **dict.fromkeys(("fda-agency", "nih-news", "cms-news", "va-news"), 6),
 }
+# (core, extended) hours: how long a story stays in view and how far back earlier coverage looks.
 _WINDOWS = {
-    **dict.fromkeys(("geopolitics-conflict", "cyber-attacks", "oss-vulnerabilities"), (24, 72)),
-    **dict.fromkeys(("medical-devices", "public-health"), (48, 168)),
-    **dict.fromkeys(("fda-agency", "nih-news", "cms-news", "va-news"), (72, 168)),
+    **dict.fromkeys(("geopolitics-conflict", "cyber-attacks", "ai-general", "ai-defense",
+                     "ai-regulation", "ai-sector-impact"), (24, 72)),
+    **dict.fromkeys(("semiconductors", "energy-climate", "public-health", "supply-chain-alerts"), (48, 168)),
+    **dict.fromkeys(("medical-devices", "oss-vulnerabilities", "fda-agency", "nih-news", "cms-news",
+                     "va-news"), (72, 168)),
 }
 _GLOBAL_VIEWS = (None, "", "_all")
 _JUDGEMENT = ("relevance", "impact", "reach", "salience")
@@ -28,13 +31,17 @@ MATTERS = "**What matters now**"
 CHANGED = "**What changed since the previous briefing**"
 FOCUS = "**Still in focus**"
 ALSO = "**Also worth reading**"
-EARLIER = "**Earlier coverage · last 72 hours**"
 MAX_EARLIER = 3
 
 
 def windows(view_id):
     """(core hours, extended hours) a story may stay in view."""
     return _WINDOWS.get(view_id, (24, 48))
+
+
+def span(hours):
+    """How a look-back period is named to the reader."""
+    return "7 days" if hours == 168 else f"{hours} hours"
 
 
 def capacity(view_id):
@@ -314,7 +321,7 @@ def _earlier(sources, meta, primary, links):
         source.update(chosen=False, supporting=True, earlier=True, section=None,
                       temporal_display=None, temporal_tooltip=None, new_fact=None, change_url=None)
         said = " · ".join(x for x in (clean(source.get("outlet")),
-                                      f"Last seen {latest:%b} {latest.day}, {latest:%H:%M} UTC") if x)
+                                      f"Covered {latest:%b} {latest.day}, {latest:%H:%M} UTC") if x)
         lines.append(f"- {headline} — {said} [{number}]")
     return lines
 
@@ -355,23 +362,25 @@ def compose(briefing, sources, meta, prior, view_id, now):
                        [dict(r["source"], headline=r["headline"]) for r in on_page])
     older = _earlier(sources, meta, [dict(r["source"], headline=r["headline"]) for r in on_page],
                      [s for s in sources if s.get("supporting")])
+    looked_back = span(windows(view_id)[1])
     if quiet and (carries or (also or older) and not listed):
         out = [briefing.strip().partition("\n")[0]]
         if meta.get("widened"):
             out += ["", "The search for new reporting was widened to 72 hours."]
         if not carries:
             out += ["", "No new or continuing story qualified this time. "
-                        + ("This earlier reporting from the last 72 hours may still be useful."
+                        + (f"This earlier reporting from the last {looked_back} may still be useful."
                            if older else "These reviewed reports may still be useful.")]
         briefing = "\n".join(out + _bullets(MATTERS, lines)) + "\n"
         meta.update(quiet=False, context_only=True)
     elif not quiet:
         briefing = _layout(briefing, payload, lines)
-    elif meta.get("earlier_searched"):
-        briefing = (briefing.rstrip("\n") + "\n\nReporting from the last 72 hours was also checked; "
+    elif meta.get("earlier_searched") and not older:
+        briefing = (briefing.rstrip("\n") + f"\n\nReporting from the last {looked_back} was also checked; "
                                             "nothing earlier qualified.\n")
     if older:
-        briefing = briefing.rstrip("\n") + "\n" + "\n".join(_bullets(EARLIER, older)) + "\n"
+        heading = f"**Earlier coverage · last {looked_back}**"
+        briefing = briefing.rstrip("\n") + "\n" + "\n".join(_bullets(heading, older)) + "\n"
         meta["earlier"] = len(older)
     if also:
         briefing = briefing.rstrip("\n") + "\n" + "\n".join(_bullets(ALSO, also)) + "\n"

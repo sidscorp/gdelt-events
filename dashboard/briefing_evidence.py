@@ -209,8 +209,6 @@ def selection_prompt(candidates, view_name, view_desc, hours):
         age = _seen_age(c.get("first_seen"), now) or "unknown"
         desc = (c.get("description") or "").strip()
         thin = "  [HEADLINE ONLY - no description]" if len(desc) < 40 else ""
-        if c.get("_earlier_only"):
-            thin += "  [EARLIER ONLY - older than the window]"
         rows.append(
             f"{c['n']}. [{c.get('n_sources') or 1} source(s), first seen {age}]{thin} "
             f"{c.get('title')}\n   {desc[:200]}"
@@ -246,10 +244,6 @@ def selection_prompt(candidates, view_name, view_desc, hours):
         "Return ONLY a JSON array:\n"
         '[{"id": <int>, "include": true|false, "priority": <1 = lead>, '
         '"reason": "<10 words max>"}]\n\n'
-        + ("EARLIER ONLY rows are background from the last 72 hours: never new. Choose every "
-           "qualifying current story first; earlier ones, including regulatory decisions and "
-           "changes, may be added only as background.\n\n"
-           if any(c.get("_earlier_only") for c in candidates) else "")
         + "CANDIDATES:\n" + "\n".join(rows)
     )
 
@@ -280,7 +274,6 @@ def decision_key(event, view_name, view_desc, hours):
                 for m in (event.get("new_coverage") or []) + (event.get("latest_coverage") or [])}
     evidence = {k: event.get(k) for k in ("title", "description", "link", "url", "cluster_id", "outlet",
                                           "n_sources", "first_seen", "latest_seen")}
-    evidence["earlier_only"] = bool(event.get("_earlier_only"))
     payload = json.dumps([2, view_name, view_desc, hours, evidence, sorted(map(list, coverage), key=repr)],
                          sort_keys=True, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -393,7 +386,7 @@ def _review_impacts(selected, evidence, events, known, world, use_fulltext, meta
               and _wide_enough(evidence[c["n"]], world) and not c.get("_undated")]
     viable = [c for c in strong if not _no_impact(evidence[c["n"]]["impact"])]
     stories = [c for c in strong if _no_impact(evidence[c["n"]]["impact"])
-               and not c.get("_earlier_only") and c["n"] not in known][:10]
+               and c["n"] not in known][:10]
     if len(viable) > SPARSE_PICKS or not stories:
         return set()
     attempted = [c["n"] for c in stories]
@@ -488,8 +481,6 @@ def consolidation_prompt(selected, previous, previous_at, now=None, *, view_name
             f"STORY {c['n']}  [{c.get('n_sources') or 1} source(s), first seen {fs_label}]",
             f"  REPRESENTATIVE: {c.get('title')} — {(c.get('description') or '')[:400]}",
         ]
-        if c.get("_earlier_only"):
-            lines.insert(1, "  EARLIER ONLY: background older than the window; material_change is null.")
         if c.get("bodies"):
             blocks.append("\n".join(lines) + fulltext_fetch.prompt_block(c))
             continue
@@ -1664,6 +1655,132 @@ def _quiet_result(view_name, hours, window_start, meta, prompts, *, repeats=Fals
     }
 
 
+def _metered(chat, meta):
+    """A model call that records its own time and token use under ``meta['stage']``."""
+    def call(name, prompt, max_tokens, temperature):
+        started = time.monotonic()
+        text, usage = chat(prompt, max_tokens=max_tokens, temperature=temperature)
+        meta.setdefault("stage", {})[name] = {
+            "elapsed_s": round(time.monotonic() - started, 2),
+            "cached_in": ((usage or {}).get("prompt_tokens_details") or {}).get("cached_tokens"),
+            "tokens_in": (usage or {}).get("prompt_tokens"),
+            "tokens_out": (usage or {}).get("completion_tokens"),
+        }
+        return text
+
+    return call
+
+
+EARLIER_PICKS = 6
+EARLIER_SHOWN = 3
+EARLIER_SUMMARY_CHARS = 40
+
+
+def _earlier_prompt(events, view_name, view_desc, core, extended, now):
+    rows = []
+    for c in events:
+        seen = _latest_seen_dt(c)
+        rows.append(f"{c['n']}. [last seen {seen:%b %d %H:%M} UTC, {c.get('outlet') or 'source'}] "
+                    f"{c.get('title')}\n   {c.get('description') or ''}")
+    return (
+        "You are the earlier coverage editor. A reader arrives for the first time. Choose the "
+        "consequential, directly in-scope decisions or documented outcomes from earlier reporting "
+        "that still help them. This is not about novelty or what changed since any briefing.\n"
+        f"CURRENT TIME: {now:%A, %B %d, %Y, %H:%M} UTC.\n\n"
+        + _editorial_scope(view_name, view_desc)
+        # With a 24-hour core every report here is already past it.
+        + ("All reports here are beyond the core window and need salience 4 or more. "
+           if core <= WINDOW_HOURS else
+           f"Prefer reports from the last {core} hours; those need salience 3 or more. Reports up to "
+           f"{extended} hours old need salience 4 or more. ")
+        + "In general world news the effect must reach "
+        "national or international level, or a whole sector at salience 4 or more. A feed named for "
+        "a US agency needs that agency itself named: a foreign body or a look-alike acronym does not "
+        "count. Leave out generic roundups, thin listings and routine promotion. Prefer verified "
+        "agency decisions, public warnings and documented changes, including defensive maintenance "
+        "notices when relevant. Do not give technical instructions.\n\n"
+        "Return ONLY a JSON array of up to 6 recommendations, or [] if none:\n"
+        '[{"id": <int>, "relevance": "direct", "salience": <1-5>, '
+        '"reach": "individual|local|sector|national|international", "quote": "<5 to 45 words copied '
+        'exactly and contiguously from the headline or description, showing why it matters>"}]\n\n'
+        "REPORTS:\n" + "\n".join(rows))
+
+
+def _literal_quote(event, quote):
+    """A contiguous clause of the source itself, with whoever is making the claim."""
+    def words(text):
+        return re.findall(r"\w+", str(text or "").casefold())
+
+    def flat(text):
+        return " ".join(str(text or "").split()).casefold()
+
+    wanted = words(quote) if isinstance(quote, str) else []
+    if not 5 <= len(wanted) <= 45:
+        return False
+    exact = flat(quote).strip(" .\"“”'")
+    for text in (event.get("title"), event.get("description")):
+        for sentence in re.split(r"(?<=[.!?])\s+", str(text or "")):
+            said = words(sentence)
+            if (exact in flat(sentence) and not sentence.rstrip().endswith("?")
+                    and any(said[i:i + len(wanted)] == wanted for i in range(len(said) - len(wanted) + 1))
+                    and set(said) & _ATTRIBUTED <= set(wanted)):
+                return True
+    return False
+
+
+def review_earlier(events, view_name, view_desc, core, extended, now, chat, freshness, meta):
+    """Older reports worth showing a first-time reader, chosen independently of current news.
+
+    One model call. Returns the accepted events; ``meta['earlier_review']`` says whether the
+    review ran, so a failed one is never reported as nothing having qualified.
+    """
+    record = meta["earlier_review"] = {"status": "skipped", "considered": len(events), "accepted": []}
+    if not events or fulltext_fetch.enabled():
+        return []
+    try:
+        items = _json_payload(_metered(chat, meta)(
+            "earlier_selection", _earlier_prompt(events, view_name, view_desc, core, extended, now),
+            2400, 0.1))
+        if not isinstance(items, list):
+            raise PipelineError("earlier review returned no array")
+        shaped = [i for i in items if isinstance(i, dict) and type(i.get("id")) is int
+                  and type(i.get("salience")) is int and isinstance(i.get("quote"), str)]
+        if items and not shaped:
+            raise PipelineError("earlier review returned no usable recommendation")
+    except Exception as exc:             # optional: current news stands without it
+        record.update(status="failed", error=f"{type(exc).__name__}: {str(exc)[:160]}")
+        return []
+    record["status"] = "ok"
+    by_n = {c["n"]: c for c in events}
+    ids = [i["id"] for i in shaped]
+    world = _is_global(view_name)
+    picks = []
+    for order, item in enumerate(shaped[:EARLIER_PICKS]):
+        event = by_n.get(item["id"])
+        if event is None or ids.count(item["id"]) > 1:
+            continue
+        judged = {"relevance": str(item.get("relevance") or "").lower(),
+                  "reach": str(item.get("reach") or "").lower(), "salience": item["salience"],
+                  "impact": item["quote"].strip()}
+        deeper = now - _latest_seen_dt(event) > timedelta(hours=core)
+        summary = str(event.get("description") or "").strip()
+        if (judged["relevance"] != "direct" or judged["reach"] not in REACH
+                or not (4 if deeper else SALIENCE_FLOOR) <= judged["salience"] <= 5
+                or not _wide_enough(judged, world)
+                or len(summary) < EARLIER_SUMMARY_CHARS or _norm(summary) == _norm(event.get("title"))
+                or not _literal_quote(event, judged["impact"])):
+            continue
+        picks.append(((deeper, -judged["salience"], order), dict(event), judged))
+    picks.sort(key=lambda p: p[0])
+    candidates = [event for _, event, _ in picks]
+    if freshness is not None:
+        candidates, record["rejected"] = filter_stale_sources(candidates, freshness, strict=True)
+    judgements = {event["n"]: judged for _, event, judged in picks}
+    accepted = [dict(c, judged=judgements[c["n"]]) for c in candidates if not c.get("_undated")][:EARLIER_SHOWN]
+    record["accepted"] = [c["n"] for c in accepted]
+    return accepted
+
+
 def generate(events, view_name, view_desc, hours, previous, previous_at, chat, now=None,
              log=None, freshness=None, prior_items=None, decisions=None):
     """Run stages 2-6. ``chat(prompt, max_tokens, temperature) -> (text, usage)``.
@@ -1678,21 +1795,10 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
     window_start = now - timedelta(hours=hours)
     meta = {"stage": {}, "flags": []}
 
-    def _call(name, prompt, max_tokens, temperature):
-        started = time.monotonic()
-        text, usage = chat(prompt, max_tokens=max_tokens, temperature=temperature)
-        meta["stage"][name] = {
-            "elapsed_s": round(time.monotonic() - started, 2),
-            "cached_in": ((usage or {}).get("prompt_tokens_details") or {}).get("cached_tokens"),
-            "tokens_in": (usage or {}).get("prompt_tokens"),
-            "tokens_out": (usage or {}).get("completion_tokens"),
-        }
-        return text
+    _call = _metered(chat, meta)
 
     if gated:
         meta["gate_rejections"], meta["change_rejections"] = [], []
-        # Recorded up front: a run that picks nothing still searched the older reporting.
-        meta["earlier_searched"] = any(c.get("_earlier_only") for c in events)
         if not events:
             meta.update(n_candidates=0, verdicts=[])
             return _quiet_result(view_name, hours, window_start, meta, {})
@@ -1789,8 +1895,6 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
             freshness = None
             if not selected:
                 raise PipelineError("every selected story failed the source-freshness check")
-        # Current reports first, so a copy never displaces one.
-        selected = sorted(selected, key=lambda c: bool(c.get("_earlier_only")))
         unique = []
         for c in selected:
             if not any(now_integrity.edition_copy(c, other) for other in unique):
@@ -1938,23 +2042,6 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         selected = kept
     selected = sort_by_salience(selected, evidence)
     if gated:
-        # Background older than the window never reaches new, changed or the writer.
-        older = [c for c in selected if c.get("_earlier_only")]
-        selected = [c for c in selected if not c.get("_earlier_only")]
-        numbered = prior_items[:len(previous or [])]
-        listed = []
-        for c in older:
-            evidence[c["n"]].update(material_change=None, change_url=None)
-            reports = [c] + [copy for target, copy in copies if target == c["n"]]
-            told = any(now_integrity.same_event(r, item) for r in reports for item in prior_items)
-            n = evidence[c["n"]]["prior_story"]
-            told = told or bool(n and 0 < n <= len(numbered) and now_integrity.recalls(c, numbered[n - 1]))
-            if told or c.get("_undated") or not (c.get("link") or c.get("url")):
-                meta["gate_rejections"].append(_rejection(c, "earlier report already briefed or undated"))
-            elif len(listed) < 3:
-                listed.append(c["n"])
-        meta["earlier_ids"] = listed
-        copies = [(target, copy) for target, copy in copies if target not in {c["n"] for c in older}]
         prompts = {"selection": prompt_sel, "consolidation": prompt_con}
         for c in selected:
             why = now_integrity.gate(c, evidence[c["n"]], prior_items, baseline, now)

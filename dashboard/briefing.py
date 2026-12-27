@@ -177,6 +177,8 @@ BRIEFING_EVENT_BUFFER = 400   # articles pulled before dedup (pills/filtered)
 BRIEFING_CANDIDATE_LIMIT = 40
 NOW_GLOBAL_LIMIT = 100        # Now only: candidates offered to its editor
 NOW_TOPIC_LIMIT = 70
+NOW_EARLIER_LIMIT = 24        # older reports offered to the earlier-coverage editor
+NOW_EARLIER_PER_OUTLET = 5
 BRIEFING_SELECT_TARGET = 12
 # Kept: imported by routes/api_briefing.py and surfaced on /methodology via
 # _doc_facts(). Now means "how many the editor aims to select".
@@ -1626,6 +1628,61 @@ def _utc_stamp(dt):
 # Now: candidate pool, deterministic temporal classification, editor, writer
 # ---------------------------------------------------------------------------
 
+def _title_key(title):
+    return re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()[:70]
+
+
+def _now_event(c, title):
+    return {
+        "title": title,
+        "description": (c.get("description") or "")[:BRIEFING_DESC_CHARS],
+        "outlet": c.get("outlet_name") or c.get("source"),
+        "n_sources": c.get("n_sources", 1),
+        "report_label": c.get("report_label"),
+        "link": c.get("event_url") or c.get("url"),
+        "url": c.get("url"),
+        "cluster_id": c.get("cluster_id"),
+        "first_seen": c.get("first_seen") or c.get("sort_key"),
+        "latest_seen": c.get("latest_seen") or c.get("sort_key"),
+    }
+
+
+def _earlier_now_events(con, view, view_id, current, now):
+    """Reports from before the last 24 hours, queried apart so busy days cannot crowd them out.
+
+    Core and deeper ages are separate bounded queries, taken alternately.
+    """
+    from articles import _window_events
+    from rolling_now import windows
+
+    core, extended = windows(view_id)
+    middle = core if core > 24 else 48
+    edges = [(24, middle), (middle, extended)] if middle < extended else [(24, extended)]
+    day_ago = int((now - timedelta(hours=24)).strftime("%Y%m%d%H%M%S"))
+    taken = set()
+    for event in current:
+        if int(event.get("latest_seen") or 0) >= day_ago:
+            taken |= {event.get("url"), event.get("cluster_id"), _title_key(event["title"])}
+    buckets = []
+    for newest, oldest in edges:
+        start = int((now - timedelta(hours=oldest)).strftime("%Y%m%d%H%M%S"))
+        end = int((now - timedelta(hours=newest, seconds=1)).strftime("%Y%m%d%H%M%S"))
+        bucket, outlets = [], {}
+        for c in _window_events(con, view, start, en_only=True, end=end):
+            title = (c.get("title") or "").strip()
+            mine = {c.get("url"), c.get("cluster_id"), _title_key(title)} - {None, ""}
+            outlet = c.get("outlet_name") or c.get("source") or ""
+            if (not usable_title(title) or mine & taken or outlets.get(outlet, 0) >= NOW_EARLIER_PER_OUTLET
+                    or len(bucket) >= NOW_EARLIER_LIMIT):
+                continue
+            taken |= mine
+            outlets[outlet] = outlets.get(outlet, 0) + 1
+            bucket.append(dict(_now_event(c, title), new_coverage=[], latest_coverage=[], _history=True))
+        buckets.append(bucket)
+    mixed = [bucket[i] for i in range(NOW_EARLIER_LIMIT) for bucket in buckets if i < len(bucket)]
+    return mixed[:NOW_EARLIER_LIMIT]
+
+
 def _fetch_now_events(view_id):
     """Candidates for a Now briefing: up to NOW_LOOKBACK_H of coverage activity.
 
@@ -1659,29 +1716,22 @@ def _fetch_now_events(view_id):
             title = (c.get("title") or "").strip()
             if not usable_title(title):
                 continue
-            key = re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()[:70]
+            key = _title_key(title)
             if key in seen:
                 continue
             seen.add(key)
-            first_seen = c.get("first_seen") or c.get("sort_key")
-            latest_seen = c.get("latest_seen") or c.get("sort_key")
-            events.append({
-                "title": title,
-                "description": (c.get("description") or "")[:BRIEFING_DESC_CHARS],
-                "outlet": c.get("outlet_name") or c.get("source"),
-                "n_sources": c.get("n_sources", 1),
-                "report_label": c.get("report_label"),
-                "link": c.get("event_url") or c.get("url"),
-                "url": c.get("url"),
-                "cluster_id": c.get("cluster_id"),
-                "first_seen": first_seen,
-                "latest_seen": latest_seen,
-            })
+            events.append(_now_event(c, title))
         # Attach the widest possible evidence window here (the classification
         # step narrows it to the real baseline). Keeping the query bounded by the
         # product's internal lookback is what makes "new coverage" cheap and
         # deterministic.
         _attach_new_coverage(con, events, datetime.utcnow() - timedelta(hours=NOW_LOOKBACK_H))
+        try:
+            events += _earlier_now_events(con, view, view_id, events, datetime.utcnow())
+        except Exception:
+            # Current news does not depend on the older reporting.
+            req_log.warning("earlier now event fetch failed", exc_info=True)
+            events.append({"_history": True, "_history_failed": True})
     except BriefingGenerationError:
         raise
     except Exception as e:

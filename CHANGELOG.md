@@ -17,6 +17,19 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-27 — Candidate: carried headlines are no longer cut off
+
+**What** — Carried entries keep the whole headline instead of cutting it at 110 characters, and an
+already cached page shows the publisher's full headline where the cut line starts it exactly.
+**Why** — A screenshot showed an FDA headline ending at "but the…", which lost the point that the trial
+was small and uncontrolled.
+**How it was verified** — Candidate only, not deployed: focused offline tests with synthetic cache rows.
+No browser check.
+**Files** — `dashboard/rolling_now.py`, `dashboard/routes/pages.py`,
+`dashboard/routes/api_briefing.py`, `tests/test_rolling_now.py`
+**Notes** — The stored edition is not rewritten. A headline the publisher's feed had already cut, or
+one that does not start the same way, stays as it is.
+
 ## 2026-12-27 — Candidate: more coverage, a quoted opening on quiet pages and a week of desk context
 
 **What** — Related reporting lists up to 6 and earlier coverage up to 5. The earlier editor may select

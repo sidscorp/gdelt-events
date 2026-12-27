@@ -60,17 +60,9 @@ def clean(text):
     return " ".join(text.split()).lstrip("#>- ")
 
 
-def _headline(text, limit=110):
-    """A long headline cut at a word, and visibly cut."""
-    text = clean(text)
-    if len(text) <= limit:
-        return text
-    return text[:limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:-–—") + "…"
-
-
 def records(sources, payload):
     """What an edition published, with a copy of each story's source record."""
-    return [{"headline": _headline(r.get("headline") or r.get("title")),
+    return [{"headline": clean(r.get("headline") or r.get("title")),
              "text": clean(r.get("text")),
              "source": {k: v for k, v in r.items() if k not in ("headline", "text")}}
             for r in now_integrity.published(sources, payload)]
@@ -169,7 +161,7 @@ def _pool(shown, sources, meta, prior, view_id, now):
     for source in sources:
         if source.get("n") not in wanted or source.get("undated"):
             continue
-        record = {"headline": _headline(source.get("title")),
+        record = {"headline": clean(source.get("title")),
                   "text": _short_description(source.get("description"), source.get("title")),
                   "source": dict(source)}
         saved = next((r for r in prior if r.get("headline") and _same(r, record)), None)
@@ -194,12 +186,34 @@ def _pool(shown, sources, meta, prior, view_id, now):
     return pool
 
 
-def _same_opening(cut, title):
-    """A short, complete publisher headline that starts as the cut-off one does."""
-    raw, title = str(title or ""), clean(title)
-    words = lambda value: re.findall(r"\w+", value.casefold())[:5]  # noqa: E731
-    return (len(title) <= 110 and not any(mark in raw for mark in ("…", "...", "<", ">"))
-            and len(words(title)) == 5 and words(title) == words(cut))
+def _complete_headline(headline, title):
+    if not headline.endswith(('…', '...')):
+        return headline
+    raw = str(title or '')
+    prefix = headline.removesuffix('…').removesuffix('...').strip()
+    full = clean(raw)
+    if (len(prefix.split()) >= 4 and full.startswith(prefix) and len(full) > len(prefix)
+            and not any(mark in raw for mark in ('…', '...', '<', '>'))):
+        return full
+    return headline
+
+
+def restore_cached_headlines(text, sources):
+    """Give carried entries of a stored edition their publisher's whole headline, at read time."""
+    if not text or not isinstance(sources, list):
+        return text
+
+    def restore(match):
+        number = int(match[3])
+        if not 1 <= number <= len(sources):
+            return match[0]
+        source = sources[number-1]
+        if not isinstance(source, dict) or not source.get('carried') or source.get('n') != number:
+            return match[0]
+        return '- **' + _complete_headline(match[1], source.get('title')) + match[2]
+
+    return re.sub(r'^- \*\*([^*\n]+(?:…|\.\.\.))(\*\* — \[ONGOING\] [^\n]*?\[(\d{1,6})\])$', restore, text,
+                  flags=re.M)
 
 
 def _carried_source(record, number, when):
@@ -234,8 +248,7 @@ def _attach(carries, sources, meta):
         # Cleaned again here: a stored copy must not be able to add its own citation.
         headline, said = clean(record["headline"]), clean(record.get("text"))
         title = clean(original.get("title"))
-        if headline.endswith(("…", "...")) and _same_opening(headline, original.get("title")):
-            headline = title
+        headline = _complete_headline(headline, original.get("title"))
         if not said or said.casefold().rstrip(".") in (headline.casefold().rstrip("."), title.casefold().rstrip(".")):
             said = _short_description(original.get("description"), headline)
         if _CHALLENGE.search(title) and _LEGAL.search(title):

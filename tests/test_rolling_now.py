@@ -353,19 +353,52 @@ def test_an_overview_beside_a_change_stays():
     assert intro + " [1]" in lone(intro, changed=(1,))
 
 
-def test_a_cut_off_carried_headline_takes_the_complete_publisher_one():
-    title = "County approves repair plan for the old river bridge"
+TRIAL = ("HLX43 earns FDA breakthrough status after tumors shrank in 15 of 33 patients with rare thymic "
+         "cancer\u2014but the early trial was small and had no comparison group")
+CUT = TRIAL[:TRIAL.index("but the") + len("but the")]
 
+
+@pytest.mark.parametrize("ellipsis", ["\u2026", "..."])
+def test_a_cut_off_carried_headline_takes_the_complete_publisher_one(ellipsis):
     def shown(headline, original):
         old = record(headline=headline)
         old["source"]["title"] = original
         return compose([old], quiet=True)[0]
 
-    assert f"**{title}** —" in shown("County approves repair plan for the old...", title)
-    for original in ("County approves repair plan for the...", "Mayor rejects repair plan for the bridge",
-                     title + " <b>", title + " after a very long debate " * 3):
-        assert "**County approves repair plan for the old...**" in shown(
-            "County approves repair plan for the old...", original)
+    assert f"**{TRIAL}** —" in shown(CUT + ellipsis, TRIAL)
+    for original in (CUT + "...", TRIAL.replace("15 of 33", "3 of 33"), TRIAL + " <b>", ""):
+        assert f"**{CUT}{ellipsis}**" in shown(CUT + ellipsis, original)
+    # Too little to identify the headline by.
+    assert "**HLX43 earns FDA\u2026**" in shown("HLX43 earns FDA\u2026", TRIAL)
+
+
+@pytest.mark.parametrize("ellipsis", ["\u2026", "..."])
+def test_a_cached_page_shows_the_whole_headline_without_being_rewritten(ellipsis):
+    line = f"- **{CUT}{ellipsis}** \u2014 [ONGOING] Dec 26, 18:00 UTC \u00b7 Words. [3]"
+    text = f"## FDA \u2014 Now\n\n**What matters now**\n\n{line}\n"
+    sources = [{"n": 1}, {"n": 2}, {"n": 3, "carried": True, "title": TRIAL + " [7]"}]
+    stored = json.dumps(sources)
+    restored = rn.restore_cached_headlines(text, sources)
+    assert restored == text.replace(CUT + ellipsis, TRIAL)
+    assert "[7]" not in restored and restored.endswith("18:00 UTC \u00b7 Words. [3]\n")
+    assert json.dumps(sources) == stored
+
+
+@pytest.mark.parametrize("change", [
+    {"carried": False}, {"n": 4}, {"title": "HLX43 earns FDA breakthrough status after a different trial"},
+    {"title": None},
+])
+def test_a_cached_line_without_a_matching_carried_source_is_left_alone(change):
+    text = f"- **{CUT}\u2026** \u2014 [ONGOING] Dec 26, 18:00 UTC [1]"
+    source = dict({"n": 1, "carried": True, "title": TRIAL}, **change)
+    assert rn.restore_cached_headlines(text, [source]) == text
+
+
+def test_malformed_cached_input_is_returned_as_it_was():
+    text = f"- **{CUT}\u2026** \u2014 [ONGOING] Dec 26, 18:00 UTC [9]"
+    assert rn.restore_cached_headlines(text, [{"n": 1}]) == text
+    assert rn.restore_cached_headlines(text, "junk") == text and rn.restore_cached_headlines(None, []) is None
+    assert rn.restore_cached_headlines(text.replace("[9]", "[1]"), [None]) == text.replace("[9]", "[1]")
 
 
 # --- latest reports that cannot be dated -------------------------------------
@@ -1038,10 +1071,9 @@ def test_other_carried_stories_keep_their_published_wording(title):
     assert line.startswith("- **Administration appeals a ruling** —") and "According to one outlet" in line
 
 
-def test_a_long_carried_headline_is_cut_at_a_word():
-    long = "Regulator " + "confirms " * 14 + "extraordinarily complicated decision"
-    shown = rn._headline(long)
-    assert len(shown) <= 110 and shown.endswith("confirms…") and rn._headline("Short one") == "Short one"
+def test_a_long_carried_headline_is_kept_whole():
+    briefing, _, meta = compose([], quiet=True, sources=[source(1, title=TRIAL)], context_ids=[1])
+    assert f"**{TRIAL}** —" in briefing and meta["rolling_stories"][0]["headline"] == TRIAL
 
 
 def test_full_text_mode_keeps_its_own_path(run, monkeypatch):
@@ -1415,3 +1447,15 @@ def test_a_route_run_quotes_the_earlier_story_and_keeps_memory(run):
     assert "In earlier coverage, Wire reported: “The agency cleared it for adults" in briefing
     assert briefing.count("clinical studies") == 1 and briefing.count("[1]") == 2
     assert meta["recent_publications"] == [] and sources[0]["description"].endswith("studies.")
+
+
+def test_both_cached_read_paths_restore_the_headline(run, client):
+    run.previous([])
+    line = f"- **{CUT}\u2026** \u2014 [ONGOING] Dec 26, 18:00 UTC [1]"
+    with sqlite3.connect(run.path) as con:
+        con.execute("UPDATE briefing_cache SET briefing=?, sources_json=?",
+                    (f"## G \u2014 Now\n\n{line}\n", json.dumps([{"n": 1, "carried": True, "title": TRIAL}])))
+    assert TRIAL in client.get("/api/now").json["briefing"]
+    from routes import pages
+
+    assert "no comparison group" in pages._now_html("")[0]

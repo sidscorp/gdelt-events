@@ -330,6 +330,7 @@ def _now_payload(view_id, cached, stale):
     import story_context
     meta = cached[4]
     briefing_text, _ = story_context.resolve_now_briefing(DATA_DIR, view_id, cached[0])
+    briefing_text = rolling_now.restore_cached_headlines(briefing_text, cached[3])
     return {
         "product": PRODUCT_NOW,
         "briefing": briefing_text,

@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import duckdb
 from flask import Blueprint, render_template, current_app, request, Response
 
+import rolling_now
 from db import get_db
 from views import UNDER_THE_RADAR_VIEWS, VIEWS, find_view
 
@@ -346,6 +347,7 @@ def _now_html(view_id, zone=None):
     if age_s > 48 * 3600:
         return None, None
     briefing_text, _ = story_context.resolve_now_briefing(DATA_DIR, view_id, cached[0])
+    briefing_text = rolling_now.restore_cached_headlines(briefing_text, cached[3])
     return _render_briefing_markdown(briefing_text, cached[3], zone), cached[2]
 
 

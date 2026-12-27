@@ -61,7 +61,7 @@ assert.doesNotMatch(dialog, /gateway\/models|candidate cut-off|refresh the brief
 assert.match(dialog, /6 hours/);
 assert.match(dialog, /72 hours/);
 assert.match(dialog, /headlines/i);
-assert.match(dialog, /2026-12-01 07:00:00/);
+assert.match(dialog, /Dec 1, (2026, )?07:00 UTC/);
 assert.match(dialog, /publisher text/i);
 
 if (process.argv[2]) {

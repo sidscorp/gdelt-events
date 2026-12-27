@@ -36,6 +36,7 @@ import json
 import re
 import time
 from datetime import datetime, timedelta
+from urllib.parse import urlsplit
 
 import fulltext_fetch
 import now_integrity
@@ -177,6 +178,111 @@ def _is_global(view_name):
     return not view_name or view_name == "Global News"
 
 
+# Agency feeds need evidence of the United States agency itself; acronyms collide worldwide.
+_AGENCY_HOSTS = {"fda-agency": "fda.gov", "nih-news": "nih.gov", "cms-news": "cms.gov", "va-news": "va.gov"}
+_FOREIGN = (r"(?:Taiwan(?:ese)?|Taipei|Philippines?|Filipino|Manila|Quezon City|Ghana(?:ian)?|Accra|India(?:n)?|"
+            r"Maharashtra|Mumbai|Gujarat|Pakistan(?:i)?|Islamabad|Thai(?:land)?|Bhutan(?:ese)?|Jordan(?:ian)?|"
+            r"Saudi|China|Chinese|Korea(?:n)?|Australia(?:n)?|Nigeria(?:n)?|Kenya(?:n)?|Zambia(?:n)?|Myanmar|"
+            r"Canad(?:a|ian))")
+_FOREIGN_PLACE = re.compile(r"\b(?:Taipei|Manila|Quezon City|Accra|Islamabad)\b", re.I)
+_FDA_NAME = r"(?:FDA|Food and Drug Administration)"
+_US = r"(?:U\.\s?S\.|US|United States)(?:'s|’s)?"
+_US_FDA = re.compile(r"\bUSFDA\b|\b" + _US + r"\s+" + _FDA_NAME + r"\b")
+_US_HEALTH_REGULATOR = re.compile(r"\b" + _US + r"\s+(?:drug|health|medical)\s+regulators?\b")
+# A bare "US regulators" may be any agency, so the report itself has to be about medicine.
+_US_REGULATOR = re.compile(r"\b" + _US + r"\s+regulators?\b")
+_MEDICINE = re.compile(
+    r"\b(?:drugs?|drugmakers?|medicines?|medical|devices?|therap\w*|vaccines?|pharma\w*|clinical|"
+    r"patients?|biotech\w*|implants?|injections?)\b", re.I)
+_US_CONTEXT = re.compile(r"\bU\.\s?S\.|\bUS\b|\bUnited States\b|\bAmericans?\b|\bSilver Spring\b|\bWashington\b")
+
+
+def _foreign_body(name):
+    """The pattern for an agency of that name that a country is said to own."""
+    return re.compile(
+        r"\b" + _FOREIGN + r"(?:'s|’s)?\s+(?:state\s+)?(?:Department of\s+)?(?:" + name + r")\b|\b(?:" + name
+        + r")\s+(?:(?:of|in)\s+(?:the\s+)?)?" + _FOREIGN + r"\b", re.I)
+
+
+_FOREIGN_FDA = re.compile(
+    r"\b" + _FOREIGN + r"(?:'s|’s)?\s+(?:state\s+)?" + _FDA_NAME + r"\b|\b" + _FDA_NAME
+    + r"\s+(?:of|in)\s+(?:the\s+)?" + _FOREIGN + r"\b", re.I)
+_FOREIGN_AGENCY = {
+    "nih-news": _foreign_body(r"NIH|National Institutes? of Health"),
+    "cms-news": _foreign_body(r"CMS"),
+    "va-news": _foreign_body(r"Veterans(?:'|’)? Affairs|VA"),
+}
+_AGENCY_TEXT = {
+    "nih-news": re.compile(r"\bNational Institutes of Health\b|\bNIH\b"),
+    # Medicare or Medicaid alone is often a story about benefits, not about the agency.
+    "cms-news": re.compile(
+        r"\bCenters for Medicare (?:and|&) Medicaid\b|^(?=.*\bCMS\b)(?=.*\b(?:Medicare|Medicaid)\b)", re.S),
+    "va-news": re.compile(
+        r"\bVeterans Affairs\b|\bDepartment of Veterans\b|\bVA (?:hospital|medical center|health ?care|"
+        r"benefits|clinic)s?\b|\b[Vv]eterans?(?:'|’)? (?:health|benefits|care|services|claims|hospital)"
+        r"|\b[Vv]eterans?\b.*\bVA\b|\bVA\b.*\b[Vv]eterans?\b"),
+}
+_MEDICAL_PURPOSE = re.compile(
+    r"\b(?:medical|clinical|patients?|FDA|diagnos\w*|surg\w*|therap\w*|treatment|disease|impair\w*|"
+    r"blind\w*|hearing aids?|radiolog\w*)\b", re.I)
+_CONSUMER_LOOKALIKE = re.compile(r"\bMRI Software\b|\bfootfall\b|\b(?:smart|AI)[ -]?glasses\b", re.I)
+
+
+def _official_host(event, domain):
+    for key in ("url", "link"):
+        try:
+            host = (urlsplit(str(event.get(key) or "")).hostname or "").lower()
+        except ValueError:
+            continue
+        if host == domain or host.endswith("." + domain):
+            return True
+    return False
+
+
+def in_desk_scope(view_id, event):
+    """Whether a report can belong to a feed whose name is ambiguous. Other feeds: always."""
+    text = f"{event.get('title') or ''}. {event.get('description') or ''}"
+    if view_id == "medical-devices":
+        return not _CONSUMER_LOOKALIKE.search(text) or bool(_MEDICAL_PURPOSE.search(text))
+    domain = _AGENCY_HOSTS.get(view_id)
+    if not domain or _official_host(event, domain):
+        return True
+    foreign = re.search(r"\b" + _FOREIGN + r"\b", text)
+    if view_id != "fda-agency":
+        if not _AGENCY_TEXT[view_id].search(text) or _FOREIGN_AGENCY[view_id].search(text):
+            return False
+        # A foreign report with the same initials, unless the text says it is the US body.
+        return bool(_US_CONTEXT.search(text)) or not foreign
+    if _US_FDA.search(text):
+        return True
+    if _FOREIGN_FDA.search(text) or _FOREIGN_PLACE.search(text):
+        return False
+    if _US_HEALTH_REGULATOR.search(text) or _US_REGULATOR.search(text) and _MEDICINE.search(text):
+        return True
+    if re.search(r"\b510\(k\)|\bPDUFA\b", text):
+        return True
+    if not foreign and re.search(
+            r"\bPMA\b|[Pp]remarket [Aa]pproval|\b(?:NDA|BLA) (?:submission|filing|resubmission)|"
+            r"\bNew Drug Application\b|\bBiologics License Application\b", text):
+        return True
+    fda = re.search(r"\b" + _FDA_NAME + r"\b", text)
+    if fda and not foreign and re.search(r"(?i)\bbreakthrough (?:therapy|device) designation\b", text):
+        return True
+    return bool(fda and _US_CONTEXT.search(text))
+
+
+_DESK_SCOPE = {
+    "FDA": "Only the United States Food and Drug Administration counts; a foreign agency with a "
+           "similar name or initials does not. ",
+    "NIH": "Only the United States National Institutes of Health counts. ",
+    "CMS": "Only the United States Centers for Medicare & Medicaid Services counts, not content "
+           "management software. ",
+    "VA": "Only the United States Department of Veterans Affairs counts, not the state of Virginia. ",
+    "Medical Devices": "Consumer electronics and retail software are not medical devices unless the "
+                       "reporting states a medical purpose. ",
+}
+
+
 def _editorial_scope(view_name, view_desc):
     """What belongs in this feed. Shared by the editor and the fact stage."""
     if _is_global(view_name):
@@ -196,8 +302,9 @@ def _editorial_scope(view_name, view_desc):
         "or quoted data provider that links the story to the feed; if the news would be unchanged, "
         "the link is incidental (a routine theft of some equipment is incidental to a feed about "
         "that equipment, a systemic recall or safety problem with it is not). A feed about a region "
-        "needs a significant effect on that region, not merely a dateline there. A major "
-        "development reported by a single source still belongs.\n\n")
+        "needs a significant effect on that region, not merely a dateline there. "
+        + _DESK_SCOPE.get(view_name, "")
+        + "A major development reported by a single source still belongs.\n\n")
 
 
 def selection_prompt(candidates, view_name, view_desc, hours):
@@ -1273,6 +1380,11 @@ def writer_prompt(selected, evidence, view_name, hours, previous, previous_at, n
         "administration, president or officeholder the source text does not name.\n\n"
         "You receive, for each story, the facts extracted from the coverage, the claims named "
         "actors assert, and how strong the evidence is. Write from that material only.\n\n"
+        "Write for a curious reader, not an executive checklist. Lead with a specific change and who "
+        "it affects. Give each entry a concrete second detail, such as a number, timing, a constraint "
+        "or what remains undecided, only when the supplied evidence supports it. Do not repeat the "
+        "headline or lead as the explanation. Prefer a documented consequence to generic "
+        "speculation. Preserve attribution and uncertainty. Never invent context to fill space.\n\n"
         "HARD RULES - these matter more than prose quality:\n"
         "1. Never introduce an event, person, number, date, location or claim that is not in the "
         "story's supplied facts or claims. You may explain why something matters using ordinary "
@@ -1307,7 +1419,7 @@ def writer_prompt(selected, evidence, view_name, hours, previous, previous_at, n
         "{\n"
         '  "big_picture": [{"text": "<paragraph>", "cites": [<ids>]}, ...],\n'
         '  "what_matters_now": [{"id": <int>, "headline": "<concise, <=90 chars>", '
-        '"what_happened": "<one sentence, attribution preserved>", '
+        '"what_happened": "<one or two sentences, attribution preserved>", '
         f'"why_it_matters": "<{why}>", '
         '"uncertainty": "<as supplied>", "cites": [<ids>]}],\n'
         '  "what_changed": [{"id": <int>, "headline": "<short>", "change": "<one sentence>", '

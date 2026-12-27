@@ -686,6 +686,39 @@ function renderArticle(a, rank = 0) {
 }
 
 // Preserve the first occurrence of each group and the feed order within it.
+// The reader's selected zone, set by initClock. Every visible time of day uses it.
+function dashboardZone() {
+  return (typeof state !== 'undefined' && state.feedZone) || 'America/New_York';
+}
+function dashboardStamp(date, options = {}) {
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+    hourCycle: 'h23', timeZoneName: 'short', ...options, timeZone: dashboardZone(),
+  }).format(date);
+}
+// With the year only when it is not the current one in that zone.
+function zonedStamp(date) {
+  const year = d => new Intl.DateTimeFormat('en-US', { year: 'numeric', timeZone: dashboardZone() }).format(d);
+  return dashboardStamp(date, year(date) === year(new Date()) ? {} : { year: 'numeric' });
+}
+// A server 'YYYY-MM-DD HH:MM:SS' UTC stamp as the reader reads it.
+function serverStamp(stamp) {
+  const text = String(stamp).replace(' ', 'T');
+  const date = new Date(text.endsWith('Z') ? text : text + 'Z');
+  return isNaN(date) ? String(stamp) : zonedStamp(date);
+}
+function repaintZonedTimes() {
+  if (!document.querySelectorAll) return;
+  document.querySelectorAll('time.zoned-time').forEach(node => {
+    const date = new Date(node.getAttribute('datetime'));
+    if (!isNaN(date)) node.textContent = zonedStamp(date);
+  });
+  document.querySelectorAll('[data-tip-seen]').forEach(node => {
+    const tip = `Still in focus. Last coverage ${zonedStamp(new Date(node.getAttribute('data-tip-seen')))}.`;
+    node.setAttribute('data-tip', tip);
+    node.setAttribute('aria-label', `ONGOING — ${tip}`);
+  });
+}
 // Include UTC offsets to distinguish the two local hours when clocks go back.
 function groupedMarkup(cards, hours, timeZone) {
   const hourly = Number(hours) > 0 && Number(hours) <= 24;
@@ -857,6 +890,7 @@ function restoreNowSnapshot() {
     document.getElementById('briefingPanel').style.display = '';
     const bt = document.getElementById('briefingText');
     bt.innerHTML = s.briefing;
+    if (typeof repaintZonedTimes === 'function') repaintZonedTimes();
     bt.dataset.key = `${state.view || ''}|now`;
     bt.dataset.generatedAt = s.briefingGeneratedAt || '';
     document.getElementById('briefingMeta').textContent = s.briefingMeta || '';
@@ -976,6 +1010,9 @@ function _dailyLocalDateTime(stamp) {
   const d = (typeof _bfTime === 'function') ? _bfTime(stamp) : null;
   if (!d) return stamp ? stamp + ' UTC' : 'time unavailable';
   try {
+    if (typeof dashboardStamp === 'function') {
+      return dashboardStamp(d, { year: 'numeric', timeZoneName: 'short' });
+    }
     return d.toLocaleString(undefined, {
       year: 'numeric', month: 'short', day: 'numeric',
       hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'short',
@@ -1033,7 +1070,7 @@ function _paintDailyRecap(view, entry) {
   document.getElementById('dailyRecapPeriod').textContent = `Coverage: ${data.period}`;
   const generated = document.getElementById('dailyRecapGenerated');
   generated.textContent = `Generated ${_dailyLocalDateTime(data.generated_at)}`;
-  generated.title = 'Generation time in your browser’s local time zone; coverage and recap date remain UTC';
+  generated.title = 'Generation time in your selected time zone; coverage and recap date remain UTC';
   const panel = document.getElementById('dailyRecapPanel');
   panel.dataset.view = _dailyViewKey(view);
   document.getElementById('dailyRecapBody').innerHTML =
@@ -1233,16 +1270,16 @@ async function showBriefingInfo() {
   const model = typeof m.model === 'string' ? m.model.split('/').pop() : '';
   const schedule = m.cache_ttl_s > 0 ? `Scheduled every ${m.cache_ttl_s / 3600} hours` : '';
   const details = [
-    data.generated_at && `Generated ${esc(data.generated_at)} UTC`,
+    data.generated_at && `Generated ${esc(serverStamp(data.generated_at))}`,
     schedule,
     model && `Requested model ${esc(model)}`,
   ].filter(Boolean).join(' · ');
   const baseline = m.baseline_generated_at || m.baseline_observed_at;
   let comparison = '';
   if (m.delta_mode === 'since' && m.baseline_kind === 'headlines') {
-    comparison = `The writer compared this coverage with headlines from the previous update${baseline ? ' generated ' + esc(baseline) + ' UTC' : ''}. This comparison can miss changes.`;
+    comparison = `The writer compared this coverage with headlines from the previous update${baseline ? ' generated ' + esc(serverStamp(baseline)) : ''}. This comparison can miss changes.`;
   } else if (m.delta_mode === 'since' && baseline) {
-    comparison = `This update compares coverage with an earlier snapshot from ${esc(m.baseline_observed_at || baseline)} UTC.`;
+    comparison = `This update compares coverage with an earlier snapshot from ${esc(serverStamp(m.baseline_observed_at || baseline))}.`;
   } else if (m.delta_mode === 'asof') {
     comparison = 'Without a recent comparison, this briefing describes the situation at the time of writing.';
   }
@@ -2541,15 +2578,10 @@ function showActivityNotice(message) {
 
 function activityTimeLabel(stamp, frozen) {
   const date = new Date(stamp);
-  if (frozen) {
-    return ' · Preview snapshot · ' + date.toLocaleString([], {
-      year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
-    });
-  }
-  const today = date.toDateString() === new Date().toDateString();
-  return ' · as of ' + date.toLocaleString([], {
-    ...(today ? {} : { month: 'short', day: 'numeric' }), hour: 'numeric', minute: '2-digit',
-  });
+  if (frozen) return ' · Preview snapshot · ' + dashboardStamp(date, { year: 'numeric' });
+  const day = d => d.toLocaleDateString('en-US', { timeZone: dashboardZone() });
+  const today = day(date) === day(new Date());
+  return ' · as of ' + dashboardStamp(date, today ? { month: undefined, day: undefined } : {});
 }
 
 async function refreshTopicActivity(force = false) {
@@ -2802,11 +2834,9 @@ function renderDiscovery(query, data) {
   document.getElementById('discoveryResults').appendChild(scope);
   if (Date.now() - Date.parse(data.end) > 90 * 60000) {
     const older = new Date(data.end).getUTCFullYear() !== new Date().getUTCFullYear();
-    const through = discoveryDate(data.end, {
-      ...(older && { year: 'numeric' }), hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-    });
+    const through = dashboardStamp(new Date(data.end), older ? { year: 'numeric' } : {});
     document.getElementById('discoveryResults').appendChild(
-      el('p', 'discovery-note discovery-stale', `Index through ${through} UTC · snapshot`));
+      el('p', 'discovery-note discovery-stale', `Index through ${through} · snapshot`));
   }
 
   if (companies.length) {
@@ -2879,11 +2909,15 @@ function renderDiscoveryStories(stories) {
       link.rel = 'noopener noreferrer';
     }
     item.appendChild(link);
-    item.appendChild(el('p', 'discovery-meta', [
-      discoveryDate(story.stamp, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) + ' UTC',
-      story.outlet, story.cluster ? 'Event' : 'Article',
+    const meta = el('p', 'discovery-meta');
+    const when = el('time', 'zoned-time', zonedStamp(new Date(story.stamp)));
+    when.setAttribute('datetime', story.stamp);
+    meta.appendChild(when);
+    meta.appendChild(el('span', '', [
+      '', story.outlet, story.cluster ? 'Event' : 'Article',
       story.matched_in === 'title' ? '' : 'Title or summary match',
-    ].filter(Boolean).join(' · ')));
+    ].filter((part, i) => i === 0 || part).join(' · ')));
+    item.appendChild(meta);
     if (story.excerpt) item.appendChild(el('p', 'discovery-excerpt', story.excerpt));
     list.appendChild(item);
   }
@@ -3087,6 +3121,21 @@ async function createPill() {
   }
 }
 
+// Repaint what is already on the page; nothing is fetched or generated.
+function repaintZone() {
+  repaintZonedTimes();
+  if (typeof updateFreshnessBar === 'function') updateFreshnessBar();
+  if (activity && activity.generated_at) {
+    document.getElementById('activityTime').textContent =
+      activityTimeLabel(activity.generated_at, activity.frozen_preview === true);
+  }
+  const recap = _dailyRecapCache.get(_dailyViewKey(state.view));
+  if (recap && document.getElementById('dailyRecapPanel')?.dataset?.view === _dailyViewKey(state.view)) {
+    _paintDailyRecap(state.view, recap);
+  }
+  if (typeof renderOfficialNotices === 'function') renderOfficialNotices();
+}
+
 // --- Clock widget (footer + prominent sticky header dateline) ---
 (function initClock() {
   const tzSel = document.getElementById('clockTz');
@@ -3094,23 +3143,32 @@ async function createPill() {
   const hdrBtn = document.getElementById('headerClock');
   const hdrTime = document.getElementById('headerClockTime');
   const hdrAlt = document.getElementById('headerClockAlt');
-  const saved = localStorage.getItem('dashClockTz');
-  if (tzSel && saved && Array.from(tzSel.options).some(option => option.value === saved)) {
-    tzSel.value = saved;
-  }
-  let browserTz = 'UTC';
-  try {
-    browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  } catch (_) {}
-  let headerUtcPrimary = localStorage.getItem('dashHeaderClockUtc') === '1';
+  const aaSel = document.getElementById('readingZone');
+  const stored = key => { try { return localStorage.getItem(key); } catch (_) { return null; } };
+  const store = (key, value) => { try { localStorage.setItem(key, value); } catch (_) {} };
+  const valid = zone => Boolean(zone) && (!tzSel?.options
+    || Array.from(tzSel.options).some(option => option.value === zone));
+  let cookie = null;
+  try { cookie = (document.cookie || '').match(/(?:^|; )dashClockTz=([^;]*)/)?.[1] || null; } catch (_) {}
+  const saved = [stored('dashClockTz'), cookie].find(valid);
+  let headerUtcPrimary = stored('dashHeaderClockUtc') === '1';
 
-  function syncZone() {
+  function syncZone(zone) {
     if (!tzSel) return;
-    state.feedZone = tzSel.value;
-    document.cookie = `dashClockTz=${tzSel.value}; Path=/; Max-Age=31536000; SameSite=Lax`;
+    state.feedZone = zone;
+    tzSel.value = zone;
+    if (aaSel) aaSel.value = zone;
   }
-  if (saved) syncZone();
-  else if (tzSel) state.feedZone = tzSel.value;
+  function remember() {
+    store('dashClockTz', state.feedZone);
+    try {
+      document.cookie = `dashClockTz=${state.feedZone}; Path=/; Max-Age=31536000; SameSite=Lax`;
+    } catch (_) {}
+  }
+  if (tzSel) {
+    syncZone(saved || tzSel.value);
+    if (saved) remember();
+  }
 
   function fmtHeaderDateTime(now, tz) {
     try {
@@ -3148,19 +3206,18 @@ async function createPill() {
       });
     }
     if (hdrTime && typeof hdrTime.setAttribute === 'function') {
-      const localZone = (saved && tz !== 'UTC') ? tz : browserTz;
-      const primaryTz = headerUtcPrimary ? 'UTC' : localZone;
-      const altTz = headerUtcPrimary ? localZone : 'UTC';
+      const primaryTz = headerUtcPrimary ? 'UTC' : tz;
+      const altTz = headerUtcPrimary ? tz : 'UTC';
       hdrTime.setAttribute('datetime', now.toISOString());
       hdrTime.textContent = fmtHeaderDateTime(now, primaryTz);
       if (hdrAlt) {
         hdrAlt.textContent = (primaryTz !== altTz) ? fmtShortTime(now, altTz) : '';
       }
       if (hdrBtn && typeof hdrBtn.setAttribute === 'function') {
-        hdrBtn.setAttribute(
-          'aria-label',
-          `Current time: ${hdrTime.textContent}. Click to switch between local time and UTC.`
-        );
+        const action = headerUtcPrimary ? 'Showing UTC. Click to show your selected time zone.'
+          : 'Showing your selected time zone. Click to show UTC.';
+        hdrBtn.setAttribute('aria-label', `Current time: ${hdrTime.textContent}. ${action}`);
+        hdrBtn.setAttribute('title', action);
       }
     }
   }
@@ -3169,18 +3226,26 @@ async function createPill() {
   if (hdrBtn && typeof hdrBtn.addEventListener === 'function') {
     hdrBtn.addEventListener('click', () => {
       headerUtcPrimary = !headerUtcPrimary;
-      try { localStorage.setItem('dashHeaderClockUtc', headerUtcPrimary ? '1' : '0'); } catch (_) {}
+      store('dashHeaderClockUtc', headerUtcPrimary ? '1' : '0');
       tick();
     });
   }
-  if (tzSel) {
-    tzSel.addEventListener('change', () => {
-      localStorage.setItem('dashClockTz', tzSel.value);
-      syncZone();
-      regroupFeed(document.getElementById('articleList'));
-      tick();
-    });
+  function choose(zone) {
+    if (!valid(zone)) return;
+    syncZone(zone);
+    remember();
+    headerUtcPrimary = false;
+    store('dashHeaderClockUtc', '0');
+    regroupFeed(document.getElementById('articleList'));
+    tick();
+    if (typeof repaintZone === 'function') repaintZone();
   }
+  for (const select of [tzSel, aaSel]) {
+    if (select && typeof select.addEventListener === 'function') {
+      select.addEventListener('change', () => choose(select.value));
+    }
+  }
+  if (typeof repaintZonedTimes === 'function') repaintZonedTimes();
 })();
 
 // Source tabs removed — unified feed

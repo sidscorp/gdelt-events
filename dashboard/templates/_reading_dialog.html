@@ -20,6 +20,16 @@
     <label><input type="radio" name="readingSize" value="standard"> Standard</label>
     <label><input type="radio" name="readingSize" value="large"> Large</label>
   </fieldset>
+  {% if clock_zones %}
+  <fieldset>
+    <legend>Time zone</legend>
+    <select id="readingZone" aria-label="Time zone">
+      {% for zone, name in clock_zones.items() %}
+      <option value="{{ zone }}"{% if zone == clock_zone %} selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+  </fieldset>
+  {% endif %}
   <p class="reading-sample">Briefings and article summaries will read like this: a clear line, with room to follow the story.</p>
   <button type="button" id="readingReset">Reset</button>
 </dialog>

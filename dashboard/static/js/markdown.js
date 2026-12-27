@@ -183,9 +183,12 @@ function _linkifyTemporalBadges(html, sources) {
     const src = cm ? sources[parseInt(cm[1], 10) - 1] : null;
     const label = bm[1];
     const tone = _temporalTone(label);
-    const tip = (src && typeof src.temporal_tooltip === 'string' && src.temporal_tooltip)
-      ? src.temporal_tooltip
-      : _fallbackTemporalTip(label, src);
+    const seen = src && src.carried && typeof zonedStamp === 'function' ? _seenDate(src.latest_seen) : null;
+    const tip = seen ? `Still in focus. Last coverage ${zonedStamp(seen)}.`
+      : (src && typeof src.temporal_tooltip === 'string' && src.temporal_tooltip)
+        ? src.temporal_tooltip
+        : _fallbackTemporalTip(label, src);
+    const tipSeen = seen ? ` data-tip-seen="${seen.toISOString()}"` : '';
     let href = null;
     if (src && typeof src === 'object') {
       if (_safeCitationLink(src.event_url)) href = src.event_url;
@@ -194,9 +197,36 @@ function _linkifyTemporalBadges(html, sources) {
     const tipAttr = _mdAttr(tip);
     const aria = _mdAttr(`${label} — ${tip}`);
     const badge = href
-      ? `<a class="temporal-badge tb-${tone}" href="${_mdAttr(href)}"${href.startsWith('/') ? '' : ' target="_blank" rel="noopener"'} data-tip="${tipAttr}" aria-label="${aria}">${label}</a>`
-      : `<span class="temporal-badge tb-${tone}" data-tip="${tipAttr}">${label}</span>`;
+      ? `<a class="temporal-badge tb-${tone}" href="${_mdAttr(href)}"${href.startsWith('/') ? '' : ' target="_blank" rel="noopener"'} data-tip="${tipAttr}"${tipSeen} aria-label="${aria}">${label}</a>`
+      : `<span class="temporal-badge tb-${tone}" data-tip="${tipAttr}"${tipSeen}>${label}</span>`;
     return '<li>' + inner.slice(0, bm.index) + badge + inner.slice(bm.index + bm[0].length) + '</li>';
+  });
+}
+
+// The server's source.latest_seen, 'YYYYMMDDHHMMSS' in UTC.
+function _seenDate(value) {
+  const m = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)$/.exec(String(value || ''));
+  return m ? new Date(Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6])) : null;
+}
+
+// Re-read the UTC dates the server wrote into its own lines in the reader's zone.
+// A date is touched only where it is exactly the cited source's last coverage.
+function _zonedLines(html, sources) {
+  if (typeof zonedStamp !== 'function') return html;
+  return html.replace(/<li>([\s\S]*?)<\/li>/g, (full, inner) => {
+    const cites = [...inner.matchAll(/>(\d+)<\/(?:a|button)><\/sup>|\[(\d+)\]/g)];
+    const last = cites[cites.length - 1];
+    const src = last ? sources[parseInt(last[1] || last[2], 10) - 1] : null;
+    if (!src || !(src.carried || src.earlier || src.supporting)) return full;
+    const seen = _seenDate(src.latest_seen);
+    if (!seen) return full;
+    const two = n => String(n).padStart(2, '0');
+    const written = `${_MONTHS_SHORT[seen.getUTCMonth()]} ${seen.getUTCDate()}, `
+      + `${two(seen.getUTCHours())}:${two(seen.getUTCMinutes())} UTC`;
+    const marker = ['[ONGOING] ', '· Covered ', '· Last coverage '].find(m => inner.includes(m + written));
+    if (!marker) return full;
+    const time = `<time class="zoned-time" datetime="${seen.toISOString()}">${zonedStamp(seen)}</time>`;
+    return '<li>' + inner.replace(marker + written, () => marker + time) + '</li>';
   });
 }
 
@@ -216,7 +246,7 @@ function linkifyCitations(html, sources) {
     const title = typeof s.title === 'string' && s.title ? ' — ' + s.title : '';
     return `<sup class="cite"><a href="${_mdAttr(s.link)}" target="_blank" rel="noopener" title="${_mdAttr(outlet + cnt + title)}">${num}</a></sup>`;
   });
-  return _linkifyTemporalBadges(linked, sources);
+  return _linkifyTemporalBadges(_zonedLines(linked, sources), sources);
 }
 
 // AI Briefing — streams a summary for the current view/time via SSE
@@ -228,6 +258,64 @@ let _freshnessTimer = null;
 let _freshnessData = null;
 // Used to check age when the reader returns to this browser tab.
 let _lastFreshness = null;
+
+// The FDA's own announcements, shown beside that view's Now briefing. Declared
+// here because fetchBriefing() runs at module load.
+let _officialNotices = null;
+const OFFICIAL_NOTICES_VIEW = 'fda-agency';
+
+function setOfficialNotices(view, data) {
+  _officialNotices = data ? { view, data } : null;
+  renderOfficialNotices();
+}
+
+// Built from text nodes only: nothing from the feed is read as markup.
+function renderOfficialNotices() {
+  const host = document.getElementById('officialNotices');
+  if (!host) return;
+  const view = (typeof state !== 'undefined' && state.view) || '';
+  const live = typeof _histViewing === 'undefined' || !_histViewing;
+  const data = live && view === OFFICIAL_NOTICES_VIEW && _officialNotices?.view === view
+    ? _officialNotices.data : null;
+  host.hidden = !data;
+  host.textContent = '';
+  if (!data) return;
+  const add = (parent, tag, className, text) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    parent.appendChild(node);
+    return node;
+  };
+  add(host, 'h4', '', 'From the U.S. FDA');
+  const items = Array.isArray(data.items) ? data.items : [];
+  const notes = {
+    stale: 'The FDA feed could not be refreshed. These notices were retrieved earlier and may be out of date.',
+    partial: 'Part of the FDA feed could not be refreshed, so this list may be incomplete or out of date.',
+    unavailable: 'FDA notices are unavailable right now. See fda.gov for current announcements.',
+  };
+  const note = notes[data.status] || (items.length ? '' : 'No FDA notices dated in the last 30 days.');
+  if (note) add(host, 'p', 'official-note', note);
+  const list = add(host, 'ul', '');
+  for (const item of items) {
+    if (!/^https:\/\/(www\.)?fda\.gov\//.test(String(item.url || ''))) continue;
+    const row = add(list, 'li', '');
+    const published = new Date(item.published_at);
+    const when = isNaN(published) ? '' : typeof zonedStamp === 'function'
+      ? zonedStamp(published) : published.toISOString().slice(0, 10);
+    const kind = item.kind === 'recall' ? 'Company recall notice' : 'Press release';
+    add(row, 'span', 'official-kind', [kind, when].filter(Boolean).join(' · '));
+    const link = add(row, 'a', '', String(item.title || 'FDA notice'));
+    link.href = item.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    if (item.summary) add(row, 'p', '', String(item.summary));
+  }
+  if (items.some(item => item.kind === 'recall')) {
+    add(host, 'p', 'official-note',
+      'Recall notices are company announcements hosted by the FDA; hosting one does not mean the FDA ordered the recall.');
+  }
+}
 
 // Briefing-history state. These MUST be declared above the module-load call to
 // fetchBriefing() below, not down in the history section where they are used.
@@ -264,6 +352,11 @@ function _bfAge(seconds) {
 function _bfClock(stamp) {
   const d = _bfTime(stamp);
   if (!d) return null;
+  if (typeof dashboardZone === 'function') {
+    return new Intl.DateTimeFormat('en-GB', {
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: dashboardZone(),
+    }).format(d);
+  }
   const h = d.getHours(), m = d.getMinutes();
   return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m;
 }
@@ -279,7 +372,7 @@ function showBriefingAge(generatedAt) {
   const age = document.getElementById('briefingAge');
   const time = _bfTime(generatedAt);
   age.textContent = time ? 'Updated ' + _bfAge((Date.now() - time.getTime()) / 1000) + ' ago' : '';
-  age.title = time ? time.toLocaleString() : '';
+  age.title = !time ? '' : typeof zonedStamp === 'function' ? zonedStamp(time) : time.toLocaleString();
 }
 
 // Use the same attempt fields for the initial and final SSE paints.
@@ -363,7 +456,7 @@ function startFreshnessTicker(generatedAt, ttlS, articleCount, attempt, extra) {
   _freshnessTimer = setInterval(updateFreshnessBar, 15000);
 }
 
-// Server stamps are UTC; Date converts them to the browser's local zone.
+// Server stamps are UTC; shown in the reader's selected zone, or the browser's without one.
 // Include the zone abbreviation so "Changes since 19:19" is never ambiguous.
 function _bfLocalClock(stamp) {
   const d = _bfTime(stamp);
@@ -371,6 +464,7 @@ function _bfLocalClock(stamp) {
   try {
     return d.toLocaleTimeString(undefined, {
       hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'short',
+      timeZone: typeof dashboardZone === 'function' ? dashboardZone() : undefined,
     });
   } catch (_) {
     return _bfClock(stamp);
@@ -396,11 +490,12 @@ function _nowExtra(data) {
 // "Generated 22:03 EST · Changes since 19:00 EST · next ~01:00 EST".
 // The requirement is an observation, not a promise: the next slot comes from the
 // server's schedule, and a missed slot is named as overdue. Server UTC stamps
-// are converted to the reader's local zone by Date.
+// are converted to the reader's selected zone.
 function updateNowFreshnessBar() {
   const el = document.getElementById('briefingFreshness');
   if (!el || !_freshnessData) return;
-  el.title = 'Times shown in your browser’s local time zone';
+  el.title = typeof dashboardZone === 'function'
+    ? 'Times shown in your selected time zone' : 'Times shown in your browser’s local time zone';
   const d = _freshnessData;
   const gen = _bfTime(d.generatedAt);
   showBriefingAge(d.generatedAt);
@@ -449,6 +544,7 @@ async function fetchBriefing() {
   if (_briefingView !== null && view === _briefingView) return;
   _briefingView = view;
   _briefingAbort?.abort();
+  setOfficialNotices(view, null);
 
   // Paint this view's cached Now instantly if the server didn't render it,
   // then still fetch the canonical cache (read-only) to confirm freshness.
@@ -656,6 +752,7 @@ function noteBriefProgressPrior(generatedAt) {
           noteBriefProgressPrior(data.generated_at);
         }
         if (data.done) {
+          setOfficialNotices(view, data.official_notices);
           hideBriefProgress();
           // Final repaint with markup complete, so nothing stays trimmed.
           if (fullText) textEl.innerHTML = linkifyCitations(renderMd(fullText), sourcesMap);
@@ -847,6 +944,7 @@ function _histFmt(ts) {
   // stored 'YYYY-MM-DD HH:MM:SS' is UTC; render local with day context
   const d = new Date(ts.replace(' ', 'T') + 'Z');
   if (isNaN(d)) return ts;
+  if (typeof zonedStamp === 'function') return zonedStamp(d);
   const now = new Date();
   const dayAgo = (now - d) / 864e5;
   const hhmm = d.toTimeString().slice(0, 5);
@@ -910,6 +1008,7 @@ async function viewBriefSnapshot(id) {
     if (!r.ok) return;
     const d = await r.json();
     _histViewing = id;
+    renderOfficialNotices();
     stopFreshnessTicker();
     textEl.innerHTML =
       '<div class="hist-banner">You are reading the briefing as of <strong>' +
@@ -932,9 +1031,11 @@ function backToLiveBriefing() {
   const textEl = document.getElementById('briefingText');
   const metaEl = document.getElementById('briefingMeta');
   if (textEl && _liveBackup) textEl.innerHTML = _liveBackup.html;
+  if (typeof repaintZonedTimes === 'function') repaintZonedTimes();
   if (metaEl && _liveBackup) metaEl.textContent = _liveBackup.meta;
   _liveBackup = null;
   _histViewing = null;
+  renderOfficialNotices();
   if (_freshnessData) startFreshnessTicker(_freshnessData.generatedAt, _freshnessData.ttlS,
                                            _freshnessData.articleCount, _freshnessData.attempt);
 }

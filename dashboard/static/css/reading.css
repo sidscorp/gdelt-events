@@ -90,3 +90,15 @@ body.reading-sans :is(.discovery li a, .discovery-excerpt, .briefing-body, .arti
   box-sizing: border-box;
   max-width: min(24rem, 100%);
 }
+
+.reading-dialog select {
+  width: 100%;
+  min-height: var(--control-height);
+  padding: .3rem .55rem;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: .875rem;
+}

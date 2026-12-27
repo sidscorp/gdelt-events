@@ -516,7 +516,7 @@ def run(users_db, client, monkeypatch):  # noqa: F811
     headers = worker_headers(monkeypatch)
 
     def go(events, selection=(), consolidation=(), written=None, view="Global News", review=None,
-           earlier=()):
+           earlier=(), view_id=""):
         calls = []
         replies = {"editor of a news briefing": selection, "fact extraction stage": consolidation,
                    "You are writing a briefing": written,
@@ -537,10 +537,10 @@ def run(users_db, client, monkeypatch):  # noqa: F811
         monkeypatch.setattr(route, "_evidence_chat", chat)
         monkeypatch.setattr(route, "_fetch_now_events",
                             lambda _: ([dict(e) for e in events], view, ""))
-        response = client.post("/api/now?refresh=1", headers=headers)
+        response = client.post(f"/api/now?refresh=1&view={view_id}", headers=headers)
         with sqlite3.connect(users_db) as con:
             row = con.execute("SELECT briefing, meta_json, sources_json, generated_at FROM briefing_cache "
-                              "WHERE cache_key='now:_all'").fetchone()
+                              "WHERE cache_key=?", (f"now:{view_id or '_all'}",)).fetchone()
         return response, calls, row and (row[0], json.loads(row[1]), json.loads(row[2]), row[3])
 
     def previous(records, *, ago=3, titles=(), quiet=False, memory=None):

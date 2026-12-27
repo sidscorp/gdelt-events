@@ -1924,3 +1924,13 @@ body.dark .topic-sparkline canvas { filter: brightness(1.55); }
   border-top: 1px solid var(--border);
   max-width: 66ch;
 }
+
+/* The FDA's own announcements, set apart from the written briefing. */
+.official-notices { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--border); }
+.official-notices[hidden] { display: none; }
+.official-notices h4 { margin-bottom: .4rem; }
+.official-notices ul { list-style: none; padding: 0; margin: 0; }
+.official-notices li { margin-bottom: .7rem; overflow-wrap: anywhere; }
+.official-notices li p { margin: .15rem 0 0; color: var(--text-secondary); font-size: .9rem; }
+.official-notices a { display: block; color: var(--accent-brand); }
+.official-kind, .official-note { display: block; color: var(--text-tertiary); font-size: .8125rem; }

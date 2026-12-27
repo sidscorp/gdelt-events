@@ -18,8 +18,8 @@
 <meta name="twitter:description" content="{{ meta_desc }}">
 <meta name="twitter:image" content="{{ og_image }}">
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=53">
-<link rel="stylesheet" href="/static/css/reading.css?v=1">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/dashboard.css?v=54">
+<link rel="stylesheet" href="/static/css/reading.css?v=2">{% endblock %}
 {% block theme_toggle %}{% endblock %}
 {% block content %}
 <a class="skip-link" href="#coverage">Skip to briefing</a>
@@ -29,8 +29,8 @@
 <header>
   <div class="header-row">
     <h1><a href="/"><img src="/static/favicon.svg?v=2" width="32" height="32" alt="">GDELT <span>Monitor</span></a></h1>
-    <button type="button" id="headerClock" class="header-clock" title="Click to toggle local time and UTC">
-      <time id="headerClockTime" datetime="{{ ssr_clock_iso or '' }}">{{ ssr_clock_utc or '' }}</time>
+    <button type="button" id="headerClock" class="header-clock" title="Showing your selected time zone. Click to show UTC.">
+      <time id="headerClockTime" datetime="{{ ssr_clock_iso or '' }}">{{ ssr_clock or '' }}</time>
       <span id="headerClockAlt" class="header-clock-alt" aria-hidden="true"></span>
     </button>
     <button id="topicMenu" aria-expanded="false" aria-controls="topics" hidden>Topics</button>
@@ -77,6 +77,7 @@
     <span id="briefingAge"></span>
   </div>
   <div id="briefingText" class="briefing-body"{% if ssr_briefing %} data-key="{{ ssr_briefing_key }}" data-generated-at="{{ ssr_briefing_generated_at }}"{% endif %}>{% if ssr_briefing %}{{ ssr_briefing|safe }}{% endif %}</div>
+  <section id="officialNotices" class="official-notices" aria-label="From the U.S. FDA" hidden></section>
   <div id="briefingFreshness" class="briefing-freshness"></div>
   <div id="briefingCoverage" class="briefing-coverage" aria-live="polite"></div>
   <button type="button" id="radarTeaser" class="radar-teaser" hidden></button>
@@ -335,7 +336,7 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=58"></script>
+<script src="/static/js/dashboard.js?v=59"></script>
 <script src="/static/js/reading.js?v=1"></script>
-<script src="/static/js/markdown.js?v=42"></script>
+<script src="/static/js/markdown.js?v=43"></script>
 {% endblock %}

@@ -35,6 +35,27 @@ of the 25 runtime paths on a separate copy. See `docs/discovery-dev.md` for the 
 **Notes** — JS v57, dashboard CSS v53, service worker v82. No production scheduler run or release
 is implied. No account migrations. Keep the last known good registry and index together on rollback.
 
+## 2026-12-26 — Candidate: reader time zone, agency identity, official FDA notices, richer writing
+
+**What** — Times default to US Eastern and follow a selected zone (footer or Aa), including dates the
+server wrote into cached Now text. Agency feeds require evidence of the US agency; Medical Devices
+drops consumer glasses and retail software. The FDA briefing lists the agency's own press releases and
+recall notices from two fixed RSS feeds. The writer is asked for a concrete second detail; earlier
+links carry a short publisher summary; long carried headlines are cut at a word.
+**Why** — Readers saw UTC, a foreign or look-alike agency could reach a US feed, official
+announcements were absent and entries often repeated their headline.
+**How it was verified** — Pre-deployment checks: the offline suite with synthetic feeds, a scripted
+model and Node runs of the shipped scripts. No live feed fetch from this code, no model generation and
+no browser check.
+**Files** — `dashboard/fda_notices.py`, `dashboard/briefing_evidence.py`, `dashboard/rolling_now.py`,
+`dashboard/routes/api_briefing.py`, `dashboard/routes/pages.py`, `dashboard/static/js/`,
+`dashboard/static/css/`, `dashboard/static/sw.js`, templates, tests
+**Notes** — A real US report that says only "FDA", with no US reference, is now left out. CMS needs the
+agency's name, or "CMS" with Medicare or Medicaid. The Aa time zone choice appears only on the
+dashboard; a Daily Recap page shows its generation time in that choice, and its day stays UTC. Server-painted tooltips stay UTC
+until the page script repaints. New cache files: `fda_notices_press.json` and
+`fda_notices_recall.json` under the data directory.
+
 ## 2026-12-26 — Candidate: earlier coverage is reviewed separately, over each feed's own window
 
 **What** — Each feed has its own retention and look-back window (24/48 hours up to 72/168). Older

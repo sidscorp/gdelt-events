@@ -56,9 +56,17 @@ def clean(text):
     return " ".join(text.split()).lstrip("#>- ")
 
 
+def _headline(text, limit=110):
+    """A long headline cut at a word, and visibly cut."""
+    text = clean(text)
+    if len(text) <= limit:
+        return text
+    return text[:limit - 1].rsplit(" ", 1)[0].rstrip(" ,;:-–—") + "…"
+
+
 def records(sources, payload):
     """What an edition published, with a copy of each story's source record."""
-    return [{"headline": clean(r.get("headline") or r.get("title"))[:110],
+    return [{"headline": _headline(r.get("headline") or r.get("title")),
              "text": clean(r.get("text")),
              "source": {k: v for k, v in r.items() if k not in ("headline", "text")}}
             for r in now_integrity.published(sources, payload)]
@@ -67,8 +75,9 @@ def records(sources, payload):
 def _short_description(description, title):
     text = clean(description)
     words = lambda value: re.findall(r"\w+", value.casefold())  # noqa: E731
+    head = words(clean(title))
     if (not text or len(text) > 300 or text[-1] not in ".!?\"”" or text.endswith(("...", "…"))
-            or words(text.rstrip(".!?")) == words(clean(title))):
+            or head and words(text)[:len(head)] == head):
         return ""
     return text
 
@@ -130,7 +139,7 @@ def _pool(shown, sources, meta, prior, view_id, now):
     for source in sources:
         if source.get("n") not in wanted or source.get("undated"):
             continue
-        record = {"headline": clean(source.get("title"))[:110],
+        record = {"headline": _headline(source.get("title")),
                   "text": _short_description(source.get("description"), source.get("title")),
                   "source": dict(source)}
         saved = next((r for r in prior if r.get("headline") and _same(r, record)), None)
@@ -321,7 +330,8 @@ def _earlier(sources, meta, primary, links):
         source.update(chosen=False, supporting=True, earlier=True, section=None,
                       temporal_display=None, temporal_tooltip=None, new_fact=None, change_url=None)
         said = " · ".join(x for x in (clean(source.get("outlet")),
-                                      f"Covered {latest:%b} {latest.day}, {latest:%H:%M} UTC") if x)
+                                      f"Covered {latest:%b} {latest.day}, {latest:%H:%M} UTC",
+                                      _short_description(source.get("description"), source.get("title"))) if x)
         lines.append(f"- {headline} — {said} [{number}]")
     return lines
 

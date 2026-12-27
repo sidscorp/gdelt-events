@@ -83,7 +83,13 @@ def users_db(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def client(users_db):
+def client(users_db, monkeypatch, tmp_path):
+    def offline(url):
+        raise OSError("offline tests")
+
+    # An FDA generation must not reach fda.gov or cache beside real data.
+    monkeypatch.setattr(route.fda_notices, "_download", offline)
+    monkeypatch.setattr(route.fda_notices, "DATA_DIR", tmp_path)
     app = Flask(__name__)
     app.config.update(TESTING=True)
     app.register_blueprint(route.bp)

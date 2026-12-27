@@ -802,6 +802,18 @@ def test_every_refusal_says_why_without_repeating_the_reply(run):
     assert "not in the report" not in str(meta["earlier_review"])
 
 
+def test_earlier_links_carry_a_short_distinct_publisher_description(run):
+    said = "The agency cleared it for adults after a review of [3] two studies."
+    _, _, (briefing, _, _, _) = run([older("old", RULING, description=said)], earlier=[pick(1, RULING)])
+    assert "UTC · The agency cleared it for adults after a review of two studies. [1]" in briefing
+
+
+def test_a_long_carried_headline_is_cut_at_a_word():
+    long = "Regulator " + "confirms " * 14 + "extraordinarily complicated decision"
+    shown = rn._headline(long)
+    assert len(shown) <= 110 and shown.endswith("confirms…") and rn._headline("Short one") == "Short one"
+
+
 def test_full_text_mode_keeps_its_own_path(run, monkeypatch):
     monkeypatch.setattr(be.fulltext_fetch, "enabled", lambda: True)
     monkeypatch.setattr(be.fulltext_fetch, "enrich", lambda selected: (selected, {}))

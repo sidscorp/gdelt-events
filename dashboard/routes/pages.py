@@ -250,7 +250,35 @@ def _linkify_temporal_badge(li_html, sources):
     return li_html[:m_badge.start()] + badge + li_html[m_badge.end():]
 
 
-def _render_briefing_markdown(text, sources):
+_WRITTEN_MARKERS = ("[ONGOING] ", "· Covered ", "· Last coverage ")
+
+
+def _zoned_line(li_html, sources, zone):
+    """Show a server-written UTC coverage date in the reader's zone. Mirrors _zonedLines in markdown.js."""
+    cites = re.findall(r'>(\d+)</(?:a|button)></sup>|\[(\d+)\]', li_html)
+    number = int(cites[-1][0] or cites[-1][1]) if cites else 0
+    if not isinstance(sources, list) or not 0 < number <= len(sources):
+        return li_html
+    src = sources[number - 1]
+    if not isinstance(src, dict) or not (src.get("carried") or src.get("earlier") or src.get("supporting")):
+        return li_html
+    try:
+        seen = datetime.strptime(str(int(src.get("latest_seen"))), "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return li_html
+    written = f"{seen:%b} {seen.day}, {seen:%H:%M} UTC"
+    local = seen.astimezone(ZoneInfo(zone))
+    year = "" if local.year == datetime.now(ZoneInfo(zone)).year else f"{local.year}, "
+    shown = f"{local:%b} {local.day}, {year}{local:%H:%M} {local:%Z}"
+    for marker in _WRITTEN_MARKERS:
+        if marker + written in li_html:
+            return li_html.replace(
+                marker + written,
+                f'{marker}<time class="zoned-time" datetime="{seen:%Y-%m-%dT%H:%M:%S}.000Z">{shown}</time>', 1)
+    return li_html
+
+
+def _render_briefing_markdown(text, sources, zone=None):
     """Render stored briefing markdown to the same HTML markdown.js produces.
 
     Shared by the dashboard's Now first paint and the Daily Recap archive page,
@@ -278,7 +306,10 @@ def _render_briefing_markdown(text, sources):
         m = _MD_LI.match(line)
         if m:
             flush_para()
-            rendered = _linkify_temporal_badge(_md_inline(m.group(1), sources), sources)
+            rendered = _md_inline(m.group(1), sources)
+            if zone:
+                rendered = _zoned_line(rendered, sources, zone)
+            rendered = _linkify_temporal_badge(rendered, sources)
             items.append(f"<li>{rendered}</li>")
             continue
         m = _MD_H.match(line)
@@ -292,7 +323,7 @@ def _render_briefing_markdown(text, sources):
     return "".join(out) if out else None
 
 
-def _now_html(view_id):
+def _now_html(view_id, zone=None):
     """Cached Now briefing rendered to HTML. Read-only — never generates.
 
     Returns (html_or_None, generated_at_or_None).
@@ -308,7 +339,7 @@ def _now_html(view_id):
     if age_s > 48 * 3600:
         return None, None
     briefing_text, _ = story_context.resolve_now_briefing(DATA_DIR, view_id, cached[0])
-    return _render_briefing_markdown(briefing_text, cached[3]), cached[2]
+    return _render_briefing_markdown(briefing_text, cached[3], zone), cached[2]
 
 
 def _briefing_html(view_id, hours):
@@ -330,6 +361,7 @@ CLOCK_ZONES = {
     "Europe/London": "London", "Europe/Berlin": "Berlin", "Asia/Tokyo": "Tokyo",
     "Asia/Shanghai": "Shanghai", "Asia/Kolkata": "India",
 }
+DEFAULT_CLOCK_ZONE = "America/New_York"
 
 
 def _feed_groups(cards, hours, zone):
@@ -389,7 +421,10 @@ def index():
     date_order = (request.args.get("order") == "date"
                   or request.args.get("sort") in ("oldest", "newest", "recent"))
     feed = _ssr_feed(view_id, hours) if ssr_ok and not date_order else None
-    briefing, briefing_generated_at = _now_html(view_id) if ssr_ok else (None, None)
+    zone = request.cookies.get("dashClockTz")
+    if zone not in CLOCK_ZONES:
+        zone = DEFAULT_CLOCK_ZONE
+    briefing, briefing_generated_at = _now_html(view_id, zone) if ssr_ok else (None, None)
 
     req_view_raw = (request.args.get("view") or "").strip()
     req_tab = (request.args.get("tab") or "").strip().lower()
@@ -417,17 +452,15 @@ def index():
         meta_desc = SITE_DESC
         canonical = f"{CANON_BASE}/"
 
-    zone = request.cookies.get("dashClockTz")
-    if zone not in CLOCK_ZONES:
-        zone = "UTC"
     now_utc = datetime.now(timezone.utc)
-    ssr_clock_utc = f"{now_utc.strftime('%a, %b')} {now_utc.day}, {now_utc.year} · {now_utc.strftime('%H:%M')} UTC"
+    local = now_utc.astimezone(ZoneInfo(zone))
+    ssr_clock = f"{local:%a, %b} {local.day}, {local.year} · {local:%H:%M %Z}"
     ssr_clock_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
     response = current_app.make_response(render_template(
         "index.html",
         clock_zones=CLOCK_ZONES,
         clock_zone=zone,
-        ssr_clock_utc=ssr_clock_utc,
+        ssr_clock=ssr_clock,
         ssr_clock_iso=ssr_clock_iso,
         ssr_groups=_feed_groups((feed or {}).get("articles") or [], hours, zone),
         page_title=page_title,

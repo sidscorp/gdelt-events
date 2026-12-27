@@ -230,7 +230,7 @@ def test_archive_visits_never_generate_and_return_the_same_recap(users_db, clien
     assert page1.data == page2.data
     assert f"<title>Daily Recap · {COMPLETED} — GDELT Monitor</title>" in page1.get_data(as_text=True)
     assert b'data-utc="2026-11-21 01:40:00"' in page1.data
-    assert b"toLocaleString" in page1.data
+    assert b"dashClockTz" in page1.data and b"'America/New_York'" in page1.data
     assert b"day: 'numeric'" in page1.data and b"timeZoneName: 'short'" in page1.data
 
     archive = client.get("/api/daily_archive")

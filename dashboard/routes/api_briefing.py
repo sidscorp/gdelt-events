@@ -18,6 +18,7 @@ from briefing_access import parse_key, worker_authorized
 import time as _time
 
 import briefing_entailment
+import fda_notices
 import rolling_now
 import briefing_evidence
 import now_integrity
@@ -315,6 +316,14 @@ def _now_sources_payload(candidates, selected, evidence, window_start, now=None)
     return payload
 
 
+OFFICIAL_NOTICES_VIEW = "fda-agency"
+
+
+def _official(view_id, meta):
+    return ({"official_notices": meta["official_notices"]}
+            if view_id == OFFICIAL_NOTICES_VIEW and meta.get("official_notices") else {})
+
+
 def _now_payload(view_id, cached, stale):
     from _paths import DATA_DIR
     import story_context
@@ -340,6 +349,7 @@ def _now_payload(view_id, cached, stale):
         "delta_comprehensive": bool(meta.get("delta_comprehensive")),
         "quiet": bool(meta.get("quiet")),
         "counts": meta.get("counts") or {"new": 0, "material": 0, "continuing": 0},
+        **_official(view_id, meta),
         **_now_freshness_fields(view_id, _next_now_run(view_id, cached[2])),
     }
 
@@ -524,6 +534,16 @@ def _generate_now(view_id, trigger):
         view_id, hours, with_decisions=True)
     candidate_observed_at = datetime.utcnow()
     events, view_name, view_desc = _fetch_now_events(view_id)
+    # Reports about a look-alike agency or product leave before anything is numbered.
+    def in_scope(item):
+        return briefing_evidence.in_desk_scope(view_id, item)
+
+    fetched = len(events)
+    events = [e for e in events if e.get("_history_failed") or in_scope(e)]
+    kept_rolling = [r for r in rolling
+                    if not isinstance(r, dict) or not isinstance(r.get("source"), dict) or in_scope(r["source"])]
+    desk_filtered = {"candidates": fetched - len(events), "carried": len(rolling) - len(kept_rolling)}
+    rolling = kept_rolling
 
     # The candidate pool is a 72h importance list; this briefing covers the
     # window, so a story whose coverage went quiet before it is out of scope.
@@ -706,6 +726,7 @@ def _generate_now(view_id, trigger):
     meta["supporting_ids"] = pmeta.get("supporting_ids") or []
     meta["editorial_memory"] = pmeta.get("editorial_memory") or {}
     meta["desk_hours"] = [core, extended]
+    meta["desk_filtered"] = desk_filtered
     meta["earlier_review"] = pmeta["earlier_review"]
     meta["earlier_ids"] = [c["n"] for c in earlier]
     meta["earlier_searched"] = pmeta["earlier_review"]["status"] == "ok"
@@ -719,6 +740,13 @@ def _generate_now(view_id, trigger):
         # Whatever a widened search listed was replaced, so it was not published.
         meta["recent_publications"] = history
     meta["briefing_chars"] = len(briefing)
+    if view_id == OFFICIAL_NOTICES_VIEW:
+        # The agency's own announcements, listed beside the briefing and never part of it.
+        try:
+            meta["official_notices"] = fda_notices.notices(datetime.utcnow())
+        except Exception:
+            log.warning("official notices unavailable", exc_info=True)
+            meta["official_notices"] = {"items": [], "status": "unavailable"}
     article_count = sum(1 for s in sources_payload if s.get("chosen"))
     from models import get_user_db
     uc = get_user_db()
@@ -910,6 +938,7 @@ def api_now():
             "delta_comprehensive": bool(meta.get("delta_comprehensive")),
             "quiet": bool(meta.get("quiet")),
             "counts": meta.get("counts"),
+            **_official(view_id, meta),
             **_now_freshness_fields(view_id, _next_now_run(view_id, generated_at)),
         })
     finally:

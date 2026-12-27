@@ -11,7 +11,7 @@
 {% block page_css %}
 <link rel="stylesheet" href="/static/css/about.css?v=5">
 <link rel="stylesheet" href="/static/css/daily.css?v=2">
-<link rel="stylesheet" href="/static/css/reading.css?v=1">
+<link rel="stylesheet" href="/static/css/reading.css?v=2">
 {% endblock %}
 {% block theme_toggle %}{% endblock %}
 {% block content %}
@@ -59,12 +59,19 @@
   if (!el) return;
   const d = new Date(el.dataset.utc.replace(' ', 'T') + 'Z');
   if (isNaN(d.getTime())) return;
+  // The zone chosen on the dashboard; an unreadable or unknown one means US Eastern.
+  let zone = null;
+  try { zone = localStorage.getItem('dashClockTz'); } catch (_) {}
+  try { zone = zone || (document.cookie.match(/(?:^|; )dashClockTz=([^;]*)/) || [])[1]; } catch (_) {}
+  const format = timeZone => new Intl.DateTimeFormat('en-US', {
+    year: 'numeric', month: 'short', day: 'numeric',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'short', timeZone,
+  }).format(d);
   try {
-    el.textContent = 'generated ' + d.toLocaleString(undefined, {
-      year: 'numeric', month: 'short', day: 'numeric',
-      hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'short',
-    });
-    el.title = 'Generation time shown in your browser’s local time zone; the recap date and coverage boundaries remain UTC';
+    let shown;
+    try { shown = format(zone || 'America/New_York'); } catch (_) { shown = format('America/New_York'); }
+    el.textContent = 'generated ' + shown;
+    el.title = 'Generation time in your selected time zone; the recap date and coverage boundaries remain UTC';
   } catch (_) { /* the UTC fallback remains visible */ }
 })();
 </script>

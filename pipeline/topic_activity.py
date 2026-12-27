@@ -4,9 +4,8 @@ from bisect import bisect_left, bisect_right
 from datetime import datetime, timedelta
 from functools import lru_cache
 
-import duckdb
-
 from .config import DATA_DIR, RETENTION_DAYS
+from .db_retry import connect_with_retry
 
 SNAPSHOT = DATA_DIR / "topic_activity.json"
 
@@ -20,7 +19,7 @@ def refresh(db_path):
     # counts at :15/:30/:45 and prevents accurate historical window selection.
     now = datetime.utcnow()
     cutoff = stamp(now - timedelta(days=RETENTION_DAYS))
-    with duckdb.connect(str(db_path), read_only=True) as con:
+    with connect_with_retry(db_path, read_only=True, budget_s=15.0) as con:
         rows = con.execute("""
             SELECT category, crawled_at, count(*)
             FROM article_tags

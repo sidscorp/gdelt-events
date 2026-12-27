@@ -17,6 +17,19 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-27 — Candidate: topic activity refresh waits out a DuckDB lock
+
+**What** — The topic activity refresh waits up to 15s on another process's DuckDB lock before
+failing. Other open errors still fail at once and leave the published snapshot in place.
+**Why** — At 09:15 on 2026-12-27, 4962 GAL articles loaded but the topic activity refresh failed
+opening DuckDB on another process's lock. The failure was nonfatal to the ingest.
+**How it was verified** — Candidate only, not deployed. `pytest -q tests/test_semantic_recovery.py
+tests/test_topic_activity.py` on macOS: first 23 passed, 1 failed (`test_starred_selection`, a
+stale Node harness raising `topicSearch is not defined`); after updating the harness, 24 passed.
+`git diff --check` passed. Synthetic lock injection only; no UI changes; not run on Windows.
+**Files** — `pipeline/topic_activity.py`, `tests/test_semantic_recovery.py`,
+`tests/js/topic_activity.mjs`
+
 ## 2026-12-27 — Candidate: semantic jobs wait for DuckDB and fail on partial embedding
 
 **What** — Embedding, pruning and clustering open DuckDB with a bounded lock-conflict retry;

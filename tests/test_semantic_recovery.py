@@ -1,8 +1,10 @@
 """Lock waiting, partial-embedding failure and connection order of the semantic jobs."""
 import importlib
+import json
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import duckdb
@@ -291,3 +293,38 @@ def test_scratch_config_failure_is_not_retried(cluster_job, monkeypatch):
     with pytest.raises(duckdb.InvalidInputException):
         job._connect_write(job.SCRATCH_PATH)
     assert calls == ["open", "close"]
+
+
+def test_topic_activity_waits_out_a_lock_and_keeps_snapshot_on_failure(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO))
+    topic_activity = importlib.import_module("pipeline.topic_activity")
+    snapshot = tmp_path / "topic_activity.json"
+    monkeypatch.setattr(topic_activity, "SNAPSHOT", snapshot)
+    assert topic_activity.SNAPSHOT.parent == tmp_path
+    db = tmp_path / "gdelt.duckdb"
+    stamp = topic_activity.stamp(datetime.utcnow())
+    con = duckdb.connect(str(db))
+    con.execute("CREATE TABLE article_tags (category VARCHAR, source_type VARCHAR, crawled_at BIGINT)")
+    con.execute("INSERT INTO article_tags VALUES ('ai_general', 'gal', ?)", [stamp])
+    con.close()
+
+    real, calls = duckdb.connect, []
+    failures = [duckdb.IOException("being used by another process")]
+
+    def connect(path, **kwargs):
+        calls.append(path)
+        if failures:
+            raise failures.pop()
+        return real(path, **kwargs)
+
+    monkeypatch.setattr(duckdb, "connect", connect)
+    topic_activity.refresh(db)
+    assert len(calls) == 2
+    published = snapshot.read_bytes()
+    assert json.loads(published)["categories"] == {"ai_general": [[stamp], [0, 1]]}
+
+    failures.append(duckdb.IOException("No space left on device"))
+    with pytest.raises(duckdb.IOException, match="No space"):
+        topic_activity.refresh(db)
+    assert len(calls) == 3
+    assert snapshot.read_bytes() == published

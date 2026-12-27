@@ -12,12 +12,13 @@ function mount() {
       appendChild(child) { this.children.push(child); },
       setAttribute(key, value) { this.attrs[key] = value; },
       addEventListener(event, handler) { this[event] = handler; },
-      querySelector(selector) { return this.children.find(el => '.' + el.className === selector); },
+      querySelector(selector) { return this.children.find(el => '.' + el.className === selector) || this.children.map(el => el.querySelector(selector)).find(Boolean); },
     };
   }
   const choices = [];
-  const tabs = { allTopics: element(), myTopics: element() };
+  const tabs = { allTopics: element(), myTopics: element(), topicEmpty: element() };
   const context = vm.createContext({
+    topicSearch: {value: ''},
     document: {
       getElementById: id => tabs[id], createElement: element,
       querySelectorAll: selector => selector === '.topic-choice' ? choices : [],
@@ -25,9 +26,9 @@ function mount() {
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
   });
   vm.runInContext(controls, context);
-  for (const id of ['ai', 'energy']) choices.push(context.topicChoice({ id, name: id }, element()));
+  for (const id of ['ai', 'energy']) { const button = element(); const label = Object.assign(element(), {className: 'view-pill-name', textContent: id}); button.appendChild(label); choices.push(context.topicChoice({ id, name: id }, button)); }
   vm.runInContext('showTopics(onlyStarred)', context);
-  return { tabs, choices };
+  return { tabs, choices, search(value) { context.topicSearch.value = value; vm.runInContext('showTopics(onlyStarred)', context); } };
 }
 const initial = mount();
 assert.equal(initial.tabs.myTopics.disabled, true);
@@ -41,3 +42,9 @@ tabs.myTopics.click();
 choices[1].querySelector('.topic-star').click();
 assert.equal(tabs.myTopics.disabled, true);
 assert.deepEqual(choices.map(c => c.hidden), [false, false]);
+initial.search('ENER');
+assert.deepEqual(initial.choices.map(c => c.hidden), [true, false]);
+initial.search('missing');
+assert.equal(initial.tabs.topicEmpty.hidden, false);
+initial.search('');
+assert.deepEqual(initial.choices.map(c => c.hidden), [false, false]);

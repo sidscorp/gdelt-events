@@ -4,9 +4,11 @@ Synthetic connections and tasks only; no live app, database or model.
 """
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import duckdb
 import pytest
+from flask import Flask
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -15,6 +17,7 @@ sys.path.insert(0, str(ROOT / "dashboard"))
 import articles  # noqa: E402
 import briefing  # noqa: E402
 from pipeline import prewarm_briefings as pw  # noqa: E402
+from routes import api_feed  # noqa: E402
 
 
 class FakeCon:
@@ -72,8 +75,10 @@ def test_failed_queries_are_event_query_failed(monkeypatch):
     {"clusters": duckdb.CatalogException("no clusters"), "gal": locked()},
 ])
 def test_no_cards_and_one_failed_query_raises(sources):
-    with pytest.raises(duckdb.IOException):
+    with pytest.raises(articles.GlobalCandidatesUnavailable) as raised:
         articles._global_window_events(FakeCon(**sources), 0)
+    assert raised.value.__cause__ is sources["gal" if "gal" in sources else "clusters"]
+    assert isinstance(raised.value.__cause__, duckdb.IOException)
 
 
 @pytest.mark.parametrize("clusters", [(), duckdb.CatalogException("no clusters")])
@@ -87,6 +92,28 @@ def test_genuine_empty_window_stays_empty(monkeypatch, clusters):
 def test_partial_pool_survives_a_failed_query():
     cards = articles._global_window_events(FakeCon(clusters=locked(), gal=[ROW]), 0)
     assert [card["url"] for card in cards] == [ROW[0]]
+
+
+def test_importance_api_answers_503_without_caching(monkeypatch):
+    app = Flask(__name__)
+    app.register_blueprint(api_feed.bp)
+    con = FakeCon(clusters=locked(), gal=locked())
+    cache = {}
+    monkeypatch.setattr(api_feed, "get_db", lambda: con)
+    monkeypatch.setattr(api_feed, "_feed_cache", cache)
+    monkeypatch.setattr(api_feed, "_feed_cache_key", lambda: "global")
+    monkeypatch.setattr(api_feed, "_arm_statement_timeout", lambda con: lambda: None)
+    monkeypatch.setattr(api_feed, "current_user", SimpleNamespace(is_authenticated=False))
+
+    response = app.test_client().get("/api/articles?hours=24&order=importance")
+
+    assert response.status_code == 503
+    assert response.get_json() == {
+        "error": "Global articles temporarily unavailable. Try again shortly.",
+        "articles": [], "total": 0, "page": 1, "per_page": 50, "pages": 0}
+    assert b"another process" not in response.data
+    assert cache == {}
+    assert con.closed
 
 
 def run(monkeypatch, *results, **kwargs):
@@ -118,7 +145,7 @@ def test_db_busy_gets_a_second_retry(monkeypatch):
     ([("fail", "event_query_failed")], 2),
     ([DB_BUSY, ("busy", "busy")], 2),
     ([("fail", "provider")], 1),
-    ([("skip", "insufficient_articles")], 1),
+    ([("fail", "insufficient_articles")], 1),
 ])
 def test_attempts_are_capped(monkeypatch, results, expected):
     report, calls = run(monkeypatch, *results)

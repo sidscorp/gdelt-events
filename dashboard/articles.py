@@ -1250,6 +1250,10 @@ def _global_day_events(con, start, end, en_only=True):
     return cards
 
 
+class GlobalCandidatesUnavailable(RuntimeError):
+    """No usable Global cards after a source query failed."""
+
+
 def _global_window_events(con, cutoff, en_only=True, end=None):
     """Global view candidates: the window's most-covered events (clusters table,
     so it spans the whole window) + recent breaking singletons.
@@ -1300,7 +1304,7 @@ def _global_window_events(con, cutoff, en_only=True, end=None):
     except Exception as exc:
         query_error = exc
     if not cards and query_error is not None:
-        raise query_error
+        raise GlobalCandidatesUnavailable('Global candidate query unavailable') from query_error
     return cards
 
 

@@ -1,0 +1,293 @@
+"""Lock waiting, partial-embedding failure and connection order of the semantic jobs."""
+import importlib
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import duckdb
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+MODULES = ("config", "embedding_store", "cluster_schema", "db_retry", "embedder",
+           "build_clusters", "embed_new_articles", "prune_embeddings")
+
+HOLDER_SCRIPT = """
+import sys, time
+import duckdb
+con = duckdb.connect(sys.argv[1])
+con.execute("CREATE TABLE probe AS SELECT 42 AS i")
+con.execute("CHECKPOINT")
+open(sys.argv[2], "w").close()
+time.sleep(float(sys.argv[3]))
+con.close()
+"""
+
+
+@pytest.fixture
+def load(tmp_path, monkeypatch):
+    """Import pipeline scripts against an isolated data dir."""
+    monkeypatch.setenv("GDELT_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "path", [str(REPO / "pipeline"), *sys.path])
+    saved = {name: sys.modules.pop(name) for name in MODULES if name in sys.modules}
+    yield importlib.import_module
+    for name in MODULES:
+        sys.modules.pop(name, None)
+    sys.modules.update(saved)
+
+
+class Spy:
+    """Record DuckDB opens and closes around the real connection."""
+
+    def __init__(self, real, events):
+        self.real = real
+        self.events = events
+
+    def __call__(self, path, **kwargs):
+        con = self.real(path, **kwargs)
+        name = Path(path).name
+        self.events.append(("open", name, kwargs.get("read_only", False)))
+        events = self.events
+
+        class Connection:
+            def __getattr__(self, attr):
+                return getattr(con, attr)
+
+            def close(self):
+                events.append(("close", name))
+                con.close()
+
+        return Connection()
+
+
+def make_gal(db_path, urls):
+    con = duckdb.connect(str(db_path))
+    con.execute("CREATE TABLE gal (url VARCHAR, crawled_at BIGINT, title VARCHAR, "
+                "description VARCHAR, language VARCHAR)")
+    for i, url in enumerate(urls):
+        con.execute("INSERT INTO gal VALUES (?, ?, 'title', '', 'en')",
+                    [url, 99990101000000 + i])
+    con.close()
+
+
+def test_waits_for_a_writer_in_another_interpreter(tmp_path, load):
+    db_retry = load("db_retry")
+    db, ready = tmp_path / "held.duckdb", tmp_path / "ready"
+    proc = subprocess.Popen([sys.executable, "-c", HOLDER_SCRIPT, str(db), str(ready), "2"])
+    try:
+        deadline = time.monotonic() + 30
+        while not ready.exists():
+            assert proc.poll() is None and time.monotonic() < deadline
+            time.sleep(0.05)
+        with pytest.raises(duckdb.IOException):
+            duckdb.connect(str(db), read_only=True)
+        con = db_retry.connect_with_retry(db, read_only=True, budget_s=30)
+        assert con.execute("SELECT i FROM probe").fetchone() == (42,)
+        con.close()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+
+
+def test_lock_wait_times_out(load, monkeypatch):
+    db_retry = load("db_retry")
+    clock, calls = [0.0], []
+
+    def locked(path, read_only):
+        calls.append(path)
+        raise duckdb.IOException("Could not set lock on file")
+
+    monkeypatch.setattr(db_retry.duckdb, "connect", locked)
+    monkeypatch.setattr(db_retry.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(db_retry.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+
+    with pytest.raises(duckdb.IOException):
+        db_retry.connect_with_retry("x.duckdb", budget_s=2.0)
+    assert clock[0] == 2.0
+    assert len(calls) == 4
+
+
+def test_unrelated_io_error_is_raised_at_once(load, monkeypatch):
+    db_retry = load("db_retry")
+    calls = []
+
+    def broken(path, read_only):
+        calls.append(path)
+        raise duckdb.IOException("No space left on device")
+
+    monkeypatch.setattr(db_retry.duckdb, "connect", broken)
+    with pytest.raises(duckdb.IOException, match="No space"):
+        db_retry.connect_with_retry("x.duckdb")
+    assert len(calls) == 1
+
+
+@pytest.fixture
+def embed_job(tmp_path, load, monkeypatch):
+    job = load("embed_new_articles")
+    assert job.DB_PATH == tmp_path / 'gdelt.duckdb'
+    assert job.embedding_store.BASE_DIR == tmp_path / "embeddings"
+    make_gal(tmp_path / "gdelt.duckdb", ["u1", "u2"])
+    events = []
+    monkeypatch.setattr(job, "BATCH_SIZE", 1)
+    monkeypatch.setattr(duckdb, "connect", Spy(duckdb.connect, events))
+    monkeypatch.setattr(job, "_run_pill_scorer", lambda: events.append(("score",)))
+    monkeypatch.setattr(sys, "argv", ["embed_new_articles.py", "--all"])
+    return job, events
+
+
+OPEN_AND_CLOSE = [("open", "gdelt.duckdb", True), ("close", "gdelt.duckdb")]
+
+
+def test_partial_embedding_keeps_good_batches_and_does_not_score(embed_job, monkeypatch):
+    job, events = embed_job
+    calls = []
+
+    def embed(texts):
+        calls.append(texts)
+        if len(calls) == 2:
+            raise OSError("500")
+        return [[1.0] * 768]
+
+    monkeypatch.setattr(job, "embed_texts", embed)
+    with pytest.raises(RuntimeError, match="stored 1 of 2"):
+        job.main()
+    assert events == OPEN_AND_CLOSE
+    assert job.embedding_store.active_count() == 1
+
+
+def test_complete_embedding_scores_after_duckdb_is_closed(embed_job, monkeypatch):
+    job, events = embed_job
+
+    def embed(texts):
+        events.append(("embed",))
+        return [[1.0] * 768]
+
+    monkeypatch.setattr(job, "embed_texts", embed)
+    job.main()
+    assert events == [*OPEN_AND_CLOSE, ("embed",), ("embed",), ("score",)]
+
+
+def test_prune_marks_only_absent_urls_after_closing_duckdb(tmp_path, load, monkeypatch):
+    job = load("prune_embeddings")
+    store = job.embedding_store
+    assert job.DB_PATH == tmp_path / 'gdelt.duckdb'
+    assert store.BASE_DIR == tmp_path / "embeddings"
+    store.init()
+    store.append_embeddings([("kept", [1.0] * 768), ("gone", [1.0] * 768)])
+    make_gal(tmp_path / "gdelt.duckdb", ["kept"])
+    events = []
+    mark = store.mark_pruned
+
+    def mark_pruned(urls):
+        events.append(("mark", urls))
+        return mark(urls)
+
+    monkeypatch.setattr(duckdb, "connect", Spy(duckdb.connect, events))
+    monkeypatch.setattr(store, "mark_pruned", mark_pruned)
+    job.main()
+
+    assert events == [*OPEN_AND_CLOSE, ("mark", ["gone"])]
+    assert store.get_missing_urls(["kept", "gone"]) == []
+    assert (store.active_count(), store.stats()["pruned"]) == (1, 1)
+
+
+@pytest.fixture
+def cluster_job(tmp_path, load, monkeypatch):
+    job = load("build_clusters")
+    assert job.config.DB_PATH == tmp_path / 'gdelt.duckdb'
+    assert job.SCRATCH_PATH.parent == tmp_path
+    assert job.LOCK_FILE.parent == tmp_path
+    assert job.embedding_store.BASE_DIR == tmp_path / "embeddings"
+    con = duckdb.connect(str(tmp_path / "gdelt.duckdb"))
+    job.cluster_schema.create_cluster_tables(con)
+    con.execute("CREATE TABLE gal (url VARCHAR, crawled_at BIGINT, published_at BIGINT, "
+                "title VARCHAR, description VARCHAR, outlet_name VARCHAR, domain VARCHAR, "
+                "image VARCHAR, language VARCHAR)")
+    con.close()
+    return job
+
+
+@pytest.fixture
+def stubbed_cluster_job(cluster_job, monkeypatch):
+    job, events = cluster_job, []
+    for method, event in (("load_manifest", "manifest"), ("load_faiss", "faiss"),
+                          ("open_vectors", "vectors"), ("refresh_manifest", "refresh"),
+                          ("close", "close vectors")):
+        monkeypatch.setattr(job.Clusterer, method,
+                            lambda self, event=event: events.append((event,)))
+    return job, events
+
+
+def test_cluster_sees_embeddings_committed_during_index_load(cluster_job, monkeypatch):
+    job = cluster_job
+    store = job.embedding_store
+    store.init()
+    store.append_embeddings([("existing", [1.0] * 768)])
+    seen = []
+
+    def load_faiss(self):
+        store.append_embeddings([("new", [1.0] * 768), ("pruned", [1.0] * 768)])
+        store.mark_pruned(["pruned"])
+
+    def load_recent_clusters(self, now):
+        seen.append({url: self.vec(url) is not None for url in ("existing", "new", "pruned")})
+
+    monkeypatch.setattr(job.Clusterer, "load_faiss", load_faiss)
+    monkeypatch.setattr(job.Clusterer, "load_recent_clusters", load_recent_clusters)
+    job.run()
+
+    assert seen == [{"existing": True, "new": True, "pruned": False}]
+
+
+def test_cluster_loads_index_before_opening_prod(stubbed_cluster_job, monkeypatch):
+    job, events = stubbed_cluster_job
+    monkeypatch.setattr(duckdb, "connect", Spy(duckdb.connect, events))
+    job.run()
+
+    scratch = job.SCRATCH_PATH.name
+    assert events == [
+        ("open", scratch, False), ("manifest",), ("faiss",), ("vectors",),
+        ("open", "gdelt.duckdb", True), ("refresh",), ("close vectors",), ("close", scratch),
+        ("close", "gdelt.duckdb"), ("open", "gdelt.duckdb", False), ("close", "gdelt.duckdb"),
+    ]
+    assert not job.LOCK_FILE.exists()
+
+
+def test_cluster_prod_open_failure_releases_everything(stubbed_cluster_job, monkeypatch):
+    job, events = stubbed_cluster_job
+    spy = Spy(duckdb.connect, events)
+
+    def connect(path, **kwargs):
+        if Path(path).name == "gdelt.duckdb":
+            raise duckdb.IOException("disk fault")
+        return spy(path, **kwargs)
+
+    monkeypatch.setattr(duckdb, "connect", connect)
+    with pytest.raises(duckdb.IOException, match="disk fault"):
+        job.run()
+
+    assert events[-2:] == [("close", job.SCRATCH_PATH.name), ("close vectors",)]
+    assert not job.LOCK_FILE.exists()
+    assert not job.SCRATCH_PATH.exists()
+
+
+def test_scratch_config_failure_is_not_retried(cluster_job, monkeypatch):
+    job = cluster_job
+    calls = []
+
+    class Broken:
+        def execute(self, sql):
+            raise duckdb.InvalidInputException("bad setting")
+
+        def close(self):
+            calls.append("close")
+
+    def connect(path, **kwargs):
+        calls.append("open")
+        return Broken()
+
+    monkeypatch.setattr(duckdb, "connect", connect)
+    with pytest.raises(duckdb.InvalidInputException):
+        job._connect_write(job.SCRATCH_PATH)
+    assert calls == ["open", "close"]

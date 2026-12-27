@@ -34,6 +34,7 @@ import os
 import re
 import sys
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -44,13 +45,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "dashboard"))
 import config  # noqa: E402
 import embedding_store  # noqa: E402
 import cluster_schema  # noqa: E402
+from db_retry import connect_with_retry  # noqa: E402
 from event_context import is_roundup_article  # noqa: E402
 from source_policy import authority  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("build_clusters")
-
-import duckdb  # noqa: E402
 
 # --- Tunables ----------------------------------------------------------------
 EVENT_THRESHOLD = 0.86      # exact cosine to join a cluster / form a pair
@@ -201,13 +201,20 @@ class Clusterer:
 
     # ---- loading ----
     def load_manifest(self):
-        mcon = self.store._conn()
-        rows = mcon.execute(
-            "SELECT url, row_index FROM embeddings WHERE status='active'"
-        ).fetchall()
-        mcon.close()
+        with closing(self.store._conn()) as mcon:
+            rows = mcon.execute(
+                "SELECT url, row_index FROM embeddings WHERE status='active'"
+            ).fetchall()
         self.manifest = {r[0]: r[1] for r in rows}
+        self._last_row = max(self.manifest.values(), default=-1)
         log.info("manifest: %d active vectors", len(self.manifest))
+
+    def refresh_manifest(self):
+        # Rows are append-only. Include embeddings committed during index startup
+        # before treating older articles as missing and advancing the watermark.
+        with closing(self.store._conn()) as con:
+            rows = con.execute("SELECT url, row_index FROM embeddings WHERE row_index > ? AND status='active'", (self._last_row,))
+            self.manifest.update((row[0], row[1]) for row in rows)
 
     def open_vectors(self):
         self._vfile = open(self.store.BASE_DIR / "vectors.bin", "rb")
@@ -447,22 +454,19 @@ def _tmp_dir():
     return d.as_posix()
 
 
-def _connect_write(path, retries=40):
+def _connect_write(path):
     """Open a read-write DuckDB connection, retrying on lock conflicts (the
     production merge briefly contends with the dashboard's read connections,
     same as the ingest job)."""
-    last = None
-    for i in range(retries):
-        try:
-            con = duckdb.connect(str(path))
-            con.execute("SET threads = 4")
-            con.execute("SET memory_limit = '10GB'")
-            con.execute(f"SET temp_directory='{_tmp_dir()}'")
-            return con
-        except Exception as e:  # noqa: BLE001
-            last = e
-            time.sleep(2)
-    raise RuntimeError(f"could not open write connection to {path}: {last}")
+    con = connect_with_retry(path, budget_s=80.0)
+    try:
+        con.execute("SET threads = 4")
+        con.execute("SET memory_limit = '10GB'")
+        con.execute(f"SET temp_directory='{_tmp_dir()}'")
+    except Exception:
+        con.close()
+        raise
+    return con
 
 
 def _cleanup_scratch():
@@ -504,16 +508,26 @@ def run(max_articles=None):
         log.warning("another build_clusters is running; exiting")
         return
     t0 = time.time()
-    _cleanup_scratch()
-    # Read production strictly read-only (coexists with the live dashboard);
-    # all writes go to a private scratch DB and are merged in at the end.
-    read_con = duckdb.connect(str(config.DB_PATH), read_only=True)
-    read_con.execute("SET threads = 4")
-    read_con.execute("SET memory_limit = '10GB'")
-    read_con.execute(f"SET temp_directory='{_tmp_dir()}'")
-    write_con = _connect_write(SCRATCH_PATH)
+    read_con = write_con = cl = None
     try:
+        _cleanup_scratch()
+        write_con = _connect_write(SCRATCH_PATH)
         cluster_schema.create_cluster_tables(write_con)
+
+        # Load the index before opening prod: a reader blocks the writers.
+        cl = Clusterer(None, write_con)
+        cl.load_manifest()
+        cl.load_faiss()
+        cl.open_vectors()
+
+        # Read production strictly read-only (coexists with the live dashboard);
+        # all writes go to a private scratch DB and are merged in at the end.
+        read_con = connect_with_retry(config.DB_PATH, read_only=True)
+        cl.read_con = read_con
+        read_con.execute("SET threads = 4")
+        read_con.execute("SET memory_limit = '10GB'")
+        read_con.execute(f"SET temp_directory='{_tmp_dir()}'")
+        cl.refresh_manifest()
 
         # Watermark + existing recent clusters come from PROD (read-only).
         try:
@@ -524,10 +538,6 @@ def run(max_articles=None):
         now = now_ts()
         log.info("watermark=%s now=%s (read-only scan -> scratch)", watermark, now)
 
-        cl = Clusterer(read_con, write_con)
-        cl.load_manifest()
-        cl.load_faiss()
-        cl.open_vectors()
         cl.load_recent_clusters(now)
 
         processed = matched = 0
@@ -584,6 +594,7 @@ def run(max_articles=None):
         n_clusters = len(cl.clusters)
         cl.flush(new_wm)
         cl.close()
+        cl = None
         write_con.close()
         write_con = None
         # Close the read-only prod connection BEFORE the merge: one process
@@ -595,18 +606,22 @@ def run(max_articles=None):
         log.info("DONE processed=%d matched(into clusters)=%d total_clusters=%d watermark=%s elapsed=%.0fs",
                  processed, matched, n_clusters, new_wm, time.time() - t0)
     finally:
-        if read_con is not None:
-            try:
-                read_con.close()
-            except Exception:
-                pass
-        if write_con is not None:
-            try:
-                write_con.close()
-            except Exception:
-                pass
-        _cleanup_scratch()
-        release_lock(lock)
+        try:
+            if read_con is not None:
+                try:
+                    read_con.close()
+                except Exception:
+                    pass
+            if write_con is not None:
+                try:
+                    write_con.close()
+                except Exception:
+                    pass
+            if cl is not None:
+                cl.close()
+            _cleanup_scratch()
+        finally:
+            release_lock(lock)
 
 
 def main():

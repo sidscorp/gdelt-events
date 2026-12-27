@@ -17,6 +17,24 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-27 — Candidate: semantic jobs wait for DuckDB and fail on partial embedding
+
+**What** — Embedding, pruning and clustering open DuckDB with a bounded lock-conflict retry;
+embed and prune read it read-only. Clustering loads its manifest, FAISS index and vectors before
+opening production, then adds any vectors committed during that load. The loader reads a lock
+holder's command line with `ps` on macOS. An embedding run that stores fewer articles than it found now raises before
+pill scoring; batches already stored are kept.
+**Why** — On 2026-12-27: DuckDB contention errors on Windows; the scorer timed out after 90s while
+clustering held a production reader during its index load (more than 140s observed); and an embed
+run stored 0 of 2072 articles yet reported success, following a missing Ollama runtime. The root
+cause of the prune failure is not established.
+**How it was verified** — Candidate only, not deployed. `pytest -q tests/test_semantic_recovery.py
+tests/test_loader_lock_retry.py` with synthetic temporary data: 16 passed on macOS; no live app,
+FAISS index or model. Not run on Windows.
+**Files** — `pipeline/db_retry.py`, `pipeline/loader.py`, `pipeline/embed_new_articles.py`,
+`pipeline/build_clusters.py`, `pipeline/prune_embeddings.py`, `tests/test_semantic_recovery.py`
+**Notes** — No scoring, watermark, clustering or retention changes.
+
 ## 2026-12-26 — Candidate: compact Topics sheet stays in the viewport, with topic search
 
 **What** — At widths up to 60rem the Topics sheet stays fixed and scrolls as a whole, with a pinned

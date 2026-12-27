@@ -75,3 +75,9 @@ def test_private_host_is_rejected_without_network(monkeypatch):
     assert date is None and "non_public" in reason
 
 
+
+
+def test_the_public_fetch_still_returns_a_pair_when_a_date_is_found(monkeypatch):
+    published = datetime(2026, 1, 2, tzinfo=timezone.utc)
+    monkeypatch.setattr(freshness, "_fetch_page", lambda url, timeout: (published, "ok", "An opening."))
+    assert freshness.fetch_publication_date("https://p.test/a") == (published, "ok")

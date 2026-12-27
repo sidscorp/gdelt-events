@@ -522,6 +522,12 @@ def _earlier_pool(events, known, core_from, oldest, first_number):
     return pool
 
 
+def _source_excerpt(url):
+    """The opening of a page the freshness check just read; never a new request."""
+    from article_freshness import source_excerpt
+    return source_excerpt(url)
+
+
 def _generate_now(view_id, trigger):
     """Generate one Now briefing through the evidence-first pipeline.
 
@@ -534,6 +540,8 @@ def _generate_now(view_id, trigger):
         view_id, hours, with_decisions=True)
     candidate_observed_at = datetime.utcnow()
     events, view_name, view_desc = _fetch_now_events(view_id)
+    # Related reporting looks at everything fetched, before the desk filter and numbering.
+    everything = list(events) if view_id in briefing_evidence._AGENCIES else []
     # Reports about a look-alike agency or product leave before anything is numbered.
     def in_scope(item):
         return briefing_evidence.in_desk_scope(view_id, item)
@@ -577,7 +585,7 @@ def _generate_now(view_id, trigger):
             windowed, view_name, view_desc, hours, previous_titles, previous_at,
             chat=_evidence_chat, freshness=_source_freshness,
             now=candidate_observed_at, prior_items=prior_items + history + on_page,
-            decisions=decisions)
+            decisions=decisions, excerpt=_source_excerpt)
     except briefing_evidence.PipelineError as exc:
         raise BriefingGenerationError("now_pipeline", str(exc)) from exc
     except BriefingGenerationError:
@@ -668,6 +676,7 @@ def _generate_now(view_id, trigger):
         "quiet": bool(pmeta.get("quiet")),
         "change_rejections": pmeta.get("change_rejections") or [],
         "selection_reused": bool(pmeta.get("selection_reused")),
+        "source_depth": pmeta.get("source_depth"),
         "selection_review": pmeta.get("selection_review"),
         "impact_review": pmeta.get("impact_review"),
         "gate_rejections": pmeta.get("gate_rejections") or [],
@@ -739,6 +748,11 @@ def _generate_now(view_id, trigger):
     if meta.get("context_only"):
         # Whatever a widened search listed was replaced, so it was not published.
         meta["recent_publications"] = history
+    if view_id in briefing_evidence._AGENCIES and not fulltext:
+        related = briefing_evidence.review_related(
+            view_id, everything, sources_payload, candidate_observed_at,
+            _evidence_chat, _source_freshness, meta)
+        briefing, sources_payload, meta = rolling_now.add_related(briefing, sources_payload, meta, related)
     meta["briefing_chars"] = len(briefing)
     if view_id == OFFICIAL_NOTICES_VIEW:
         # The agency's own announcements, listed beside the briefing and never part of it.

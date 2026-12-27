@@ -184,6 +184,7 @@ BRIEFING_SELECT_TARGET = 12
 # _doc_facts(). Now means "how many the editor aims to select".
 BRIEFING_EVENT_LIMIT = BRIEFING_SELECT_TARGET
 BRIEFING_DESC_CHARS = 220
+NOW_DESC_CHARS = 400          # the Now candidate's representative description
 
 
 
@@ -1635,7 +1636,7 @@ def _title_key(title):
 def _now_event(c, title):
     return {
         "title": title,
-        "description": (c.get("description") or "")[:BRIEFING_DESC_CHARS],
+        "description": (c.get("description") or "")[:NOW_DESC_CHARS],
         "outlet": c.get("outlet_name") or c.get("source"),
         "n_sources": c.get("n_sources", 1),
         "report_label": c.get("report_label"),

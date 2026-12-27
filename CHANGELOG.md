@@ -35,6 +35,24 @@ of the 25 runtime paths on a separate copy. See `docs/discovery-dev.md` for the 
 **Notes** — JS v57, dashboard CSS v53, service worker v82. No production scheduler run or release
 is implied. No account migrations. Keep the last known good registry and index together on rollback.
 
+## 2026-12-26 — Candidate: related reporting on agency pages, page openings and freer explanations
+
+**What** — FDA, NIH, CMS and VA list up to 4 reports from 7 days under "Related reporting", chosen by
+one extra call from publishers' own headlines and date-checked. Up to 6 single-outlet stories give the
+fact stage the opening (750 characters) of the page already downloaded for the date check. The Now
+candidate summary is 400 characters, the writer is told the outlet, may write one to three sentences
+and may leave the consequence empty. VA Medical Center is recognised in any capitalisation.
+**Why** — Narrowing agency feeds to agency actions lost reporting about effects, funding, litigation
+and pending decisions; entries were thin or repeated themselves.
+**How it was verified** — Pre-deployment checks: the offline suite with synthetic pages and a scripted
+model. No new live model generation or page fetch.
+**Files** — `dashboard/briefing_evidence.py`, `dashboard/article_freshness.py`,
+`dashboard/rolling_now.py`, `dashboard/routes/api_briefing.py`, `dashboard/briefing.py`,
+`dashboard/views.py`, templates, tests
+**Notes** — The connection test is English word rules. Related links are not remembered between
+editions, so one can repeat until it ages out. Off with full-text checks. Page openings are sent to the
+fact model and removed from the saved dashboard prompts; what the model provider logs is outside this.
+
 ## 2026-12-26 — Candidate: reader time zone, agency identity, official FDA notices, richer writing
 
 **What** — Times default to US Eastern and follow a selected zone (footer or Aa), including dates the

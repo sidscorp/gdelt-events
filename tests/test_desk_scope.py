@@ -91,5 +91,5 @@ def test_look_alikes_never_reach_a_prompt_or_a_number(run):
     assert meta["desk_filtered"] == {"candidates": 1, "carried": 0}
     assert all("Taiwan" not in c for c in calls) and [s["link"] for s in sources] == ["https://site.test/us"]
     assert "curious reader, not an executive checklist" in calls[2]
-    assert "one or two sentences, attribution preserved" in calls[2]
+    assert "one to three sentences, attribution preserved" in calls[2] and "publisher: Wire" in calls[2]
     assert calls[2].index("curious reader") < calls[2].index("HARD RULES")

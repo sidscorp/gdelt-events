@@ -128,7 +128,8 @@ VIEWS = [
         "description": (
             "U.S. Food and Drug Administration as a regulator: drug and device "
             "approvals, recalls, warning letters, inspections, advisory "
-            "committees, policy changes, and agency leadership."
+            "committees, policy changes, and agency leadership. Related reporting on the "
+            "programs and decisions around it is listed separately."
         ),
         "kind": "tag_match",
         "tag_category": "fda_agency",
@@ -140,7 +141,8 @@ VIEWS = [
         "name": "NIH",
         "description": (
             "National Institutes of Health: research funding and grants, "
-            "major study findings, institute Directors, and NIH policy."
+            "major study findings, institute Directors, and NIH policy. Related reporting on "
+            "the research and communities around it is listed separately."
         ),
         "kind": "tag_match",
         "tag_category": "nih_news",
@@ -153,7 +155,8 @@ VIEWS = [
         "description": (
             "Centers for Medicare & Medicaid Services: rulemaking, "
             "reimbursement changes, Medicare and Medicaid policy, enrollment, "
-            "and agency leadership."
+            "and agency leadership. Related reporting on how the programs work for people is "
+            "listed separately."
         ),
         "kind": "tag_match",
         "tag_category": "cms_news",
@@ -165,7 +168,8 @@ VIEWS = [
         "name": "VA",
         "description": (
             "Department of Veterans Affairs: VA healthcare and hospitals, "
-            "veterans' benefits and claims, VA leadership, and veterans policy."
+            "veterans' benefits and claims, VA leadership, and veterans policy. Related "
+            "reporting on veterans' care and services is listed separately."
         ),
         "kind": "tag_match",
         "tag_category": "va_news",

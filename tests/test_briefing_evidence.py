@@ -231,12 +231,35 @@ def test_validate_rejects_unselected_citation():
     assert any("unselected" in p for p in problems)
 
 
-def test_validate_rejects_empty_analysis():
-    selected = [candidate(1)]
-    bad = payload()
-    bad["what_matters_now"][0]["why_it_matters"] = "  "
-    problems, _ = be.validate(bad, selected, {1: ev(1)}, WINDOW_START)
+def test_validate_allows_an_empty_explanation_only_without_full_text():
+    empty = payload()
+    empty["what_matters_now"][0]["why_it_matters"] = "  "
+    problems, _ = be.validate(empty, [candidate(1)], {1: ev(1)}, WINDOW_START)
+    assert not any("why_it_matters" in p for p in problems)
+    grounded = dict(candidate(1), bodies=[{"url": "u", "text": "t"}])
+    problems, _ = be.validate(empty, [grounded], {1: ev(1)}, WINDOW_START)
     assert any("empty why_it_matters" in p for p in problems)
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("why_it_matters", None), ("why_it_matters", 3), ("what_happened", ""), ("what_happened", ["x"]),
+])
+def test_validate_rejects_missing_or_malformed_analysis(field, value):
+    bad = payload()
+    bad["what_matters_now"][0][field] = value
+    if value is None:
+        del bad["what_matters_now"][0][field]
+    problems, _ = be.validate(bad, [candidate(1)], {1: ev(1)}, WINDOW_START)
+    assert any(f"empty {field}" in p for p in problems)
+
+
+@pytest.mark.parametrize("why", ["", "  ", "The  bridge CLOSED."])
+def test_an_empty_or_repeated_explanation_is_not_printed(why):
+    said = payload()
+    said["what_matters_now"][0].update(what_happened="The bridge closed.", why_it_matters=why)
+    page = be.render(said, "Global News", 24, [candidate(1)], {1: ev(1)}, WINDOW_START, None)
+    line = next(line for line in page.splitlines() if line.startswith("- **"))
+    assert line.endswith("The bridge closed. [1]") and line.lower().count("bridge closed") == 1
 
 
 def test_validate_rejects_duplicate_story_ids():

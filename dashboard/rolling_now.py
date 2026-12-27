@@ -200,6 +200,8 @@ def _attach(carries, sources, meta):
         # Cleaned again here: a stored copy must not be able to add its own citation.
         headline, said = clean(record["headline"]), clean(record.get("text"))
         title = clean(original.get("title"))
+        if not said or said.casefold().rstrip(".") in (headline.casefold().rstrip("."), title.casefold().rstrip(".")):
+            said = _short_description(original.get("description"), headline)
         if _CHALLENGE.search(title) and _LEGAL.search(title):
             # A paraphrase can reverse who is challenging what, so only the publisher's words stand.
             headline, said = title, clean(original.get("outlet"))
@@ -342,6 +344,45 @@ def _earlier(sources, meta, primary, links):
                                       _short_description(source.get("description"), source.get("title"))) if x)
         lines.append(f"- {headline} — {said} [{number}]")
     return lines
+
+
+RELATED = "**Related reporting · last 7 days**"
+RELATED_NOTE = ("Reporting on the programs, people and decisions around this agency. These are not "
+                "necessarily agency actions.")
+
+
+def add_related(briefing, sources, meta, items):
+    """List accepted related reports under their publishers' headlines, after all other citations."""
+    sources = [dict(s) for s in sources]
+    lines = []
+    for event in items:
+        latest, url = _latest({"source": event}), event.get("url")
+        headline = clean(event.get("title"))
+        if latest is None or not headline or not _external(url):
+            continue
+        index = next((i for i, s in enumerate(sources) if not s.get("chosen") and not s.get("supporting")
+                      and url in (s.get("link"), s.get("url"))), None)
+        if index is None:
+            sources.append({})
+            index = len(sources) - 1
+        number = index + 1
+        sources[index] = dict(
+            sources[index], n=number, link=url, event_url=url, url=url, title=event.get("title"),
+            outlet=event.get("outlet"), description=event.get("description"),
+            latest_seen=str(event.get("latest_seen")), n_sources=event.get("n_sources", 1),
+            chosen=False, supporting=True, related=True, section=None, temporal_display=None,
+            temporal_tooltip=None, new_fact=None, change_url=None, undated=bool(event.get("_undated")))
+        said = " · ".join(x for x in (
+            clean(event.get("outlet")), f"Covered {latest:%b} {latest.day}, {latest:%H:%M} UTC",
+            "Publication date unverified" if event.get("_undated") else "",
+            _short_description(event.get("description"), event.get("title"))) if x)
+        lines.append(f"- {headline} — {said} [{number}]")
+    if not lines:
+        return briefing, sources, meta
+    looked_back = re.compile(r"\n\nReporting from the last [^\n]+ was also checked; nothing earlier qualified\.")
+    briefing = looked_back.sub("", briefing).rstrip("\n")
+    briefing += "\n\n" + RELATED + "\n\n" + RELATED_NOTE + "\n" + "".join(f"\n{line}\n" for line in lines)
+    return briefing, sources, dict(meta, related=len(lines))
 
 
 def compose(briefing, sources, meta, prior, view_id, now):

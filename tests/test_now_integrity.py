@@ -516,12 +516,13 @@ def run(users_db, client, monkeypatch):  # noqa: F811
     headers = worker_headers(monkeypatch)
 
     def go(events, selection=(), consolidation=(), written=None, view="Global News", review=None,
-           earlier=(), view_id=""):
+           earlier=(), view_id="", related=()):
         calls = []
         replies = {"editor of a news briefing": selection, "fact extraction stage": consolidation,
                    "You are writing a briefing": written,
                    "whether a report states something concrete": review,
-                   "earlier coverage editor": earlier}
+                   "earlier coverage editor": earlier,
+                   "Select up to eight distinct reports": related}
 
         def chat(prompt, max_tokens, temperature):
             key = next(k for k in replies if k in prompt)

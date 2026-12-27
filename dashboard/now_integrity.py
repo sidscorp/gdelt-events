@@ -199,6 +199,30 @@ _STAGES = {word: stage for stage, words in {
 }.items() for word in words.split()}
 
 
+def _same_bill_sent_for_signature(titles):
+    """Two headlines saying one export-control bill passed Congress and awaits the same signature."""
+    def key(title):
+        t = title.casefold()
+        if not re.search(r'\b(?:house|congress)\b', t) or not re.search(r'\b(?:passes|passed|approves|approved)\b', t):
+            return None
+        if re.search(r'\b(?:senate|state|not|never|veto|amendment|committee|could|may|expected|fails|failed)\b', t):
+            return None
+        recipient = re.search(r"\b(\w+)[’']s (?:desk|signature)\b", t)
+        subject = re.search(r'\b(\w+)[ -]export (?:controls|restrictions|curbs)\b', t)
+        # "Sweeping export controls" names no subject.
+        if subject and subject[1] in {'sweeping', 'new', 'tighter', 'strict', 'tough', 'more', 'broad', 'further',
+                                      'additional'}:
+            return None
+        if recipient and subject and len(subject[1]) >= 4:
+            return recipient[1], subject[1]
+    # Named destinations that do not overlap are different measures.
+    targets = [set(re.findall(r"\b(?:to|targeting|against|on)\s+([A-Z][a-z]+)\b(?![’'])", title))
+               for title in titles]
+    if all(targets) and targets[0].isdisjoint(targets[1]):
+        return False
+    return bool(key(titles[0]) and key(titles[0]) == key(titles[1]))
+
+
 def edition_copy(a, b):
     """Two reports of one story inside a single edition, told in slightly different words.
 
@@ -207,6 +231,8 @@ def edition_copy(a, b):
     if same_event(a, b):
         return True
     titles = [_headline_text(r.get("title") or r.get("headline"), r.get("outlet")) for r in (a, b)]
+    if _same_bill_sent_for_signature(titles) and not _clash(_counts(titles[0]), _counts(titles[1])):
+        return True
     bodies = [_summary_text(r.get("description"), r.get("outlet"))[:600] for r in (a, b)]
     if len(_distinctive(titles[0]) & _distinctive(titles[1])) < 5:
         return False

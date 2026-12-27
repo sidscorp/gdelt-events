@@ -1019,3 +1019,80 @@ def test_the_prompts_forbid_inferred_titles_and_recounted_milestones(run):
                       [fact(1)], writer(item(1, "Ferry resumes")))
     assert "older milestone" in calls[0] and "older milestone" in calls[1]
     assert all("Never expand abbreviations" in prompt for prompt in calls[1:])
+
+
+# --- release blockers --------------------------------------------------------
+
+FERRY_EVENT = "Ferry service resumes across the eastern strait"
+
+
+@pytest.mark.parametrize("empty", ["[]", " [ ] "])
+def test_an_empty_selection_is_asked_for_once_more(run, empty):
+    response, calls, (_, meta, _, _) = run([story("a", FERRY_EVENT)], [empty, [{"id": 1, "include": False}]])
+    assert response.status_code == 200 and len(calls) == 2 and meta["quiet"]
+    assert "An empty array is invalid" in calls[1] and "selection_fix" in meta["stage"]
+
+
+def test_a_repeated_empty_selection_keeps_the_previous_page(run):
+    run.previous([OLD])
+    response, calls, (briefing, _, _, _) = run([story("a", FERRY_EVENT)], ["[]", "[]"])
+    assert response.json["last_attempt_outcome"] == "failed:now_pipeline" and len(calls) == 2
+    assert briefing == "## Old\n\nold text"
+
+
+def test_a_change_verified_by_a_new_report_counts_as_an_update_on_a_fresh_cluster():
+    event = {"n": 1, "first_seen": at(1), "latest_seen": at(1), "title": "x"}
+    window = NOW - timedelta(hours=24)
+    import briefing_evidence as be
+    proven = {"material_change": CLAIM, "change_url": "https://new.test/ruling"}
+    assert be.temporal_label(event, proven, window, now=NOW) == "MATERIAL_UPDATE"
+    assert be.temporal_label(event, {"material_change": CLAIM}, window, now=NOW) == "BROKE_IN_WINDOW"
+
+
+def test_an_overview_with_a_year_no_source_gives_is_left_out(run):
+    written = writer(item(1, "Ferry resumes"))
+    written["big_picture"][0]["text"] = "Service will run until 2032."
+    response, _, (briefing, meta, sources, _) = run([story("a", FERRY_EVENT)], picks(1), [fact(1)], written)
+    assert response.status_code == 200 and "2032" not in briefing and "**Ferry resumes**" in briefing
+    assert "[1]" in briefing and meta["payload"]["big_picture"] == []
+    assert any(f.startswith("big_picture: number not in sources:") for f in meta["flags"])
+    assert [p["headline"] for p in meta["last_substantive"]["published"]] == ["Ferry resumes"]
+
+
+HOUSE = "House passes AI chip export restrictions, sending bill to Trump’s desk"
+
+
+def test_one_bill_awaiting_one_signature_is_one_story_in_an_edition():
+    other = "US Congress passes sweeping chip export controls targeting China, pending Trump’s signature"
+    assert ni.edition_copy({"title": HOUSE}, {"title": other})
+    assert not ni.same_event({"title": HOUSE}, {"title": other})
+
+
+@pytest.mark.parametrize("other", [
+    "US Congress passes chip export controls, pending Biden’s signature",
+    "House could pass chip export controls, sending bill to Trump’s desk",
+    "Senate passes chip export controls, sending bill to Trump’s desk",
+    "House passes drone export controls, sending bill to Trump’s desk",
+])
+def test_another_recipient_chamber_stage_or_subject_is_another_story(other):
+    assert not ni.edition_copy({"title": HOUSE}, {"title": other})
+
+
+def test_bills_with_differing_numbers_stay_apart():
+    first = HOUSE.replace("restrictions", "restrictions worth 5 billion")
+    second = "Congress passes chip export controls worth 9 billion, pending Trump’s signature"
+    assert not ni.edition_copy({"title": first}, {"title": second})
+
+
+def test_bills_aimed_at_different_countries_stay_apart():
+    first = "House passes chip export controls targeting China, sending bill to Trump’s desk"
+    assert ni.edition_copy({"title": first}, {"title": first.replace("House", "Congress")})
+    assert not ni.edition_copy({"title": first},
+                               {"title": first.replace("House", "Congress").replace("China", "Russia")})
+
+
+@pytest.mark.parametrize("adjective", ["sweeping", "new", "tighter", "further"])
+def test_an_adjective_is_not_what_a_bill_controls(adjective):
+    first = f"House passes {adjective} export controls, sending bill to Trump’s desk"
+    second = f"Congress passes {adjective} export controls, pending Trump’s signature"
+    assert not ni.edition_copy({"title": first}, {"title": second})

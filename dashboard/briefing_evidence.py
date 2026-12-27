@@ -1396,6 +1396,8 @@ def temporal_label(event, evidence, window_start, now=None):
     first = _first_seen_dt(event)
     ref_now = _resolve_ref_now(event, window_start, now)
     has_material = bool(((evidence or {}).get("material_change") or "").strip())
+    if has_material and (evidence or {}).get('change_url'):
+        return 'MATERIAL_UPDATE'
     # Already briefed: only a supported change may lift it above ongoing, never NEW.
     if (evidence or {}).get("_repeat"):
         return "MATERIAL_UPDATE" if has_material else "ONGOING"
@@ -2559,6 +2561,11 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         selected, verdicts = parse_selection(raw_selection, events, strict=use_fulltext)
     if gated and not meta.get("selection_reused"):
         # "Nothing to cover" must be said plainly; a garbled verdict is a failure.
+        if re.fullmatch(r'\s*\[\s*\]\s*', raw_selection):
+            prompt_sel += ('\nAn empty array is invalid. If none qualify, return a single verdict with the actual '
+                           'candidate ID and include false. Never invent a selection.')
+            raw_selection = _call('selection_fix', prompt_sel, 4000 if len(events) > 40 else 3000, 0)
+            selected, verdicts = parse_selection(raw_selection, events, strict=use_fulltext)
         if not _usable(raw_selection, verdicts):
             raise PipelineError("editor returned no usable verdicts")
         selected = list({c["n"]: c for c in selected}.values())
@@ -2893,6 +2900,9 @@ def generate(events, view_name, view_desc, hours, previous, previous_at, chat, n
         raise PipelineError("writer failed validation: " + " | ".join(problems[:6]))
 
     # 6 - render
+    # An overview citing a figure its sources lack is dropped whole; the stories keep their citations.
+    if gated and any(f.startswith('big_picture: number not in sources:') for f in flags):
+        payload = dict(payload, big_picture=[])
     markdown = render(payload, view_name, hours, selected, evidence, window_start, previous, now=now,
                       gated=gated, remembered=bool(prior_items))
     meta["flags"] = flags

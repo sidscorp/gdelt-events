@@ -17,6 +17,21 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-27 — Candidate: release blockers in counting, selection and overview
+
+**What** — A change verified against a new report is counted and labelled a material update, also on a
+new cluster. An editor reply of `[]` is asked for once more and still fails if repeated. An overview
+with a number its sources lack is left out while the stories stay. Two headlines that the same
+export-control bill passed Congress and awaits the same signature are one story in an edition.
+**Why** — Live development runs: a verified change was counted as new, an unusable editor verdict failed a desk,
+an unsupported year reached an overview and one bill appeared twice.
+**How it was verified** — Candidate only, not deployed: focused offline tests with a scripted model.
+No live generation.
+**Files** — `dashboard/briefing_evidence.py`, `dashboard/now_integrity.py`,
+`tests/test_now_integrity.py`
+**Notes** — The bill rule is deliberately narrow and English. An empty array is never treated as a
+quiet desk.
+
 ## 2026-12-27 — Candidate: optional checked overview on quiet pages
 
 **What** — With `GDELT_DESK_OPENING=1`, or a `.desk_opening_enabled` file in the data directory, a quiet

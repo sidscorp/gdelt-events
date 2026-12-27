@@ -106,7 +106,7 @@ def test_related_reporting_is_listed_apart_from_news(run, client):
     assert f"1. {COVERAGE} | {COVERAGE}. Local officials" in calls[0] and "Medicare, Medicaid and CHIP" in calls[0]
     assert rn.RELATED in briefing and rn.RELATED_NOTE in briefing and "nothing earlier qualified" not in briefing
     seen = datetime.strptime(str(events[0]["latest_seen"]), "%Y%m%d%H%M%S")
-    assert f"- {COVERAGE} — Wire · Covered {seen:%b} {seen.day}, {seen:%H:%M} UTC" in briefing
+    assert f"- {COVERAGE} — Wire · Decisions and filings · Covered {seen:%b} {seen.day}, {seen:%H:%M} UTC" in briefing
     assert "[NEW]" not in briefing and "[ONGOING]" not in briefing
     source = next(s for s in sources if s.get("related"))
     assert source["supporting"] and not source["chosen"] and source["section"] is None

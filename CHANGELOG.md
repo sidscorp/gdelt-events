@@ -35,6 +35,25 @@ of the 25 runtime paths on a separate copy. See `docs/discovery-dev.md` for the 
 **Notes** — JS v57, dashboard CSS v53, service worker v82. No production scheduler run or release
 is implied. No account migrations. Keep the last known good registry and index together on rollback.
 
+## 2026-12-26 — Candidate: wider, ranked related reporting for the agency pages
+
+**What** — FDA, CMS, NIH and VA run one extra read-only query over 7 days of English reports that lack
+the desk's topic tag (FDA also marks device-registry company matches). Narrower program names count only
+with a health topic tag or registry match. Candidates are ranked by
+relevance and age before truncation, up to 12 from the desk's own reports and 12 from the wider search
+(24 in all, backfilled), and rows carry a label for the kind of report.
+**Why** — Related reporting could only choose from what topic tagging had caught, newest first, so
+weightier reports were cut by recent noise.
+**How it was verified** — Pre-deployment checks: the offline suite with a temporary DuckDB and a
+scripted model. A preliminary, simpler query took about 0.4 s per desk on real data; this one has not
+been measured.
+**Files** — `dashboard/agency_retrieval.py`, `dashboard/briefing.py`, `dashboard/briefing_evidence.py`,
+`dashboard/rolling_now.py`, `dashboard/routes/api_briefing.py`, `dashboard/templates/methodology.html`,
+tests
+**Notes** — Tagging, the main and earlier candidate lists and the official feeds are unchanged. Off with
+full-text checks. A failed query leaves the briefing as before and is recorded in
+`interest_retrieval`. The ranking is English word rules.
+
 ## 2026-12-26 — Candidate: related reporting on agency pages, page openings and freer explanations
 
 **What** — FDA, NIH, CMS and VA list up to 4 reports from 7 days under "Related reporting", chosen by

@@ -351,6 +351,11 @@ RELATED_NOTE = ("Reporting on the programs, people and decisions around this age
                 "necessarily agency actions.")
 
 
+# What kind of report it is, without saying the agency did anything.
+_TIER_LABELS = {"direct": "Agency reporting", "material": "Decisions and filings",
+                "consequential": "Impact and access"}
+
+
 def add_related(briefing, sources, meta, items):
     """List accepted related reports under their publishers' headlines, after all other citations."""
     sources = [dict(s) for s in sources]
@@ -371,9 +376,11 @@ def add_related(briefing, sources, meta, items):
             outlet=event.get("outlet"), description=event.get("description"),
             latest_seen=str(event.get("latest_seen")), n_sources=event.get("n_sources", 1),
             chosen=False, supporting=True, related=True, section=None, temporal_display=None,
-            temporal_tooltip=None, new_fact=None, change_url=None, undated=bool(event.get("_undated")))
+            temporal_tooltip=None, new_fact=None, change_url=None, undated=bool(event.get("_undated")),
+            interest_tier=event.get("tier"), interest_paths=event.get("paths"),
+            interest_reason=event.get("reason"))
         said = " · ".join(x for x in (
-            clean(event.get("outlet")), f"Covered {latest:%b} {latest.day}, {latest:%H:%M} UTC",
+            clean(event.get("outlet")), _TIER_LABELS.get(event.get("tier"), ""), f"Covered {latest:%b} {latest.day}, {latest:%H:%M} UTC",
             "Publication date unverified" if event.get("_undated") else "",
             _short_description(event.get("description"), event.get("title"))) if x)
         lines.append(f"- {headline} — {said} [{number}]")

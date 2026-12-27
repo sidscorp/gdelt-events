@@ -540,8 +540,12 @@ def _generate_now(view_id, trigger):
         view_id, hours, with_decisions=True)
     candidate_observed_at = datetime.utcnow()
     events, view_name, view_desc = _fetch_now_events(view_id)
+    # The wider agency retrieval feeds related reporting only; it is set aside before numbering.
+    interest = [e for e in events if e.get("_interest_only")]
+    events = [e for e in events if not e.get("_interest_only")]
+    wider = [e for e in interest if not e.get("_interest_failed")]
     # Related reporting looks at everything fetched, before the desk filter and numbering.
-    everything = list(events) if view_id in briefing_evidence._AGENCIES else []
+    everything = events + wider if view_id in briefing_evidence._AGENCIES else []
     # Reports about a look-alike agency or product leave before anything is numbered.
     def in_scope(item):
         return briefing_evidence.in_desk_scope(view_id, item)
@@ -731,6 +735,13 @@ def _generate_now(view_id, trigger):
     meta["editorial_memory"] = pmeta.get("editorial_memory") or {}
     meta["desk_hours"] = [core, extended]
     meta["desk_filtered"] = desk_filtered
+    if view_id in briefing_evidence._AGENCIES and not fulltext:
+        native = [e for e in everything if not e.get("_interest_only") and not e.get("_history_failed")]
+        meta["interest_retrieval"] = {
+            "native": len(native),
+            "extra": len({e["url"] for e in wider} - {e.get("url") for e in native}),
+            "status": "ok" if len(wider) == len(interest)
+                      else "partial" if any(e.get("_interest_partial") for e in interest) else "failed"}
     meta["earlier_review"] = pmeta["earlier_review"]
     meta["earlier_ids"] = [c["n"] for c in earlier]
     meta["earlier_searched"] = pmeta["earlier_review"]["status"] == "ok"

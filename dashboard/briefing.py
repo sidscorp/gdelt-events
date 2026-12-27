@@ -1733,6 +1733,11 @@ def _fetch_now_events(view_id):
             # Current news does not depend on the older reporting.
             req_log.warning("earlier now event fetch failed", exc_info=True)
             events.append({"_history": True, "_history_failed": True})
+        if view and not fulltext_fetch.enabled():
+            # Wider reporting for the agency pages' related list only; it never fails the fetch.
+            from agency_retrieval import retrieve
+            events.extend(e for e in retrieve(con, view_id, view.get("tag_category"), datetime.utcnow())
+                          if e.get("_interest_failed") or usable_title(e.get("title")))
     except BriefingGenerationError:
         raise
     except Exception as e:

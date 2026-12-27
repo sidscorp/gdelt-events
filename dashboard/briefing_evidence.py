@@ -585,6 +585,55 @@ def _related_candidates(view_id, events, sources, now):
     return pool
 
 
+_PENDING = re.compile(r"(?i)\b(?:decide|decision|awaiting|pending|reviewing|under review)\b")
+_REGULATORY = re.compile(r"(?i)\b(?:FDA|regulators?|approval)\b")
+_DECIDED_TITLE = re.compile(r"(?i)\b(?:approves|approved|clears|cleared|rejects|rejected|authorizes|grants)\b")
+_DECIDED_TEXT = re.compile(
+    r"\b(?:FDA|Food and Drug Administration|regulators?) (?:has |have )?(?:approved|approves|rejected|rejects|"
+    r"cleared|clears)\b")
+_PRODUCT_CODE = re.compile(r"\b[A-Z]{2,}-?\d{2,}[A-Z]?\b")
+_MONTH_DAY = re.compile(
+    r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? (\d{1,2})\b")
+_PROCESS_WORDS = frozenset("""
+decide decides decision decisions approval approve approves approved pending awaiting review reviews
+reviewing regulator regulators regulatory medicine medicines treatment treatments health administration
+company companies whether application submission
+""".split())
+_NOT_A_NAME = frozenset("washington administration regulators company health federal american".split())
+
+
+def _same_pending_decision(a, b):
+    """Two reports awaiting one regulatory decision, however differently headlined."""
+    texts = [f"{r.get('title') or ''}. {r.get('description') or ''}" for r in (a, b)]
+    for record, text in zip((a, b), texts):
+        if (not _PENDING.search(text) or not _REGULATORY.search(text)
+                or _DECIDED_TITLE.search(str(record.get("title") or "")) or _DECIDED_TEXT.search(text)):
+            return False
+    for pattern in (_PRODUCT_CODE, _MONTH_DAY):
+        first, second = (set(pattern.findall(t)) for t in texts)
+        if first and second and not first & second:
+            return False
+    words = [{w.casefold() for w in re.findall(r"\w{6,}", t)} - _PROCESS_WORDS for t in texts]
+    names = [{w.casefold() for w in re.findall(r"\b[A-Z]\w{5,}", t)} - _PROCESS_WORDS - _NOT_A_NAME
+             for t in texts]
+    return len(words[0] & words[1]) >= 3 and bool(names[0] & names[1])
+
+
+def _specific_first(picks, pool):
+    """Of two picks on one pending decision, try the headline naming the product or date first."""
+    def detail(number):
+        title = str(pool[number - 1].get("title") or "")
+        return len(_PRODUCT_CODE.findall(title)) + len(_MONTH_DAY.findall(title))
+
+    order = list(picks)
+    for i in range(len(order)):
+        for j in range(i + 1, len(order)):
+            if detail(order[j]) > detail(order[i]) and _same_pending_decision(pool[order[i] - 1],
+                                                                             pool[order[j] - 1]):
+                order[i], order[j] = order[j], order[i]
+    return order
+
+
 def _related_prompt(agency, pool):
     rows = "\n".join(
         f"{i}. {c.get('title')} | {(c.get('description') or '')[:400]} | {c.get('outlet') or 'source'} | {c['desk']}"
@@ -632,7 +681,8 @@ def review_related(view_id, events, sources, now, chat, freshness, meta):
         return []
     record.update(status="ok", recommended=picks)
     accepted, outlets, checks, started = [], {}, 0, time.monotonic()
-    for number in picks:
+    shown = [s for s in sources if s.get("chosen") or s.get("supporting")]
+    for number in _specific_first(picks, pool):
         event = pool[number - 1]
         outlet = str(event.get("outlet") or "")
         why, verdict = None, {}
@@ -640,7 +690,8 @@ def review_related(view_id, events, sources, now, chat, freshness, meta):
             why = "over limit"
         elif outlet and outlets.get(outlet, 0) >= RELATED_SHOWN_PER_OUTLET:
             why = "outlet limit"
-        elif any(now_integrity.redundant_link(event, other) for other in accepted):
+        elif (any(now_integrity.redundant_link(event, other) for other in accepted)
+              or any(_same_pending_decision(event, other) for other in accepted + shown)):
             why = "duplicate"
         elif checks >= RELATED_CHECKS or time.monotonic() - started > RELATED_CHECK_SECONDS:
             why = "not checked in time"
@@ -1568,11 +1619,11 @@ def writer_prompt(selected, evidence, view_name, hours, previous, previous_at, n
     implication_rule = (fulltext_fetch.SPECULATION_RULE if grounded else
                         "Name the reporting outlet when supplied for single-source news. Use one to three "
                         "sentences for what happened. When facts permit, add a concrete second detail about "
-                        "timing, scale or who is affected. For why_it_matters, give only a distinct, "
-                        "documented consequence; use an empty string instead of repeating the lead or "
-                        "speculating about downstream effects. Do not manufacture a second sentence.")
+                        "timing, scale or who is affected. Put the result and any documented consequences "
+                        "in what_happened, not a separate analysis. End as soon as the facts run out. Set "
+                        "why_it_matters to the empty string.")
     what = "one or two sentences" if grounded else "one to three sentences"
-    why = "one directly supported sentence" if grounded else "a distinct documented consequence, or empty"
+    why = "one directly supported sentence" if grounded else "empty string"
     reasoning = "You may explain why something matters using ordinary reasoning; you" if grounded else "You"
     blocks = [_story_block(c, evidence[c["n"]], now, window_start, lead=(i == 0))
               for i, c in enumerate(selected)]
@@ -1679,6 +1730,13 @@ def _entity_and_number_flags(text, corpus):
     return flags
 
 
+def _attributed_corpus(event):
+    """For the validator only: the sources' text and the names of those who published it."""
+    members = (event.get("new_coverage") or []) + (event.get("latest_coverage") or [])
+    outlets = [event.get("outlet")] + [m.get("outlet") for m in members]
+    return " \n ".join([story_corpus(event)] + [str(o) for o in outlets if o])
+
+
 def validate(payload, selected, evidence, window_start, now=None, lead=None):
     """(problems, flags). Problems block a store; flags are for review.
 
@@ -1732,7 +1790,7 @@ def validate(payload, selected, evidence, window_start, now=None, lead=None):
         # actually appears, so it gets the same source check as a story entry.
         cited = [ids[c] for c in para.get("cites") or [] if c in ids]
         if cited:
-            corpus = " \n ".join(story_corpus(c) for c in cited)
+            corpus = " \n ".join(_attributed_corpus(c) for c in cited)
             flags += [f"big_picture: {flag}"
                       for flag in _entity_and_number_flags(para.get("text") or "", corpus)]
 
@@ -1791,7 +1849,7 @@ def validate(payload, selected, evidence, window_start, now=None, lead=None):
         text = " ".join(str(item.get(f) or "") for f in
                         ("headline", "what_happened", "why_it_matters"))
         flags += [f"[{n}] {flag}" for flag in
-                  _entity_and_number_flags(text, story_corpus(event))]
+                  _entity_and_number_flags(text, _attributed_corpus(event))]
         supported = " ".join([event.get("title") or "", event.get("description") or ""]
                              + [str(f.get("text") or "") for f in ev.get("facts") or []]
                              + [str(c.get("claim") or "") for c in ev.get("claims") or []]

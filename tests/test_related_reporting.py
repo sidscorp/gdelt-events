@@ -295,7 +295,7 @@ def test_the_writer_is_given_the_outlet_and_may_leave_the_explanation_out(run):
     said = dict(item(1, "Ferry resumes", "Wire reported that service resumed."), why_it_matters="")
     _, calls, row = run([story("a", "Ferry service resumes across the eastern strait")], picks(1), [fact(1)],
                         writer(said))
-    assert "publisher: Wire" in calls[2] and "use an empty string instead of repeating" in calls[2]
+    assert "publisher: Wire" in calls[2] and "Set why_it_matters to the empty string" in calls[2]
     assert "ordinary reasoning" not in calls[2] and "framed as a possibility" not in calls[2]
     assert "Wire reported that service resumed. [1]" in row[0]
 
@@ -309,3 +309,100 @@ def test_a_carried_story_without_its_own_words_uses_the_publisher_summary():
         page_, _, _ = rn.compose("## G — Now\n\nQuiet.\n", [], {"quiet": True},
                                  [{"headline": "Ferry resumes", "text": text, "source": source}], "", now)
         assert "UTC · Crews restored the crossing on Friday. [1]" in page_
+
+
+# --- one pending decision, listed once ---------------------------------------
+
+COMPASS = {"title": "Compass: FDA targets July 4 decision on COMP360",
+           "description": "Compass says the FDA will decide on COMP360 by July 4 after a quicker-than-usual "
+                          "review of its synthetic psilocybin treatment for depression."}
+WIRE = {"title": "FDA will decide on approval of first medicine for depression",
+        "description": "WASHINGTON \u2014 U.S. health regulators won\u2019t decide until next year whether to "
+                       "approve a closely watched depression drug made with psilocybin, the mind-altering "
+                       "ingredient from magic mushrooms. If approved, it would be the first psychedelic "
+                       "medicine ever endorsed by the Food and Drug Administration. Compass Path"}
+
+
+def changed(record, old, new):
+    return {k: v.replace(old, new) for k, v in record.items()}
+
+
+def test_two_reports_of_one_pending_decision_are_recognised():
+    assert be._same_pending_decision(COMPASS, WIRE) and be._same_pending_decision(WIRE, COMPASS)
+
+
+@pytest.mark.parametrize("other", [
+    changed(WIRE, "Compass", "Usona"),
+    changed(COMPASS, "COMP360", "COMP999"),
+    changed(COMPASS, "July 4", "March 12"),
+    {"title": "FDA approves Compass psilocybin medicine for depression", "description": WIRE["description"]},
+    {"title": "Compass psilocybin medicine for depression", "description": "The FDA has approved it, Compass "
+     "said, ending a decision awaited for depression patients using psilocybin."},
+    {"title": "FDA decision awaited on Compass migraine device", "description": "Compass awaits a decision."},
+], ids=["other company", "other code", "other date", "approved headline", "approved text", "other product"])
+def test_different_decisions_and_stages_stay_apart(other):
+    assert not be._same_pending_decision(COMPASS, other)
+
+
+@pytest.mark.parametrize("order", [[1, 2], [2, 1]])
+def test_the_specific_report_is_the_one_listed(run, order):
+    events = [story("c", COMPASS["title"], hours=30, first=31, description=COMPASS["description"]),
+              story("w", WIRE["title"], hours=31, first=32, description=WIRE["description"], outlet="AP")]
+    _, _, row = run(events, view="FDA", view_id="fda-agency", related=order)
+    briefing, meta, _, _ = row
+    assert COMPASS["title"] in briefing and WIRE["title"] not in briefing
+    assert meta["related_review"]["exclusions"] == [{"id": 2, "why": "duplicate"}]
+
+
+def test_a_pending_decision_already_in_the_news_is_not_repeated(run):
+    # The explicit U.S. reference keeps it on the agency feed's main list.
+    main = story("c", COMPASS["title"], description=COMPASS["description"] + " The U.S. FDA confirmed it.")
+    other = story("w", WIRE["title"], hours=30, first=31, description=WIRE["description"])
+    _, _, row = run([main, other], picks(1), [fact(1)], writer(item(1, "Decision due")), view="FDA",
+                    view_id="fda-agency", related=[1])
+    assert "Decision due" in row[0] and WIRE["title"] not in row[0]
+    assert row[1]["related_review"]["exclusions"] == [{"id": 1, "why": "duplicate"}]
+
+
+def test_publication_time_follows_the_last_model_call_and_page_check(run, monkeypatch):
+    offset = [0.0]
+
+    class Clock(datetime):
+        @classmethod
+        def utcnow(cls):
+            return datetime.utcnow() + timedelta(seconds=offset[0])
+
+    def slow(url):
+        offset[0] += 600
+        return dict(DATED)
+
+    monkeypatch.setattr(route, "datetime", Clock)
+    monkeypatch.setattr(route, "_time", type("T", (), {"time": staticmethod(lambda: offset[0])}))
+    monkeypatch.setattr(route, "_source_freshness", slow)
+    started = datetime.utcnow()
+    main = story("act", "CMS finalizes Medicare home care payment rule for next year")
+    _, _, row = cms(run, [main, related_story("cover", COVERAGE)], [1], selection=picks(1),
+                    consolidation=[fact(1)], written=writer(item(1, "Home care rule")))
+    _, meta, _, generated_at = row
+    assert datetime.strptime(generated_at, "%Y-%m-%d %H:%M:%S") >= started + timedelta(seconds=599)
+    assert meta["last_substantive"]["generated_at"] == generated_at
+    assert [e["at"] for e in meta["recent_publications"]] == [generated_at]
+    assert meta["elapsed_s"] >= 600
+
+
+def test_the_writer_is_asked_for_one_paragraph_and_an_empty_explanation(run):
+    said = dict(item(1, "Ferry resumes", "Wire reported that service resumed."), why_it_matters="")
+    _, calls, row = run([story("a", "Ferry service resumes across the eastern strait")], picks(1), [fact(1)],
+                        writer(said))
+    assert "Put the result and any documented consequences in what_happened, not a separate analysis. "\
+           "End as soon as the facts run out. Set why_it_matters to the empty string." in calls[2]
+    assert '"why_it_matters": "<empty string>"' in calls[2]
+    assert row[0].count("service resumed") == 1
+
+
+def test_an_outlet_name_is_not_flagged_as_an_invented_entity():
+    event = {"n": 1, "title": "China vows to retaliate", "description": "Curbs passed.", "outlet": "Digital Journal",
+             "latest_coverage": [{"outlet": "Harbor Gazette"}]}
+    text = "According to Digital Journal and Harbor Gazette, China vowed to retaliate. Zephyr agreed."
+    assert be._entity_and_number_flags(text, be._attributed_corpus(event)) == ["entity not in sources: Zephyr"]
+    assert "Digital Journal" not in be.story_corpus(event)

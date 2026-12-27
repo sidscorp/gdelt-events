@@ -722,14 +722,9 @@ def _generate_now(view_id, trigger):
             briefing, selected, sources_payload, _evidence_chat, result["payload"])
         briefing_entailment.accept_now(result["payload"], meta["entailment"])
         meta["briefing_chars"] = len(briefing)
-    generated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    # What this edition itself published; stamped once the page is complete.
     shown = now_integrity.published(sources_payload, result["payload"])
-    if not meta["quiet"]:
-        meta["last_substantive"] = {"generated_at": generated_at, "published": _memory(shown)}
-    else:
-        meta["last_substantive"] = ({"generated_at": previous_at, "published": _memory(prior_items)}
-                                    if previous_titles else {"generated_at": None, "published": []})
-    meta["recent_publications"] = _publications(history, shown, generated_at)
+    published_quiet = meta["quiet"]
     # Presentation only, after every check and memory above: keep earlier stories in view.
     meta["context_ids"] = pmeta.get("context_ids") or []
     meta["supporting_ids"] = pmeta.get("supporting_ids") or []
@@ -745,9 +740,6 @@ def _generate_now(view_id, trigger):
     edition_text = briefing
     briefing, sources_payload, meta = rolling_now.compose(
         briefing, sources_payload, meta, rolling, view_id, candidate_observed_at)
-    if meta.get("context_only"):
-        # Whatever a widened search listed was replaced, so it was not published.
-        meta["recent_publications"] = history
     if view_id in briefing_evidence._AGENCIES and not fulltext:
         related = briefing_evidence.review_related(
             view_id, everything, sources_payload, candidate_observed_at,
@@ -761,6 +753,17 @@ def _generate_now(view_id, trigger):
         except Exception:
             log.warning("official notices unavailable", exc_info=True)
             meta["official_notices"] = {"items": [], "status": "unavailable"}
+    # The publication time: after every model call and page check.
+    generated_at = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    if not published_quiet:
+        meta["last_substantive"] = {"generated_at": generated_at, "published": _memory(shown)}
+    else:
+        meta["last_substantive"] = ({"generated_at": previous_at, "published": _memory(prior_items)}
+                                    if previous_titles else {"generated_at": None, "published": []})
+    # Whatever a widened search listed was replaced by carried stories, so it was not published.
+    meta["recent_publications"] = (history if meta.get("context_only")
+                                   else _publications(history, shown, generated_at))
+    meta["elapsed_s"] = round(_time.time() - t0, 2)
     article_count = sum(1 for s in sources_payload if s.get("chosen"))
     from models import get_user_db
     uc = get_user_db()

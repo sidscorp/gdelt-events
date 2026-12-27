@@ -1592,3 +1592,44 @@ def test_a_single_trial_story_keeps_its_bullet_and_whole_title():
 def test_sources_that_could_be_read_backwards_are_never_sent(second):
     text, calls, _ = desk(opening_sources(**second))
     assert text == "" and not calls
+
+
+# --- carried copies and site taglines -----------------------------------------
+
+HOUSE_PASSES = "House passes AI chip export restrictions, sending bill to Trump\u2019s desk"
+CONGRESS_PASSES = "US Congress passes sweeping chip export controls targeting China, pending Trump\u2019s signature"
+TAGLINE = "Vulnerability intelligence and regulatory resources for product security incident response teams"
+
+
+def carried_bill(n, title, hours, said):
+    row = record(n, headline=title, hours=hours)
+    row["text"] = said
+    return row
+
+
+def test_two_carried_wordings_of_one_bill_show_once():
+    newer = carried_bill(2, CONGRESS_PASSES, 1, "Congress sent the measure on.")
+    older_row = carried_bill(1, HOUSE_PASSES, 5, "The House acted last.")
+    briefing, sources, meta = compose([newer, older_row], quiet=True)
+    assert CONGRESS_PASSES in briefing and HOUSE_PASSES not in briefing
+    assert [s["title"] for s in sources] == [CONGRESS_PASSES] and "[2]" not in briefing and "[1]" in briefing
+    assert "The House acted last." not in briefing
+    assert [r["headline"] for r in meta["rolling_stories"]] == [CONGRESS_PASSES]
+
+
+def test_carried_bills_for_different_destinations_both_stay():
+    other = CONGRESS_PASSES.replace("China", "Russia")
+    china = HOUSE_PASSES.replace("restrictions", "restrictions targeting China")
+    briefing, sources, _ = compose([carried_bill(2, other, 1, "One."), carried_bill(1, china, 5, "Two.")],
+                                   quiet=True)
+    assert other in briefing and china in briefing and len(sources) == 2
+
+
+@pytest.mark.parametrize("description", [TAGLINE, TAGLINE + "."])
+def test_a_site_tagline_is_not_a_summary(description):
+    assert rn._short_description(description, "Flaw found in pump firmware") == ""
+    briefing, _, _ = compose([], quiet=True, sources=[source(1, title="Flaw found in pump firmware",
+                                                             description=description, outlet="Wire")],
+                             context_ids=[1])
+    assert "Flaw found in pump firmware" in briefing and "response teams" not in briefing
+    assert "In earlier coverage" not in briefing

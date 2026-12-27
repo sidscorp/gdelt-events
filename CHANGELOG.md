@@ -17,6 +17,17 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-27 — Candidate: one carried entry per story, and no site tagline as a summary
+
+**What** — Stories kept in view are deduplicated with the same rule as new ones within an edition, and a
+known publisher tagline is no longer used as a summary.
+**Why** — On development both House export-control headlines stayed on the page: both were carried, so
+neither passed through the edition's duplicate check.
+**How it was verified** — Candidate only, not deployed: focused offline tests. No live generation.
+**Files** — `dashboard/rolling_now.py`, `tests/test_rolling_now.py`
+**Notes** — The newer entry is kept; the other's summary is not merged into it. The tagline match is
+exact.
+
 ## 2026-12-27 — Candidate: release blockers in counting, selection and overview
 
 **What** — A change verified against a new report is counted and labelled a material update, also on a

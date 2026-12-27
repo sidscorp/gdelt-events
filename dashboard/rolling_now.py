@@ -95,6 +95,10 @@ def _opening_sentence(text):
 def _short_description(description, title):
     # A photo caption and whatever the publisher appended after it are not the summary.
     text = clean(re.split(r"\s+\[caption\b", str(description or ""), maxsplit=1, flags=re.I)[0])
+    # A publisher's site-wide tagline, not a summary of this report.
+    if text.casefold().rstrip('.') == ('vulnerability intelligence and regulatory resources for product security '
+                                       'incident response teams'):
+        return ''
     words = lambda value: re.findall(r"\w+", value.casefold())  # noqa: E731
     head = words(clean(title))
     if not text or head and words(text)[:len(head)] == head:
@@ -180,7 +184,8 @@ def _pool(shown, sources, meta, prior, view_id, now):
                         # Full-text mode shows only text that already passed its checks.
                         or fulltext and not record["source"].get("passages")):
             continue
-        if not any(_same(record, other) for other in pool):
+        # One entry per story on the page, however each edition worded it.
+        if not any(now_integrity.edition_copy(_match(record), _match(other)) for other in pool):
             pool.append(record)
     pool.sort(key=_latest, reverse=True)
     return pool

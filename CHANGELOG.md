@@ -53,6 +53,11 @@ has not been measured.
 with nothing current it keeps the previous briefing. Full-text mode keeps the old widening and has no earlier review.
 "Already briefed" memory is still 72 hours, so an older briefed story can reappear as earlier coverage.
 Decision keys change, so cached judgements are made again once.
+**First trial follow-up** — On the development instance one licence was listed under two headlines,
+speculative and superseded reports were picked, and an agency feed accepted nothing. The earlier editor
+is now told to choose one report per decision and no conjecture; quotes are no longer split at "U.S.";
+cut-off headlines are refused; two headlines on one approval, licence, recall or removal keep the
+fuller one; and each refusal is recorded with its reason. Not yet run live.
 
 ## 2026-12-26 — Candidate: thin feeds show dated earlier reporting and recover missing impact
 

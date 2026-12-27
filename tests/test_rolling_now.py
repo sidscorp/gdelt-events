@@ -744,6 +744,64 @@ def test_the_earlier_editor_is_told_a_rule_it_can_follow(core, extended, expecte
     assert ("Prefer reports from the last 24 hours" in prompt) is False
 
 
+LICENCE = ("Diagnos (ADK TSXV) expands CARA System AI licence to new features",
+           "DIAGNOS Receives Health Canada Amended Medical Device Licence of New Features to CARA System")
+
+
+def licensed(key, title):
+    return older(key, title, description=f"{title}, the company said in its announcement on Friday.")
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_one_decision_is_listed_once_under_the_fuller_headline(run, flip):
+    titles = list(LICENCE)[::-1] if flip else list(LICENCE)
+    events = [licensed("a", titles[0]), licensed("b", titles[1]), older("c", CLOSURE)]
+    _, _, (briefing, meta, _, _) = run(
+        events, earlier=[pick(1, titles[0]), pick(2, titles[1]), pick(3, CLOSURE)])
+    assert LICENCE[1] in briefing and LICENCE[0] not in briefing and CLOSURE in briefing
+    assert meta["earlier_review"]["exclusions"] == [{"n": titles.index(LICENCE[0]) + 1, "why": "duplicate"}]
+
+
+@pytest.mark.parametrize("other", [
+    "DIAGNOS Receives Health Canada Medical Device Licence of New Features to NEXA System",
+    "DIAGNOS expects to market new features of the CARA System next year",
+])
+def test_another_device_or_no_action_is_not_the_same_decision(other):
+    assert not be._same_earlier_decision({"title": LICENCE[0]}, {"title": other})
+
+
+def test_different_figures_are_different_decisions():
+    first = {"title": "DIAGNOS licence adds 2 features to CARA System screening"}
+    assert not be._same_earlier_decision(first, {"title": first["title"].replace("2", "3")})
+    assert be._same_earlier_decision(first, dict(first))
+
+
+@pytest.mark.parametrize("ending", ["\u2026", "..."])
+def test_a_cut_off_headline_is_refused(run, ending):
+    title = "DIAGNOS Receives Health Canada Amended Licence of New Features to CARA Syst" + ending
+    _, _, (_, meta, _, _) = run([licensed("a", title)], earlier=[pick(1, title[:40])])
+    assert meta["earlier_ids"] == []
+    assert meta["earlier_review"]["exclusions"] == [{"n": 1, "why": "truncated title"}]
+
+
+@pytest.mark.parametrize("name", ["U.S. FDA", "U.S. Food and Drug Administration"])
+def test_a_quote_may_run_across_an_abbreviation(name):
+    said = f"The {name} cleared the pump for home use."
+    assert be._literal_quote({"title": "", "description": said + " More followed."}, said)
+    assert not be._literal_quote({"title": said, "description": ""}, "cleared the pump for home use. More")
+
+
+def test_every_refusal_says_why_without_repeating_the_reply(run):
+    events = [older("a", RULING), older("b", CLOSURE)]
+    reply = [pick(1, RULING, relevance="background"), pick(2, CLOSURE, quote="words that are not in the report"),
+             pick(9, RULING), {"id": 4, "salience": "high"}]
+    _, _, (_, meta, _, _) = run(events, earlier=reply)
+    assert meta["earlier_review"]["exclusions"] == [
+        {"n": 4, "why": "invalid shape"}, {"n": 1, "why": "relevance"}, {"n": 2, "why": "quote"},
+        {"n": 9, "why": "unknown id"}]
+    assert "not in the report" not in str(meta["earlier_review"])
+
+
 def test_full_text_mode_keeps_its_own_path(run, monkeypatch):
     monkeypatch.setattr(be.fulltext_fetch, "enabled", lambda: True)
     monkeypatch.setattr(be.fulltext_fetch, "enrich", lambda selected: (selected, {}))

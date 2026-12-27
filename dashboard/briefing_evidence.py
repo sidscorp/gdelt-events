@@ -1699,6 +1699,9 @@ def _earlier_prompt(events, view_name, view_desc, core, extended, now):
         "count. Leave out generic roundups, thin listings and routine promotion. Prefer verified "
         "agency decisions, public warnings and documented changes, including defensive maintenance "
         "notices when relevant. Do not give technical instructions.\n\n"
+        "Choose only one report per underlying decision; exclude possible future moves, market "
+        "reactions, opinions, conjecture and superseded positions. Choose complete publisher "
+        "headlines; avoid truncated titles.\n\n"
         "Return ONLY a JSON array of up to 6 recommendations, or [] if none:\n"
         '[{"id": <int>, "relevance": "direct", "salience": <1-5>, '
         '"reach": "individual|local|sector|national|international", "quote": "<5 to 45 words copied '
@@ -1719,13 +1722,39 @@ def _literal_quote(event, quote):
         return False
     exact = flat(quote).strip(" .\"“”'")
     for text in (event.get("title"), event.get("description")):
-        for sentence in re.split(r"(?<=[.!?])\s+", str(text or "")):
+        # "U.S. FDA" is one sentence, not two.
+        for sentence in re.split(r"(?<!\b[A-Za-z]\.[A-Za-z]\.)(?<=[.!?])\s+", str(text or "")):
             said = words(sentence)
             if (exact in flat(sentence) and not sentence.rstrip().endswith("?")
                     and any(said[i:i + len(wanted)] == wanted for i in range(len(said) - len(wanted) + 1))
                     and set(said) & _ATTRIBUTED <= set(wanted)):
                 return True
     return False
+
+
+# Spellings and forms of one official action.
+_DECISION_ACTIONS = {word: action for action, words in {
+    "licence": "licence licences license licenses licensed",
+    "approval": "approval approvals approve approves approved",
+    "recall": "recall recalls recalled",
+    "removal": "removal removals remove removes removed",
+}.items() for word in words.split()}
+
+
+def _same_earlier_decision(a, b):
+    """Two headlines about one approval, licence, recall or removal. Earlier coverage only."""
+    titles = [str(r.get("title") or "") for r in (a, b)]
+    words = [set(re.findall(r"\w+", t.casefold())) for t in titles]
+    actions = [{_DECISION_ACTIONS[w] for w in found if w in _DECISION_ACTIONS} for found in words]
+    if not actions[0] & actions[1]:
+        return False
+    first, second = (now_integrity._figures(t) for t in titles)
+    if now_integrity._clash(first, second):
+        return False
+    acronyms = [{w.casefold() for w in re.findall(r"\b[A-Z]{2,}\b", t)} for t in titles]
+    shared = (now_integrity._distinctive(titles[0]) & now_integrity._distinctive(titles[1])
+              - {now_integrity._stem(w) for w in _DECISION_ACTIONS})
+    return len(shared) >= 3 and bool(shared & acronyms[0] & acronyms[1])
 
 
 def review_earlier(events, view_name, view_desc, core, extended, now, chat, freshness, meta):
@@ -1754,30 +1783,65 @@ def review_earlier(events, view_name, view_desc, core, extended, now, chat, fres
     by_n = {c["n"]: c for c in events}
     ids = [i["id"] for i in shaped]
     world = _is_global(view_name)
+    exclusions = []
+
+    def exclude(number, why):
+        exclusions.append({"n": number, "why": why})
+
+    for item in items:
+        if item not in shaped:
+            number = item.get("id") if isinstance(item, dict) else None
+            exclude(number if type(number) is int else None, "invalid shape")
+    for item in shaped[EARLIER_PICKS:]:
+        exclude(item["id"], "over limit")
     picks = []
     for order, item in enumerate(shaped[:EARLIER_PICKS]):
         event = by_n.get(item["id"])
         if event is None or ids.count(item["id"]) > 1:
+            exclude(item["id"], "unknown id" if event is None else "duplicate id")
             continue
         judged = {"relevance": str(item.get("relevance") or "").lower(),
                   "reach": str(item.get("reach") or "").lower(), "salience": item["salience"],
                   "impact": item["quote"].strip()}
         deeper = now - _latest_seen_dt(event) > timedelta(hours=core)
+        title = str(event.get("title") or "").strip()
         summary = str(event.get("description") or "").strip()
-        if (judged["relevance"] != "direct" or judged["reach"] not in REACH
-                or not (4 if deeper else SALIENCE_FLOOR) <= judged["salience"] <= 5
-                or not _wide_enough(judged, world)
-                or len(summary) < EARLIER_SUMMARY_CHARS or _norm(summary) == _norm(event.get("title"))
-                or not _literal_quote(event, judged["impact"])):
+        why = ("relevance" if judged["relevance"] != "direct"
+               else "reach" if judged["reach"] not in REACH or not _wide_enough(judged, world)
+               else "salience" if not (4 if deeper else SALIENCE_FLOOR) <= judged["salience"] <= 5
+               else "thin" if len(summary) < EARLIER_SUMMARY_CHARS or _norm(summary) == _norm(title)
+               else "truncated title" if title.endswith(("\u2026", "..."))
+               else "quote" if not _literal_quote(event, judged["impact"]) else None)
+        if why:
+            exclude(item["id"], why)
             continue
         picks.append(((deeper, -judged["salience"], order), dict(event), judged))
     picks.sort(key=lambda p: p[0])
     candidates = [event for _, event, _ in picks]
     if freshness is not None:
         candidates, record["rejected"] = filter_stale_sources(candidates, freshness, strict=True)
+        for refused in record["rejected"]:
+            exclude(refused["n"], "freshness")
+    distinct = []
+    for candidate in candidates:
+        if candidate.get("_undated"):
+            exclude(candidate["n"], "undated")
+            continue
+        at = next((i for i, kept in enumerate(distinct) if _same_earlier_decision(kept, candidate)), None)
+        if at is None:
+            distinct.append(candidate)
+            continue
+        # One report per decision: the fuller headline stands.
+        if len(candidate.get("title") or "") > len(distinct[at].get("title") or ""):
+            distinct[at], candidate = candidate, distinct[at]
+        exclude(candidate["n"], "duplicate")
     judgements = {event["n"]: judged for _, event, judged in picks}
-    accepted = [dict(c, judged=judgements[c["n"]]) for c in candidates if not c.get("_undated")][:EARLIER_SHOWN]
+    accepted = [dict(c, judged=judgements[c["n"]]) for c in distinct][:EARLIER_SHOWN]
+    for extra in distinct[EARLIER_SHOWN:]:
+        exclude(extra["n"], "over limit")
     record["accepted"] = [c["n"] for c in accepted]
+    if exclusions:
+        record["exclusions"] = exclusions
     return accepted
 
 

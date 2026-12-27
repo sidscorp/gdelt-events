@@ -1480,7 +1480,7 @@ def desk(sources=None, items=None, verdicts=None, **meta):
 
     def chat(prompt, max_tokens, temperature):
         calls.append(prompt)
-        reply = items if "desk overview" in prompt else {"1": "1", "2": "2"} if verdicts is None else verdicts
+        reply = items if "for a news desk" in prompt else {"1": "1.1", "2": "2.1"} if verdicts is None else verdicts
         return (reply if isinstance(reply, str) else json.dumps(reply)), {}
 
     meta = dict({"context_only": True}, **meta)
@@ -1525,8 +1525,8 @@ def test_a_doubtful_sentence_drops_the_whole_overview(items):
 
 
 @pytest.mark.parametrize("verdicts", [
-    {"1": "1", "2": None}, {"1": "2", "2": "1"}, {"1": "1"}, "not json", [],
-], ids=["rejected", "other source", "missing", "junk", "not an object"])
+    {"1": "1.1", "2": None}, {"1": "2.1", "2": "1.1"}, {"1": "1.1"}, {"1": "1", "2": "2"}, "not json", [],
+], ids=["rejected", "other source", "missing", "bare id", "junk", "not an object"])
 def test_the_second_call_has_to_accept_both_from_their_own_source(verdicts):
     assert desk(verdicts=verdicts)[0] == ""
 
@@ -1557,3 +1557,24 @@ def test_the_overview_is_opt_in_and_leads_a_quiet_route_run(run, monkeypatch, en
         assert briefing.index("**In context**") < briefing.index("**Earlier coverage")
     else:
         assert "In earlier coverage, Wire reported" in briefing
+
+
+def test_the_prompt_puts_the_desks_own_source_first():
+    base = opening_sources()
+    listed = [dict(base[1], n=2, earlier=False, related=True), base[0]]
+    text, calls, _ = desk(listed)
+    assert "Use source 1 FIRST" in calls[0] and calls[0].index('"1": {') < calls[0].index('"2": {')
+    assert "Never add consequences, implications" in calls[0] and "what is at stake" not in calls[0]
+    assert text.startswith(PUMP) and '"1.1"' in calls[1] and '"2.1"' in calls[1]
+
+
+def test_a_single_trial_story_keeps_its_bullet_and_whole_title():
+    description = ("HLX43 earned breakthrough status after tumors shrank in 15 patients with rare thymic "
+                   "cancer in an early trial.")
+    before, page = quiet_page({"title": TRIAL, "description": description})
+    assert page == before and "In earlier coverage" not in page
+    assert rn._restates(description, TRIAL)
+    briefing, _, _ = compose([], quiet=True, sources=[source(1, title=TRIAL, description=description)],
+                             context_ids=[1])
+    assert f"- **{TRIAL}** —" in briefing and "In earlier coverage" not in briefing
+    assert description not in briefing

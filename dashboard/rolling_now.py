@@ -251,6 +251,8 @@ def _attach(carries, sources, meta):
         headline = _complete_headline(headline, original.get("title"))
         if not said or said.casefold().rstrip(".") in (headline.casefold().rstrip("."), title.casefold().rstrip(".")):
             said = _short_description(original.get("description"), headline)
+        if said and _restates(said, headline) and said == _short_description(original.get("description"), headline):
+            said = clean(original.get("outlet"))
         if _CHALLENGE.search(title) and _LEGAL.search(title):
             # A paraphrase can reverse who is challenging what, so only the publisher's words stand.
             headline, said = title, clean(original.get("outlet"))
@@ -441,8 +443,8 @@ _DETACHED = re.compile(
 
 
 def _restates(quote, title):
-    said = _vocabulary(quote)
-    return len(said) >= 6 and len(said & _vocabulary(title)) >= 0.75 * len(said)
+    said, head = _vocabulary(quote), _vocabulary(title)
+    return min(len(said), len(head)) >= 6 and len(said & head) >= 0.65 * min(len(said), len(head))
 
 
 def _quotable(source):

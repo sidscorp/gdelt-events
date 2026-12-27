@@ -237,6 +237,13 @@ def _linkify_temporal_badge(li_html, sources):
             if _safe_citation_link(cand):
                 href = cand
                 break
+    suffix = ""
+    if tone == "ongoing" and href:
+        if href.startswith("/event/"):
+            suffix = " · Event"
+        elif href.startswith(("http://", "https://")):
+            suffix = " · Source"
+    label += suffix
     tip_attr = html.escape(tip, quote=True)
     aria = html.escape(f"{label} — {tip}", quote=True)
     if href:

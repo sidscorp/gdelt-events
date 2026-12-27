@@ -528,6 +528,31 @@ def _source_excerpt(url):
     return source_excerpt(url)
 
 
+def _restore_carried_events(sources):
+    """Keep citations on the publisher; only route badges to extant event pages."""
+    carried = [s for s in sources if s.get('carried') and isinstance(s.get('cluster_id'), str)
+               and re.fullmatch(r'[A-Za-z0-9_-]+', s['cluster_id'])]
+    if not carried:
+        return
+    try:
+        con = get_db(max_retries=1)
+        if con is None:
+            return
+        try:
+            ids = sorted({s['cluster_id'] for s in carried})
+            found = {row[0] for row in con.execute(
+                'SELECT cluster_id FROM clusters WHERE cluster_id IN (' + ','.join('?' for _ in ids) + ')',
+                ids).fetchall()}
+        finally:
+            con.close()
+    except Exception:
+        log.warning('Carried event lookup unavailable; retaining publisher links', exc_info=True)
+        return
+    for s in carried:
+        if s['cluster_id'] in found:
+            s['event_url'] = '/event/' + s['cluster_id']
+
+
 def _generate_now(view_id, trigger):
     """Generate one Now briefing through the evidence-first pipeline.
 
@@ -756,6 +781,7 @@ def _generate_now(view_id, trigger):
             view_id, everything, sources_payload, candidate_observed_at,
             _evidence_chat, _source_freshness, meta)
         briefing, sources_payload, meta = rolling_now.add_related(briefing, sources_payload, meta, related)
+    _restore_carried_events(sources_payload)
     meta["briefing_chars"] = len(briefing)
     if view_id == OFFICIAL_NOTICES_VIEW:
         # The agency's own announcements, listed beside the briefing and never part of it.

@@ -194,11 +194,15 @@ function _linkifyTemporalBadges(html, sources) {
       if (_safeCitationLink(src.event_url)) href = src.event_url;
       else if (_safeCitationLink(src.link)) href = src.link;
     }
+    // Say where the badge goes; the label itself still chooses the fallback tip.
+    const suffix = tone !== 'ongoing' || !href ? ''
+      : href.startsWith('/event/') ? ' · Event' : /^https?:/.test(href) ? ' · Source' : '';
+    const displayLabel = label + suffix;
     const tipAttr = _mdAttr(tip);
-    const aria = _mdAttr(`${label} — ${tip}`);
+    const aria = _mdAttr(`${displayLabel} — ${tip}`);
     const badge = href
-      ? `<a class="temporal-badge tb-${tone}" href="${_mdAttr(href)}"${href.startsWith('/') ? '' : ' target="_blank" rel="noopener"'} data-tip="${tipAttr}"${tipSeen} aria-label="${aria}">${label}</a>`
-      : `<span class="temporal-badge tb-${tone}" data-tip="${tipAttr}"${tipSeen}>${label}</span>`;
+      ? `<a class="temporal-badge tb-${tone}" href="${_mdAttr(href)}"${href.startsWith('/') ? '' : ' target="_blank" rel="noopener"'} data-tip="${tipAttr}"${tipSeen} aria-label="${aria}">${displayLabel}</a>`
+      : `<span class="temporal-badge tb-${tone}" data-tip="${tipAttr}"${tipSeen}>${displayLabel}</span>`;
     return '<li>' + inner.slice(0, bm.index) + badge + inner.slice(bm.index + bm[0].length) + '</li>';
   });
 }

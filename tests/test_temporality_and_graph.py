@@ -247,7 +247,10 @@ def test_ssr_renders_clickable_temporal_badge_with_event_url_and_tooltip():
     assert 'class="temporal-badge tb-ongoing"' in rendered
     assert 'href="/event/cl-ai-bill"' in rendered
     assert 'data-tip="Continuation of an event that began Dec 21, 2026' in rendered
-    assert "ONGOING · SINCE DEC 21</a>" in rendered
+    assert "ONGOING · SINCE DEC 21 · Event</a>" in rendered
+    external = _render_briefing_markdown(md, [dict(sources[0], event_url=sources[0]["link"])])
+    assert 'href="https://example.test/article"' in external
+    assert "ONGOING · SINCE DEC 21 · Source</a>" in external and "· Event</a>" not in external
 
 
 # ---------------------------------------------------------------------------

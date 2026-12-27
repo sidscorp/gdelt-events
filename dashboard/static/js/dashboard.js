@@ -716,7 +716,7 @@ function repaintZonedTimes() {
   document.querySelectorAll('[data-tip-seen]').forEach(node => {
     const tip = `Still in focus. Last coverage ${zonedStamp(new Date(node.getAttribute('data-tip-seen')))}.`;
     node.setAttribute('data-tip', tip);
-    node.setAttribute('aria-label', `ONGOING — ${tip}`);
+    node.setAttribute('aria-label', `${node.textContent || 'ONGOING'} — ${tip}`);
   });
 }
 // Include UTC offsets to distinguish the two local hours when clocks go back.

@@ -17,6 +17,23 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-27 — Candidate: ongoing badges say where they go, and plainer overview writing
+
+**What** — Ongoing badges end in "Event" or "Source". A carried story whose event page still exists
+links its badge there, while its citation stays on the publisher. The overview is asked for the
+documented outcome or pending decision in short sentences without stock implications. A cut-off or
+overlong publisher summary can give its first whole sentence, and dated overflow links carry one.
+**Why** — On development 14 of 87 carried stories had an existing event, yet every badge pointed to
+an outside page.
+**How it was verified** — Candidate only, not deployed: focused offline tests with synthetic data and
+a scripted model. No live generation and no browser check.
+**Files** — `dashboard/routes/api_briefing.py`, `dashboard/routes/pages.py`,
+`dashboard/static/js/markdown.js`, `dashboard/static/js/dashboard.js`, `dashboard/static/sw.js`,
+`dashboard/templates/index.html`, `dashboard/templates/methodology.html`,
+`dashboard/briefing_evidence.py`, `dashboard/rolling_now.py`, tests
+**Notes** — The event check happens when the edition is prepared, so an event pruned later can still
+404. The first-sentence rules are conservative English patterns.
+
 ## 2026-12-27 — Candidate: Integrated reader recovery
 
 **What** — Merges production's recovery fixes (`18ecab7`, documented at `c84454a`) into the reader

@@ -72,6 +72,11 @@ assert.ok(!shown('UTC', `${year}1226224600`, 'Dec 26, 22:46', { carried: false }
 assert.match(shown('America/New_York', `${year}0701023000`, 'Jul 1, 02:30'),
   /data-tip="Still in focus\. Last coverage Jun 30, 22:30 EDT\."[^>]*data-tip-seen=/);
 
+// The badge says where it goes.
+assert.match(shown('UTC', `${year}0701023000`, 'Jul 1, 02:30'), /aria-label="ONGOING · Source — [^>]*>ONGOING · Source<\/a>/);
+assert.match(shown('UTC', `${year}0701023000`, 'Jul 1, 02:30', { event_url: '/event/abc' }),
+  /href="\/event\/abc"[^>]*>ONGOING · Event<\/a>/);
+
 // Either select changes both, persists and resets the header's UTC peek.
 const chooser = load({ dashHeaderClockUtc: '1' });
 chooser.get('readingZone').value = 'Asia/Tokyo';

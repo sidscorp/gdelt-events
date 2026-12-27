@@ -230,6 +230,85 @@ def test_future_candidates_are_never_shortlisted():
     assert [c["url"] for c in articles.shortlist(cards, cards, NOW)] == ["https://c.test/3"]
 
 
+def carried_sources():
+    keep = {"carried": True, "link": "https://paper.test/a", "event_url": "https://paper.test/a"}
+    return [dict(keep, n=1, cluster_id="live"), dict(keep, n=2, cluster_id="pruned"),
+            dict(keep, n=3, cluster_id="live", carried=False), dict(keep, n=4, cluster_id="x';--"),
+            dict(keep, n=5, cluster_id=None)]
+
+
+def test_only_carried_stories_with_an_existing_event_get_it_back(tmp_path, monkeypatch):
+    path = str(tmp_path / "g.duckdb")
+    with duckdb.connect(path) as con:
+        con.execute("CREATE TABLE clusters(cluster_id VARCHAR)")
+        con.execute("INSERT INTO clusters VALUES ('live')")
+    monkeypatch.setattr(route, "get_db", lambda max_retries=1: duckdb.connect(path, read_only=True))
+    sources = carried_sources()
+    route._restore_carried_events(sources)
+    assert [s["event_url"] for s in sources] == ["/event/live"] + ["https://paper.test/a"] * 4
+    assert all(s["link"] == "https://paper.test/a" for s in sources)
+
+
+@pytest.mark.parametrize("database", [None, "broken"])
+def test_an_unavailable_event_lookup_keeps_the_publisher(monkeypatch, database):
+    def get_db(max_retries=1):
+        if database:
+            raise RuntimeError("locked")
+
+    monkeypatch.setattr(route, "get_db", get_db)
+    sources = carried_sources()
+    route._restore_carried_events(sources)
+    assert sources == carried_sources()
+
+
+def test_nothing_carried_means_no_lookup(monkeypatch):
+    monkeypatch.setattr(route, "get_db", lambda **k: pytest.fail("opened"))
+    route._restore_carried_events([{"cluster_id": "live", "event_url": "https://paper.test/a"}])
+
+
+FIRST = "The county board approved a $4 million repair plan for the bridge."
+
+
+@pytest.mark.parametrize("rest", [
+    " Work starts in March and will close two lanes for a year. " * 8, " Crews will then begin to...",
+    " Work starts in March and the contractor has not yet been cho",
+])
+def test_a_long_or_cut_off_summary_gives_its_first_whole_sentence(rest):
+    assert rn._short_description(FIRST + rest, "Bridge repairs") == FIRST
+
+
+def test_a_short_complete_summary_is_kept_whole():
+    whole = FIRST + " But the money is not yet released."
+    assert rn._short_description(whole, "Bridge repairs") == whole
+
+
+@pytest.mark.parametrize("text", [
+    FIRST + " However, the money is not yet released and may never be...",
+    FIRST + " But state officials must still sign off before anything is...",
+    "The bridge will be closed for the whole of next year starting soon. Officials said it depends on...",
+    "The plan was approved by the board after a long meeting with the U.S. Army Corps of Engine...",
+    "Repairs to the old river crossing were ordered this week by Dr. Alvarez and the...",
+    'The mayor called it "a disaster. Nobody should have to drive across that thing again...',
+    "The initial verified report was . Officials gave a longer account later in the...",
+    "Too short to stand alone. Then the report goes on and is cut...",
+    "A plan for the crossing was discussed... Officials then moved to other business and...",
+    "What will happen to the old river crossing now that funds ran out? Nobody is...",
+    "Bridge repairs approved by the county board on a narrow vote. Work starts in...",
+])
+def test_a_summary_that_cannot_stand_is_left_out(text):
+    assert rn._short_description(text, "Bridge repairs approved by the county board") == ""
+
+
+def test_dated_overflow_links_carry_a_summary_and_undated_ones_do_not():
+    prior = [record(n, hours=n / 10) for n in range(1, 8)]
+    prior[-1]["source"]["description"] = FIRST
+    page, _, _ = compose(prior, quiet=True, view="fda-agency")
+    assert f"Last coverage Dec 26, 19:18 UTC · {FIRST} [7]" in page
+    undated = source(1, title="Night bus route approved", description=FIRST, undated=True)
+    page, _, _ = compose([], quiet=True, sources=[undated], supporting_ids=[1])
+    assert "Publication date unverified [1]" in page and FIRST not in page
+
+
 # --- consecutive route runs --------------------------------------------------
 
 FERRY = "Ferry service resumes across the eastern strait"

@@ -76,14 +76,39 @@ def records(sources, payload):
             for r in now_integrity.published(sources, payload)]
 
 
+_FIRST_SENTENCE = re.compile(r"^(.{35,298}?[.!?])\s+(?=[A-Z])")
+_ABBREVIATION = re.compile(
+    r"(?:\b[A-Z]|\b(?:Dr|Mr|Mrs|Ms|St|Jr|Sr|Inc|Ltd|Co|Corp|vs|No|Gov|Sen|Rep|Gen|Prof|Lt|Col|Sgt|Capt|Rev|"
+    r"Jan|Feb|Mar|Apr|Aug|Sept|Sep|Oct|Nov|Dec)|\b(?:e\.g|i\.e|a\.m|p\.m))\.$")
+# A next sentence that qualifies or attributes the first one, which therefore cannot stand alone.
+_LEANS_ON = re.compile(
+    r"^(?:(?:But|However|Yet|Although|Though|Still|Nevertheless|That said|Only)\b"
+    r"|[^.!?]{0,60}\b(?:said|says|according to|claim(?:s|ed)|told|reported)\b)")
+
+
+def _opening_sentence(text):
+    """The first sentence of a longer or cut-off summary, only where it is whole by itself."""
+    match = _FIRST_SENTENCE.match(text)
+    if not match:
+        return ""
+    sentence, rest = match.group(1), text[match.end():]
+    if (len(sentence.split()) < 8 or sentence.endswith(("..", "?")) or "…" in sentence or "..." in sentence
+            or "\ufffd" in sentence or re.search(r"\s[.,;:!?]", sentence) or sentence[0].islower()
+            or sentence.count('"') % 2 or sentence.count("“") != sentence.count("”")
+            or _ABBREVIATION.search(sentence) or _LEANS_ON.match(rest)):
+        return ""
+    return sentence
+
+
 def _short_description(description, title):
     text = clean(description)
     words = lambda value: re.findall(r"\w+", value.casefold())  # noqa: E731
     head = words(clean(title))
-    if (not text or len(text) > 300 or text[-1] not in ".!?\"”" or text.endswith(("...", "…"))
-            or head and words(text)[:len(head)] == head):
+    if not text or head and words(text)[:len(head)] == head:
         return ""
-    return text
+    if len(text) <= 300 and text[-1] in ".!?\"”" and not text.endswith(("...", "…")):
+        return text
+    return _opening_sentence(text)
 
 
 def _external(url):
@@ -316,7 +341,8 @@ def _supporting(sources, meta, overflow, primary):
                               section=None, temporal_display=None, temporal_tooltip=None,
                               new_fact=None, change_url=None)
         outlet = clean(source.get("outlet"))
-        said = " · ".join(x for x in (outlet, note) if x)
+        summary = _short_description(source.get("description"), source.get("title")) if record else ""
+        said = " · ".join(x for x in (outlet, note, summary) if x)
         lines.append(f"- {headline} — {said} [{index + 1}]")
     return lines
 

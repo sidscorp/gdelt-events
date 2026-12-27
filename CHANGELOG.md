@@ -17,6 +17,23 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-27 — Candidate: failed Global candidate queries are not reported as an empty window
+
+**What** — When the Global window yields no cards and a source query failed, the error is now
+raised (briefings report `event_query_failed`, which prewarm retries) instead of returning an empty
+list. A missing clusters table is still tolerated, and partial results are still served. Prewarm
+gives a product still failing `db_busy` after its retry one more attempt.
+**Why** — Global Now warned `insufficient_articles`, while both candidate queries in
+`_global_window_events` discarded their exceptions. Nothing shows whether a query actually failed
+or the window was short; this stops a failure from looking like the latter.
+**How it was verified** — Candidate only, not deployed. `pytest -q tests/test_global_candidate_recovery.py tests/test_importance.py
+tests/test_prewarm_concurrency.py` on macOS with synthetic data: 33 passed; `git diff --check`
+passed. No model calls; not run on Windows.
+**Files** — `dashboard/articles.py`, `pipeline/prewarm_briefings.py`,
+`tests/test_global_candidate_recovery.py`
+**Notes** — The Global importance feed uses the same function, so a query failure with no other
+cards now errors there instead of returning an empty page.
+
 ## 2026-12-27 — Candidate: topic activity refresh waits out a DuckDB lock
 
 **What** — The topic activity refresh waits up to 15s on another process's DuckDB lock before

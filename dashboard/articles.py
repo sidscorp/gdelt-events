@@ -1260,7 +1260,6 @@ def _global_window_events(con, cutoff, en_only=True, end=None):
     if end is not None:
         return _global_day_events(con, cutoff, end, en_only=en_only)
     query_error = None
-    query_error = None
     cards = []
     try:
         rows = con.execute(

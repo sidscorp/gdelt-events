@@ -1578,3 +1578,17 @@ def test_a_single_trial_story_keeps_its_bullet_and_whole_title():
                              context_ids=[1])
     assert f"- **{TRIAL}** —" in briefing and "In earlier coverage" not in briefing
     assert description not in briefing
+
+
+@pytest.mark.parametrize("second", [
+    {"description": "The administration asked for a ruling that critics say would strip M"},
+    {"description": MILL[:-1] + "..."}, {"description": MILL[:-1] + "\u2026"},
+    {"description": MILL + " " + "More detail followed. " * 25}, {"title": "Paper mill closes " * 20},
+    {"description": MILL + ' [caption id="attachment_1"] Photo of the mill.'},
+    {"title": "State appeals ruling on Medicaid work requirements"},
+    {"description": "The state has challenged a judge's injunction protecting medically frail enrollees."},
+], ids=["cut off", "dots", "ellipsis", "long summary", "long title", "caption", "appeal headline",
+        "challenge summary"])
+def test_sources_that_could_be_read_backwards_are_never_sent(second):
+    text, calls, _ = desk(opening_sources(**second))
+    assert text == "" and not calls

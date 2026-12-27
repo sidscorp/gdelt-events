@@ -30,6 +30,11 @@ generation, so the prose and the check's judgement are unmeasured.
 `dashboard/rolling_now.py`, `dashboard/templates/methodology.html`, `tests/test_rolling_now.py`
 **Notes** — Off by default. Up to two extra model calls per quiet run when on. Current-news writing is
 unchanged.
+**Live first pass** — On development the model put related reporting first and added implications, and
+from a cut-off CMS summary it reversed a court ruling, which the second call accepted; CMS was
+regenerated with the feature off. The prompt now asks only for printed facts, non-related sources come
+first, and cut-off, overlong or captioned summaries and challenges to court rulings are never sent. These
+changes have not been run live, and the check cannot be relied on to catch a reversal. Keep it off.
 
 ## 2026-12-27 — Candidate: carried headlines are no longer cut off
 

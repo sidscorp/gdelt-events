@@ -2265,6 +2265,13 @@ def desk_opening(sources, meta, chat):
         if type(n) is not int or not title or not desc or len(desc.split()) < 8 or not s.get('outlet') \
                 or not isinstance(s.get('link'), str) or not s['link'] or s['link'] in links:
             continue
+        # A cut-off summary or a challenge to a ruling can be read backwards, and the check may agree.
+        if (len(desc) > 450 or len(title) > 300 or not desc.endswith(('.', '!', '.”', '."'))
+                or re.search(r'\.\.\.|…|[<>]|\[caption\b', title + ' ' + desc, re.I)
+                or re.search(r'\b(?:appeals?|appealed|appealing|challenges?|challenged|seeks to overturn)\b',
+                             title + ' ' + desc, re.I)
+                and re.search(r'\b(?:court|judge|ruling|decision|injunction)\b', title + ' ' + desc, re.I)):
+            continue
         links.add(s['link'])
         rows[n] = dict(title=title[:300], summary=desc[:450], outlet=str(s['outlet'])[:70],
                        related=bool(s.get('related')))

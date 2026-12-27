@@ -1009,7 +1009,10 @@ def test_every_refusal_says_why_without_repeating_the_reply(run):
 def test_earlier_links_carry_a_short_distinct_publisher_description(run):
     said = "The agency cleared it for adults after a review of [3] two studies."
     _, _, (briefing, _, _, _) = run([older("old", RULING, description=said)], earlier=[pick(1, RULING)])
+    # With nothing new, the summary opens the page and its entry keeps the date and citation.
+    # Removing the publisher's own bracketed number changed the text, so it is not quoted.
     assert "UTC · The agency cleared it for adults after a review of two studies. [1]" in briefing
+    assert "In earlier coverage" not in briefing
 
 
 def carried_line(title, outlet="Health Wire"):
@@ -1246,3 +1249,169 @@ def test_a_repeating_extra_link_is_dropped_from_the_page(field):
 def test_conflicting_headline_numbers_keep_both_links():
     first = report(LIVE[0][0].replace("after militia", "after 2 militia"), LIVE[0][1])
     assert not ni.redundant_link(first, report(LIVE[1][0].replace("after militia", "after 3 militia"), LIVE[1][1]))
+
+
+# --- a week of desk history ---------------------------------------------------
+
+def seed_history(path, entries):
+    """(age in hours, view, product, sources) rows in a real history table."""
+    with sqlite3.connect(path) as con:
+        con.execute("CREATE TABLE IF NOT EXISTS briefing_history (id INTEGER PRIMARY KEY, cache_key TEXT, "
+                    "view_id TEXT, hours INTEGER, generated_at TEXT, product TEXT, sources_json TEXT, "
+                    "briefing TEXT, article_count INTEGER)")
+        for hours, view, product, sources in entries:
+            at = (datetime.utcnow() - timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
+            con.execute("INSERT INTO briefing_history (cache_key, view_id, hours, generated_at, product, "
+                        "sources_json, briefing, article_count) VALUES ('seed',?,0,?,?,?,'seeded',0)",
+                        (view, at, product, sources if isinstance(sources, str) else json.dumps(sources)))
+
+
+def told(title, **extra):
+    return [dict({"title": title, "chosen": True, "link": "https://h.test/" + title[:12]}, **extra)]
+
+
+HARBOUR = "Harbour dredging contract awarded to the Seaway consortium"
+
+
+def test_history_is_this_desks_own_published_now_stories_of_the_past_week(run):
+    import briefing
+
+    seed_history(run.path, [
+        (25, "_all", "now", told("Kept one day old")), (144, "_all", "now", told("Kept six days old")),
+        (23, "_all", "now", told("Too fresh")), (192, "_all", "now", told("Too old")),
+        (30, "us", "now", told("Another desk")), (30, "_all", "daily", told("A daily recap")),
+        (30, "_all", "now", told("Carried", carried=True) + told("Supporting", supporting=True)
+         + told("Unchosen", chosen=False) + told("Undated", undated=True) + [None, "x", 3]),
+        (31, "_all", "now", "not json"),
+    ])
+    got = briefing.desk_history("", datetime.utcnow())
+    assert [r["title"] for r in got] == ["Kept one day old", "Kept six days old"]
+    assert [r["title"] for r in briefing.desk_history("us", datetime.utcnow())] == ["Another desk"]
+
+
+def test_matching_history_reaches_only_the_fact_stage(run):
+    # A cached edition that showed nothing: the history rows are not the baseline.
+    run.previous([])
+    seed_history(run.path, [(30, "_all", "now", told(HARBOUR) + told("Unrelated museum wing opens"))])
+    _, calls, (briefing, meta, sources, _) = run(
+        [story("d", HARBOUR)], picks(1), [fact(1)], writer(item(1, "Dredging contract awarded")))
+    assert "DESK HISTORY" in calls[1] and calls[1].count(HARBOUR) >= 2 and "museum wing" not in calls[1]
+    assert all("DESK HISTORY" not in c for c in (calls[0], calls[2])) and "museum" not in calls[2]
+    assert meta["desk_history_status"] == "ok" and meta["desk_history_count"] == 1
+    assert meta["delta_mode"] == "asof" and "What changed" not in briefing and "h.test" not in str(sources)
+
+
+def test_history_that_is_already_the_baseline_or_absent_adds_nothing(run):
+    run.previous([{"title": HARBOUR, "description": "Awarded.", "link": "https://h.test/base"}])
+    seed_history(run.path, [(30, "_all", "now", told(HARBOUR))])
+    _, calls, (_, meta, _, _) = run([story("d", HARBOUR)], picks(1), [fact(1)])
+    assert all("DESK HISTORY" not in c for c in calls) and meta["desk_history_count"] == 0
+
+
+def test_unreadable_history_never_fails_a_run(run, monkeypatch):
+    def broken(view_id, now):
+        raise sqlite3.OperationalError("locked")
+
+    monkeypatch.setattr(route, "desk_history", broken)
+    response, _, (_, meta, _, _) = run([story("d", HARBOUR)], picks(1), [fact(1)],
+                                       writer(item(1, "Dredging contract awarded")))
+    assert response.status_code == 200 and meta["desk_history_status"] == "unavailable"
+
+
+# --- five earlier, selected by headline ---------------------------------------
+
+def test_five_earlier_stories_can_be_chosen_by_their_headline(run):
+    titles = [RULING, CLOSURE, "Council approves a new night bus route downtown",
+              "Museum returns artefacts to the island community", "Library reopens after a long roof project",
+              "Harbour dredging contract awarded to local consortium"]
+    events = [older(f"k{n}", t) for n, t in enumerate(titles)]
+    reply = [{k: v for k, v in pick(n, t).items() if k != "quote"} | {"quote_field": "title"}
+             for n, t in enumerate(titles, 1)]
+    _, calls, (briefing, meta, _, _) = run(events, earlier=reply)
+    assert 'quote_field: "title"' in calls[0]
+    assert meta["earlier_ids"] == [1, 2, 3, 4, 5] and all(t in briefing for t in titles[:5])
+
+
+@pytest.mark.parametrize("item_", [
+    {"id": 9, "relevance": "direct", "salience": 4, "reach": "national", "quote_field": "title"},
+    {"id": 1, "relevance": "direct", "salience": 4, "reach": "national", "quote_field": "description"},
+    dict(pick(1, RULING, quote="Regulator approves a brand new pump today"), quote_field="title"),
+], ids=["unknown id", "other field", "invented quote kept"])
+def test_the_headline_selector_does_not_rescue_a_bad_reply(run, item_):
+    run([WEAK], picks(1), [fact(1)], writer(item(1, "Ferry resumes")))
+    _, _, (_, meta, _, _) = run([older("old", RULING)], earlier=[item_])
+    assert meta["earlier_ids"] == []
+
+
+# --- the quoted opening of a quiet page ---------------------------------------
+
+SAID = "Crews restored the crossing on Friday after eight days of repair work."
+ALSO_SAID = "The board said the second pier will be inspected again before the summer season."
+
+
+def quiet_page(*rows, **meta):
+    sources = [dict({"n": n, "chosen": True, "carried": True, "title": f"Head {n}", "outlet": "Wire",
+                     "description": SAID}, **row) for n, row in enumerate(rows, 1)]
+    lines = [f"- **Head {s['n']}** — [ONGOING] Dec 26, 18:00 UTC · {s['description']} [{s['n']}]" for s in sources]
+    page = "## G — Now\n\n**What matters now**\n\n" + "\n\n".join(lines) + "\n"
+    return page, rn.context_lead(page, sources, dict({"context_only": True}, **meta))
+
+
+def test_a_quiet_page_opens_on_its_sources_own_words():
+    _, page = quiet_page({}, {"description": SAID}, {"description": ALSO_SAID, "outlet": "Harbor News"})
+    lead = (f"In earlier coverage, Wire reported: “{SAID}” [1] Harbor News reported: “{ALSO_SAID}” [3]")
+    assert page.startswith(f"## G — Now\n\n{lead}\n\n**What matters now**")
+    assert "- **Head 1** — [ONGOING] Dec 26, 18:00 UTC [1]" in page
+    assert "- **Head 3** — [ONGOING] Dec 26, 18:00 UTC [3]" in page
+    assert page.count(ALSO_SAID) == 1 and f"· {SAID} [2]" in page
+
+
+@pytest.mark.parametrize("row", [
+    {"undated": True}, {"related": True, "carried": False}, {"carried": False, "chosen": False},
+    {"outlet": ""}, {"outlet": "<b>Wire</b>"}, {"title": "City appeals the court ruling on the bridge"},
+    {"description": "Too short to quote here."}, {"description": "Is the crossing really safe to use again now?"},
+    {"description": 'The mayor called it "a triumph" for the whole of the town.'},
+    {"description": "Crews restored the crossing on Friday after eight days of repair..."},
+    {"title": SAID.rstrip(".")},
+])
+def test_nothing_unsafe_is_quoted(row):
+    before, page = quiet_page(row)
+    assert page == before
+
+
+@pytest.mark.parametrize("meta", [
+    {"context_only": False}, {"fulltext_mode": True}, {"current_freshness_failed": True},
+])
+def test_current_full_text_and_failed_pages_get_no_quoted_opening(meta):
+    before, page = quiet_page({}, **meta)
+    assert page == before
+
+
+@pytest.mark.parametrize("description", [
+    "The docs reveal a far closer relationship than what was previously known.",
+    "The Senate added the requirement after an investigation into the VA claim errors.",
+    "Crews restored the crossing on Friday, raising fears about the second pier.",
+    "This decision ends eight days of repair work on the river crossing.",
+    "A new study finds the crossing was restored after eight days of repair work.",
+    "By Another Paper — Crews restored the crossing on Friday after eight days of repair work.",
+    "Crews restored the crossing [3] on Friday after eight days of repair work.",
+    "crews restored the crossing on Friday after eight days of repair work.",
+])
+def test_detached_speculative_or_altered_summaries_are_not_quoted(description):
+    before, page = quiet_page({"description": description})
+    assert page == before
+
+
+def test_the_outlets_own_byline_is_left_out_of_the_quotation():
+    _, page = quiet_page({"description": f"By Wire — {SAID}"})
+    assert f"In earlier coverage, Wire reported: “{SAID}” [1]" in page
+    assert "By Wire" not in page and "UTC [1]" in page
+
+
+def test_a_route_run_quotes_the_earlier_story_and_keeps_memory(run):
+    events = [older("old", RULING, description="The agency cleared it for adults after reviewing two "
+                                               "separate clinical studies.")]
+    _, _, (briefing, meta, sources, _) = run(events, earlier=[pick(1, RULING)])
+    assert "In earlier coverage, Wire reported: “The agency cleared it for adults" in briefing
+    assert briefing.count("clinical studies") == 1 and briefing.count("[1]") == 2
+    assert meta["recent_publications"] == [] and sources[0]["description"].endswith("studies.")

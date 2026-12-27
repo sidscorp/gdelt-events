@@ -31,7 +31,7 @@ MATTERS = "**What matters now**"
 CHANGED = "**What changed since the previous briefing**"
 FOCUS = "**Still in focus**"
 ALSO = "**Also worth reading**"
-MAX_EARLIER = 3
+MAX_EARLIER = 5
 
 
 _CHALLENGE = re.compile(r"\b(?:appeals|appealed|challenges|challenged|seeks to overturn)\b", re.I)
@@ -418,6 +418,71 @@ RELATED_NOTE = ("Reporting on the programs, people and decisions around this age
 # What kind of report it is, without saying the agency did anything.
 _TIER_LABELS = {"direct": "Agency reporting", "material": "Decisions and filings",
                 "consequential": "Impact and access"}
+
+
+# Openings that point at something the quote leaves behind, and stock speculation.
+_DETACHED = re.compile(
+    r"^(?:this|that|these|those|it|they|he|she|by|the docs|the documents|"
+    r"a new (?:study|report|project|research center))\b"
+    r"|\b(?:the requirement|raising (?:fears|questions|concerns)|highlighting the importance)\b", re.I)
+
+
+def _quotable(source):
+    """(entry text, quotation, outlet) where the publisher's summary can stand under its name."""
+    nothing = "", "", ""
+    raw = str(source.get("description") or "")
+    title, outlet = str(source.get("title") or ""), str(source.get("outlet") or "")
+    said = _short_description(raw, title)
+    name = clean(outlet)
+    if not name or len(name) > 60 or re.search(r"[<>\[\]*`_\"“”]", outlet):
+        return nothing
+    # The outlet's own byline is not part of what it reported; other wording is never altered.
+    quote = said.removeprefix(f"By {name} — ")
+    words = lambda value: re.findall(r"\w+", value.casefold())  # noqa: E731
+    if (not said or said not in " ".join(raw.split()) or _DETACHED.search(quote) or not quote[:1].isupper()
+            or "<" in raw or len(quote.split()) < 9 or not quote.endswith(".") or quote.endswith("...")
+            or re.search(r"[…<>\[\]*`_?\"“”]", quote) or words(quote) == words(title)
+            or _CHALLENGE.search(f"{title} {raw}") and _LEGAL.search(f"{title} {raw}")):
+        return nothing
+    return said, quote, name
+
+
+def context_lead(briefing, sources, meta):
+    """Open a page with no new reporting on what its earlier sources said, in their own words.
+
+    Extracted and attributed, never generated. Related reporting stays in its own section.
+    """
+    if (not (meta.get("quiet") or meta.get("context_only")) or meta.get("fulltext_mode")
+            or meta.get("current_freshness_failed")):
+        return briefing
+    lines = briefing.split("\n")
+    offers = []
+    for source in sources:
+        if source.get("undated") or source.get("related"):
+            continue
+        kind = 0 if source.get("carried") and source.get("chosen") else 1 if source.get("earlier") else None
+        said, quote, outlet = _quotable(source) if kind is not None else ("", "", "")
+        if not said:
+            continue
+        suffix = f" · {said} [{source.get('n')}]"
+        at = next((i for i, line in enumerate(lines) if line.startswith("- ") and line.endswith(suffix)), None)
+        if at is not None:
+            offers.append((kind, at, quote, outlet, source.get("n"), suffix))
+    sentences, used = [], set()
+    for _kind, at, said, outlet, number, suffix in sorted(offers):
+        if len(sentences) == 2:
+            break
+        if said.casefold() in used:
+            continue
+        used.add(said.casefold())
+        opening = f"{outlet} reported" if sentences else f"In earlier coverage, {outlet} reported"
+        sentences.append(f"{opening}: “{said}” [{number}]")
+        lines[at] = lines[at][:-len(suffix)] + f" [{number}]"
+    first = next((i for i, line in enumerate(lines) if line.startswith("**")), None)
+    if not sentences or first is None:
+        return briefing
+    lines[first:first] = [" ".join(sentences), ""]
+    return "\n".join(lines)
 
 
 def add_related(briefing, sources, meta, items):

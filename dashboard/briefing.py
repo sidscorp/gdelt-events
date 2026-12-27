@@ -1547,6 +1547,30 @@ def read_briefing_cache(cache_key):
     return row["briefing"], row["article_count"], row["generated_at"], sources, meta
 
 
+def desk_history(view_id, now):
+    """Headlines this desk itself briefed 24 hours to 7 days ago, newest first. Errors propagate."""
+    from models import get_user_db
+    con = get_user_db()
+    try:
+        rows = con.execute(
+            "SELECT h.generated_at, json_extract(s.value,'$.title') AS title, "
+            "json_extract(s.value,'$.cluster_id') AS cluster_id, json_extract(s.value,'$.link') AS link "
+            "FROM (SELECT generated_at, sources_json FROM briefing_history WHERE product='now' AND view_id=? "
+            "AND hours=0 AND generated_at>=? AND generated_at<? ORDER BY generated_at DESC,id DESC LIMIT 64) h, "
+            "json_each(CASE WHEN json_valid(h.sources_json) THEN h.sources_json ELSE '[]' END) s "
+            "WHERE s.type='object' AND json_extract(s.value,'$.chosen')=1 "
+            "AND NOT coalesce(json_extract(s.value,'$.carried'),0) "
+            "AND NOT coalesce(json_extract(s.value,'$.undated'),0) "
+            "AND NOT coalesce(json_extract(s.value,'$.supporting'),0) "
+            "ORDER BY h.generated_at DESC, s.key LIMIT 320",
+            (view_id or '_all', (now - timedelta(days=7)).strftime('%Y-%m-%d %H:%M:%S'),
+             (now - timedelta(days=1)).strftime('%Y-%m-%d %H:%M:%S')),
+        ).fetchall()
+        return [{"generated_at": r[0], "title": r[1], "cluster_id": r[2], "link": r[3]} for r in rows]
+    finally:
+        con.close()
+
+
 def previous_now(view_id):
     """The previous successful Now generation for this view, or None.
 

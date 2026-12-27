@@ -35,6 +35,7 @@ from db import get_db
 from pipeline.prewarm_briefings import CADENCE_HOURS, fresh_s, next_run_at, now_ttl_s, prewarm_due
 from briefing import (
     NOW_EARLIER_LIMIT,
+    desk_history,
     BRIEFING_MODEL,
     _build_daily_prompt, _chat, _daily_fulltext,
     _fetch_daily_events, _fetch_now_events, _ts_dt,
@@ -610,12 +611,22 @@ def _generate_now(view_id, trigger):
         candidate_observed_at - timedelta(hours=extended), len(windowed) + 1)
 
     t0 = _time.time()
+    # Clues to what this desk covered before this week's baseline; never evidence, never required.
+    archive = []
+    history_status = 'skipped'
+    if windowed and not fulltext:
+        try:
+            archive = desk_history(view_id, candidate_observed_at)
+            history_status = 'ok'
+        except Exception:
+            history_status = 'unavailable'
+            log.warning('Optional desk history unavailable', exc_info=True)
     try:
         result = briefing_evidence.generate(
             windowed, view_name, view_desc, hours, previous_titles, previous_at,
             chat=_evidence_chat, freshness=_source_freshness,
             now=candidate_observed_at, prior_items=prior_items + history + on_page,
-            decisions=decisions, excerpt=_source_excerpt)
+            decisions=decisions, excerpt=_source_excerpt, archive=archive)
     except briefing_evidence.PipelineError as exc:
         raise BriefingGenerationError("now_pipeline", str(exc)) from exc
     except BriefingGenerationError:
@@ -710,6 +721,8 @@ def _generate_now(view_id, trigger):
         "change_rejections": pmeta.get("change_rejections") or [],
         "selection_reused": bool(pmeta.get("selection_reused")),
         "source_depth": pmeta.get("source_depth"),
+        "desk_history_status": history_status,
+        "desk_history_count": pmeta.get("desk_history_count", 0),
         "selection_review": pmeta.get("selection_review"),
         "impact_review": pmeta.get("impact_review"),
         "gate_rejections": pmeta.get("gate_rejections") or [],
@@ -802,6 +815,7 @@ def _generate_now(view_id, trigger):
         body = body.replace('**What matters now**', '**Still in focus**', 1)
         briefing = (header + '\n\nWe could not verify the dates of the latest reports. The coverage below is '
                              'background, not a new development.\n\n' + body.lstrip())
+    briefing = rolling_now.context_lead(briefing, sources_payload, meta)
     _restore_carried_events(sources_payload)
     meta["briefing_chars"] = len(briefing)
     if view_id == OFFICIAL_NOTICES_VIEW:

@@ -17,6 +17,21 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-27 — Candidate: more coverage, a quoted opening on quiet pages and a week of desk context
+
+**What** — Related reporting lists up to 6 and earlier coverage up to 5. The earlier editor may select
+a headline as its quote. Pages with no new reporting can open with up to two attributed publisher
+summaries moved up from their own entries. The fact stage sees up to 6 matching headlines this desk
+briefed 1–7 days ago.
+**Why** — Pages showed little, quiet desks opened on a status line, and nothing beyond the last
+briefing told the fact stage what the desk had already covered.
+**How it was verified** — Candidate only, not deployed: focused offline tests with a temporary SQLite
+history and a scripted model. No live generation.
+**Files** — `dashboard/briefing.py`, `dashboard/briefing_evidence.py`, `dashboard/rolling_now.py`,
+`dashboard/routes/api_briefing.py`, `dashboard/templates/methodology.html`, tests
+**Notes** — History is never cited, numbered or used as a baseline, and a failed read is recorded and
+ignored. Full-text mode gets neither history nor the quoted opening.
+
 ## 2026-12-27 — Candidate: undatable current reports fall back to dated background
 
 **What** — When every selected report fails the source date check but dated earlier or related

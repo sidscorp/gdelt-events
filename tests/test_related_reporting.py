@@ -424,3 +424,12 @@ def test_only_dated_related_reporting_can_stand_for_undatable_news(run, monkeypa
     assert COVERAGE in briefing and "payment rule" not in briefing and "could not verify the dates" in briefing
     assert "No significant" not in briefing and meta["related_review"]["considered"] == 1
     assert [s["link"] for s in sources if s.get("chosen") or s.get("supporting")] == ["https://site.test/cover"]
+
+
+def test_up_to_six_related_reports_with_the_outlet_limit_unchanged(run, monkeypatch):
+    topics = ["premiums", "enrolment", "hospitals", "nursing homes", "drug prices", "dental care",
+              "home visits", "appeals", "rural clinics", "paperwork"]
+    events = [related_story(f"k{n}", f"Medicaid {t} shift leaves county families adjusting", hours=30 + n,
+                            outlet=f"Outlet {n}") for n, t in enumerate(topics)]
+    _, _, row = cms(run, events, list(range(1, 9)))
+    assert len(row[1]["related_review"]["accepted"]) == 6 and row[1]["related"] == 6

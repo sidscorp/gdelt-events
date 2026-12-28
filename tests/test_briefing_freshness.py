@@ -280,6 +280,20 @@ def test_expired_combo_without_a_recent_attempt_says_overdue(users_db, client):
     assert "any moment" not in html
 
 
+@pytest.mark.parametrize("product", ["now", None], ids=["now", "window"])
+def test_a_cached_page_behind_a_locked_database_reads_as_delayed(product):
+    generated = _utc(timedelta(hours=-5))
+    state = {"generatedAt": generated, "ttlS": 3600, "articleCount": 4,
+             "attempt": {"lastAttemptAt": _utc(timedelta(minutes=-4)),
+                         "lastAttemptOutcome": "failed:db_busy"}}
+    if product:
+        state["product"] = product
+    html, = render([state])
+    assert "Scheduled update delayed \u00b7 Showing the last saved briefing" in html
+    assert (f"Generated {_local_clock(generated)}" if product else "Updated 5h ago") in html
+    assert "db_busy" not in html and "failed" not in html and "Generating" not in html
+
+
 def test_the_string_any_moment_is_unreachable_at_any_age():
     """Sweep every window across the band the old code lied in (issue #71)."""
     now = datetime.utcnow()

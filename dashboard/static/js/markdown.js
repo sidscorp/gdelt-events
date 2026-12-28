@@ -399,6 +399,9 @@ function _freshnessAttempt(data) {
 // actually succeeded. Past the TTL the bar now says how old the text is and why
 // it has not moved — the next scheduled run while fresh, or the failure while
 // overdue. "any moment" is gone, not special-cased.
+// A locked database is the scheduler's problem, not something the reader can act on.
+const _BF_DELAYED = 'Scheduled update delayed · Showing the last saved briefing';
+
 function updateFreshnessBar() {
   if (!_freshnessData) return;
   if (_freshnessData.product === 'now') return updateNowFreshnessBar();
@@ -424,7 +427,9 @@ function updateFreshnessBar() {
       && lastAt && lastAt.getTime() >= dueAt;
     el.className = 'briefing-freshness bf-stale';
     let html = '<span class="bf-elapsed">Updated ' + age + ' ago</span>';
-    if (failedSinceDue) {
+    if (failedSinceDue && outcome === 'failed:db_busy') {
+      html += sep + '<span class="bf-next">' + _BF_DELAYED + '</span>';
+    } else if (failedSinceDue) {
       const code = outcome.slice('failed:'.length) || 'unknown';
       const agoS = Math.max(1, Math.floor((Date.now() - lastAt.getTime()) / 1000));
       html += sep + '<span class="bf-next">last attempt ' + _bfAge(agoS) +
@@ -522,7 +527,9 @@ function updateNowFreshnessBar() {
     const lastAt = _bfTime(a.lastAttemptAt);
     const outcome = String(a.lastAttemptOutcome || '');
     el.className = 'briefing-freshness bf-stale';
-    if (outcome.indexOf('failed:') === 0 && lastAt) {
+    if (outcome === 'failed:db_busy' && lastAt) {
+      html += sep + '<span class="bf-next">' + _BF_DELAYED + '</span>';
+    } else if (outcome.indexOf('failed:') === 0 && lastAt) {
       const agoS = Math.max(1, Math.floor((Date.now() - lastAt.getTime()) / 1000));
       html += sep + '<span class="bf-next">last attempt ' + _bfAge(agoS)
         + ' ago failed (' + (outcome.slice(7) || 'unknown') + ')</span>';

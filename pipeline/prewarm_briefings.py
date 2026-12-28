@@ -433,7 +433,9 @@ def run_products(tasks, *, workers=None, stagger=STAGGER_S, busy_retries=1,
     would pick it up anyway. The same deferral covers RETRYABLE_FAILURES, which
     also clear on their own within seconds. With the default ``busy_retries=1``,
     a task still failing db_busy after that retry gets one more: no model call
-    was made, so it costs nothing to ask again.
+    was made, so it costs nothing to ask again. Global Now does not wait for the
+    queue on its first db_busy: the same worker asks again after the short wait,
+    once per run, and that replaces one of its two deferred retries.
     """
     cap = regen_cap()
     workers = max(1, min(int(workers), cap)) if workers else cap
@@ -449,7 +451,18 @@ def run_products(tasks, *, workers=None, stagger=STAGGER_S, busy_retries=1,
             state["in_flight"] += 1
             state["max"] = max(state["max"], state["in_flight"])
         try:
-            return fn()
+            out = fn()
+            if (key == 'now:global' and busy_retries == 1 and out.status == 'fail'
+                    and out.reason == 'db_busy'):
+                with guard:
+                    if state.get('global_fast_retry'):
+                        return out
+                    state['global_fast_retry'] = True
+                log(format_outcome(out))
+                if busy_retry_wait:
+                    time.sleep(busy_retry_wait)
+                return fn()
+            return out
         finally:
             with guard:
                 state["in_flight"] -= 1
@@ -470,8 +483,12 @@ def run_products(tasks, *, workers=None, stagger=STAGGER_S, busy_retries=1,
                 log(format_outcome(out))
                 report.attempts += 1
                 report.outcomes[out.key] = out
-                if out.status == "busy" or (out.status == "fail"
-                                            and out.reason in RETRYABLE_FAILURES):
+                retryable = out.status == "busy" or (out.status == "fail"
+                                                     and out.reason in RETRYABLE_FAILURES)
+                if key == 'now:global' and state.get('global_fast_retry'):
+                    # The fast retry used one of its attempts.
+                    retryable = tries == 0 and out.status == "fail" and out.reason == 'db_busy'
+                if retryable:
                     deferred.append((key, fn))
             if tries >= busy_retries:
                 if tries != 1 or busy_retries != 1:
@@ -484,6 +501,9 @@ def run_products(tasks, *, workers=None, stagger=STAGGER_S, busy_retries=1,
             pending = deferred
             if busy_retry_wait:
                 time.sleep(busy_retry_wait)
+    if state.get('global_fast_retry'):
+        report.attempts += 1
+        report.retried += 1
     report.elapsed = time.time() - t_start
     report.max_in_flight = state["max"]
     return report

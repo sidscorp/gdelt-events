@@ -155,3 +155,48 @@ def test_attempts_are_capped(monkeypatch, results, expected):
 def test_zero_retries_is_honoured(monkeypatch):
     report, calls = run(monkeypatch, DB_BUSY, busy_retries=0)
     assert (calls, report.retried) == (1, 0)
+
+
+def ordered(monkeypatch, *results, **kwargs):
+    """Global Now ahead of another product on one worker; the order they were asked in."""
+    monkeypatch.setattr(pw, "regen_cap", lambda: 1)
+    order = []
+
+    def task(key, replies):
+        def fn():
+            status, reason = replies[min(order.count(key), len(replies) - 1)]
+            order.append(key)
+            return pw.Outcome(key, status, reason)
+        return key, fn
+
+    report = pw.run_products([task("now:global", results), task("now:us", [("ok", "")])], workers=1,
+                             stagger=0, busy_retry_wait=0, log=lambda line: None, **kwargs)
+    return report, order
+
+
+def test_global_now_is_asked_again_before_the_next_product(monkeypatch):
+    report, order = ordered(monkeypatch, DB_BUSY, ("ok", ""))
+    assert order == ["now:global", "now:global", "now:us"]
+    assert (report.attempts, report.retried, report.outcomes["now:global"].status) == (3, 1, "ok")
+
+
+@pytest.mark.parametrize("results,asked", [
+    ([DB_BUSY], 3),
+    ([DB_BUSY, DB_BUSY, ("ok", "")], 3),
+    ([DB_BUSY, ("busy", "busy")], 2),
+    ([DB_BUSY, ("fail", "event_query_failed")], 2),
+    ([("busy", "busy"), DB_BUSY], 3),
+    ([("fail", "event_query_failed"), DB_BUSY], 3),
+    ([("busy", "busy")], 2),
+    ([("fail", "event_query_failed")], 2),
+    ([("fail", "provider")], 1),
+])
+def test_the_fast_retry_adds_no_attempts(monkeypatch, results, asked):
+    report, order = ordered(monkeypatch, *results)
+    assert order.count("now:global") == asked and order.count("now:us") == 1
+    assert (report.attempts, report.retried) == (asked + 1, asked - 1)
+
+
+def test_disabled_retries_disable_the_fast_one(monkeypatch):
+    report, order = ordered(monkeypatch, DB_BUSY, busy_retries=0)
+    assert order == ["now:global", "now:us"] and (report.attempts, report.retried) == (2, 0)

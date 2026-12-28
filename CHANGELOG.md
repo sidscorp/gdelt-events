@@ -17,6 +17,19 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-28 — Candidate: retry Global Now before the queue drains
+
+**What** — On a database lock, give Global Now its first scheduled retry after
+the usual minute on the same worker. Keep the attempt cap. Identify the saved
+edition in both reader freshness bars instead of exposing the lock code.
+**Why** — The 09:00 EST Global Now update hit a writer. The cached edition
+remained readable, but the retry waited about 22 minutes for unrelated desks.
+**How it was verified** — 54 recovery, concurrency and freshness tests including
+ordering, persistent failures and both rendered notices. JavaScript syntax checks.
+**Files** — `pipeline/prewarm_briefings.py`, `dashboard/static/js/markdown.js`,
+`dashboard/templates/index.html`, `dashboard/static/sw.js` and focused tests.
+**Notes** — Separate from the social release. No reader-triggered model calls.
+
 ## 2026-12-28 — Candidate: reliable discovery, source context and Bluesky measurement
 
 **What** — Stage small sets before joining the tag archive, retry transient database

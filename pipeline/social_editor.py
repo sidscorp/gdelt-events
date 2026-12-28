@@ -1,7 +1,10 @@
 """Bluesky copy desk. Never allow model output to choose a link or an account."""
 
+import json
 import logging
 import re
+import unicodedata
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 import duckdb
@@ -12,6 +15,45 @@ VERIFY = (
     "dates, scope, units and denominators. A proposal is not a decision. Reject missing caveats, "
     "reversed claims, incomplete sentences, unsupported motives and repetitive filler. "
 )
+# Function words of other languages; "die" and "per" are left out as ordinary English.
+_FOREIGN = frozenset(
+    "el la los las les der das und une des del de pour que pas het een il dhe një nga të për në "
+    "por para una con dans avec auf ist nicht gli della nel është".split())
+_ENGLISH = frozenset(
+    "the a an to in by of on as from for with and after at is are says plans over has was will into "
+    "about how more new out under against".split())
+_NOT_ENGLISH = frozenset(
+    "la el les le und der die des los las une del pour que pas en et un aus den im se il nga dhe per".split())
+_STOPWORDS = frozenset(
+    "the and for with from that this these those after before over into about will has have had was "
+    "were are says said its his her their more new how than but not out who what when where amid "
+    "under against could would may might been being also off all can one two".split())
+_ABBREVIATION = re.compile(
+    r"(?i)(?:\b[A-Z]\.|\b(?:Dr|Mrs?|Ms|Prof|No|Sen|Gov|Rep|St|Gen|Lt|Col|Sgt|Capt|Rev|Jr|Sr|Inc|Co|Corp|"
+    r"Ltd|vs|Jan|Feb|Aug|Sept?|Oct|Nov|Dec|Mt|Ft)\.)$")
+# Openings that lean on something the quote leaves behind.
+_DEPENDENT = re.compile(
+    r"(?i)^[“\"]?(?:(?:they|it|its|she|he|his|her|their|this|these|that|those|such|but|and|or|so|yet|also|"
+    r"however|meanwhile|instead|still|then)\b|the (?:move|decision|announcement|news|change)\b|"
+    r"(?:if|when|after|before|although|though|while|as|once|since|because|according to|asked|speaking|"
+    r"in|for|under)\b[^.!?]{0,60}?\b(?:he|she|it|they|him|her|them)\b)")
+# Page furniture, captions, bylines, teasers and sales copy.
+_BOILERPLATE = re.compile(
+    r"(?i)^(?:by\s|photo|image|caption|credit|source\b|serial no|a multilingual|read\b|click\b|subscribe\b|"
+    r"sign up\b|follow\b|watch\b|listen\b|check out\b|join\b|here(?:'s|’s| is| are)?\b|find out\b|learn\b|"
+    r"in this\b|what you\b|a look\b|we\b)|\b(?:file photo|photo:|photo by|image credit|courtesy of|"
+    r"all rights reserved|click here|subscribe|sign up|newsletter|download (?:our|the) app|follow us|"
+    r"read more)\b|[\[\]<>@#|]")
+_PROMOTION = re.compile(
+    r"(?i)^(?:sponsored|press release|advertorial)\b|\b(?:best deals?|promo codes?|coupons?|giveaway|"
+    r"buy now|shop now|on sale|limited time|discover new care options)\b|\d+% off\b")
+# A subject the sentence does not name, a chatty opener or sales talk.
+_VAGUE = re.compile(
+    r"(?i)^The (?:tools|company|agency|group|report|proposal|bill|plan|incident)\b|"
+    r"nothing short of a miracle|^well\b")
+# "2021 is drawing to a close": an article from that year, however recently it was crawled.
+_YEAR_END = re.compile(r"(?i)\b((?:19|20)\d{2}) (?:is looking to|is coming to|is drawing to) (?:go out|a close)\b")
+_OUTLET_CHROME = re.compile(r"(?i)\s[-–—|]\s|[:|]|\b(?:plays|free|best|legends|home of|your)\b|gdeltmonitor")
 
 
 def event_prompt(sources, title_limit, limit):
@@ -95,61 +137,172 @@ def supported_numbers(copy, source_text):
     return _numbers(copy) <= _numbers(evidence)
 
 
+def _squash(text):
+    if not isinstance(text, str):
+        return ""
+    return " ".join((text or "").split())
+
+
+def _event_id(pick):
+    parts = urlsplit(pick["url"])
+    match = re.fullmatch(r"/event/([A-Za-z0-9_-]+)", parts.path)
+    return match[1] if pick["is_event"] and match and parts.hostname == "gdeltmonitor.com" else None
+
+
+def _member(members_json, title):
+    """The member that published exactly this headline, never a sibling's report."""
+    try:
+        members = [m for m in json.loads(members_json or "[]")
+                   if isinstance(m, dict) and _squash(m.get("title")) == title]
+    except (TypeError, ValueError):
+        return None
+    return next((m for m in members if m.get("desc")), members[0] if members else None)
+
+
 def with_evidence(picks, db):
     """Match the original URL and title, never a related story or a rewritten headline."""
-    urls = [p["url"] for p in picks if not p["is_event"]]
-    if not urls or not db.is_file():
+    # Picks cached with their excerpt need no database, which may be locked by a writer.
+    missing = [p for p in picks if not p.get("excerpt")]
+    urls = [p["url"] for p in missing if not p["is_event"]]
+    ids = [i for i in map(_event_id, missing) if i]
+    if not (urls or ids) or not db.is_file():
         return picks
     try:
         with duckdb.connect(str(db), read_only=True) as con:
             rows = con.execute("""
                 SELECT url, title, description FROM gal_recent
-                WHERE url IN (SELECT unnest(?)) AND description IS NOT NULL
+                WHERE url IN (SELECT unnest(?)) AND description IS NOT NULL AND language='en'
                 ORDER BY crawled_at
-            """, [urls]).fetchall()
+            """, [urls]).fetchall() if urls else []
+            clusters = dict(con.execute(
+                "SELECT cluster_id, members_json FROM clusters WHERE cluster_id IN (SELECT unnest(?))",
+                [ids]).fetchall()) if ids else {}
     except duckdb.Error:
-        LOG.info("Radar descriptions unavailable; skipping unsourced picks")
+        LOG.info("Radar descriptions unavailable; using headlines only")
         return picks
-    excerpts = {(url, title): description for url, title, description in rows}
-    return [dict(p, excerpt=excerpts.get((p["url"], p.get("original_title")), "")) for p in picks]
+    excerpts = {(url, _squash(title)): description for url, title, description in rows}
+    enriched = []
+    for pick in picks:
+        title = _squash(pick.get("original_title"))
+        if pick.get("excerpt"):
+            pass
+        elif pick["is_event"]:
+            member = _member(clusters.get(_event_id(pick)), title) if title else None
+            if member:
+                pick = dict(pick, excerpt=member.get("desc") or "", outlet=member.get("outlet") or "",
+                            domain=member.get("domain") or "")
+            else:
+                pick = dict(pick, excerpt="")
+        else:
+            pick = dict(pick, excerpt=excerpts.get((pick["url"], title), ""))
+        enriched.append(pick)
+    return enriched
 
 
-def _lead(text):
-    """Only a complete, self-contained opening sentence, never a clipped snippet."""
-    text = " ".join(text.split())
-    match = re.match(r'^(.+?[.!?][”"]?)(?=\s+(?:[A-Z“"\[|]|[.]{3})|$)', text)
-    if not match:
-        return ""
-    lead = match[1]
-    if (not complete(lead) or not 45 <= len(lead) <= 215
-            or re.search(r"(?i)(?:\b[A-Z]\.|\b(?:Dr|Mrs?|Ms|Prof|No|Sen|Gov|Rep|St)\.)$|"
-                         r"^but\b|^and\b|^a multilingual|^read more|^serial no|[\[\]<>@#]", lead)):
-        return ""
-    return lead
+def _markers(text, vocabulary):
+    """Words of another language; one that is plainly part of a name does not count."""
+    tokens = re.findall(r"[^\W\d_]+", text)
+    found = {t.lower() for t in tokens if t.lower() in vocabulary}
+    if len(found) != 1:
+        return found
+    # "LA firefighters" and "De Jong" are names; "El gobierno" is not.
+    named = all((len(t) > 1 and t.isupper()) or (t[0].isupper() and after[:1].isupper())
+                for t, after in zip(tokens, tokens[1:] + [""]) if t.lower() in found)
+    return set() if named else found
+
+
+def _english(text):
+    words = set(re.findall(r"[a-z]+", text.lower()))
+    return bool(words & _ENGLISH) or (
+        text.isascii() and len(words) >= 4 and not _markers(text, _NOT_ENGLISH))
+
+
+def _foreign(text):
+    """Clearly another script or language, whatever stray English-looking words it holds."""
+    if sum(c.isalpha() and not unicodedata.name(c, "").startswith("LATIN") for c in text) >= 3:
+        return True
+    words = set(re.findall(r"[^\W\d_]+", text.lower()))
+    foreign = len(_markers(text, _FOREIGN))
+    english = len(words & {"the", "to", "of", "for", "with", "and", "after", "is", "are", "from", "by",
+                           "has", "was", "will", "says", "over", "into", "about", "new"})
+    return foreign > english and (not english or foreign >= 2)
 
 
 def _words(text):
-    return set(re.findall(r"\b\w{4,}\b", text.lower()))
+    """Substantive words, with plurals folded."""
+    return {w.removesuffix("s") for w in re.findall(r"\b\w{3,}\b", text.lower()) if w not in _STOPWORDS}
+
+
+def _sentences(text):
+    """Sentences exactly as written; a full stop after an abbreviation does not end one."""
+    found = []
+    for piece in re.split(r'(?:(?<=[.!?])|(?<=[.!?][”"]))\s+(?=[A-Z“"\[|(.])', _squash(text)):
+        if found and _ABBREVIATION.search(found[-1]):
+            found[-1] += " " + piece
+        else:
+            found.append(piece)
+    return found
+
+
+def _leads(excerpt, title):
+    """Quotable sentences among the first two, in order; never clipped or rewritten."""
+    text = _squash(excerpt).removeprefix("(The Center Square) - ")
+    headline = " ".join(re.findall(r"\w+", title.lower()))
+    leads = []
+    for sentence in _sentences(text)[:2]:
+        if (complete(sentence) and 45 <= len(sentence) <= 215
+                and not sentence[0].islower()
+                and not sentence.count('"') % 2 and sentence.count("“") == sentence.count("”")
+                and not _ABBREVIATION.search(sentence) and not _DEPENDENT.search(sentence)
+                and not _BOILERPLATE.search(sentence) and not _PROMOTION.search(sentence)
+                and not _VAGUE.search(sentence)
+                and _english(sentence) and not _foreign(sentence)
+                and len(_words(title) & _words(sentence)) >= 2
+                and f" {headline} " not in f" {' '.join(re.findall(r'\w+', sentence.lower()))} "):
+            leads.append(sentence)
+    return leads
+
+
+def _source_name(pick):
+    """A plain outlet name, else the reporting site's host; never this site's."""
+    outlet = _squash(pick.get("outlet"))
+    if (outlet and len(outlet) <= 40 and len(outlet.split()) <= 5 and not _OUTLET_CHROME.search(outlet)
+            and not _foreign(outlet)):
+        return outlet
+    for host in (urlsplit(pick["url"]).hostname, pick.get("domain")):
+        host = (host or "").removeprefix("www.")
+        if host and host != "gdeltmonitor.com":
+            return host
+    return ""
 
 
 def curate(picks):
     """Reorder the existing desk selections, never generate new claims to fill slots."""
     eligible = []
     for pick in picks:
-        title = " ".join((pick.get("original_title") or "").split()).split(" | ")[0].strip()
-        if not title or re.search(r"…|\.\.\.|https?://|[\[\]<>]", title, re.I):
+        title = _squash(pick.get("original_title")).split(" | ")[0].strip()
+        if pick.get("outlet"):
+            title = title.removesuffix(f" - {_squash(pick['outlet'])}")
+        title = re.sub(r"(?i)\s+[—–-]\s+Breaking News$", "", title)
+        excerpt = pick.get("excerpt") or ""
+        ended = _YEAR_END.search(excerpt)
+        if ended and int(ended[1]) < datetime.now(timezone.utc).year:
             continue
-        quote = _lead(pick.get("excerpt") or "")
-        if quote and len(_words(title) & _words(quote)) < 2:
-            quote = ""
-        source = pick.get("outlet") or urlsplit(pick["url"]).hostname.removeprefix("www.")
-        body = f"“{quote}”" if quote else f"{source} reports:\n\n“{title}”"
-        draft = dict(pick, hook=title, body=body, quoted_lead=bool(quote))
-        try:
-            reply_text(draft, 18, 18)
-        except ValueError:
+        if (not title or re.search(r"…|\.\.\.|https?://|[\[\]<>]", title, re.I) or _PROMOTION.search(title)
+                or _foreign(title) or not (_english(title) or _english(excerpt) and not _foreign(excerpt))):
             continue
-        eligible.append(draft)
+        source = _source_name(pick)
+        bodies = [(f"“{quote}”", True) for quote in _leads(excerpt, title)]
+        if source:
+            bodies.append((f"{source} reports:\n\n“{title}”", False))
+        for body, quoted in bodies:
+            draft = dict(pick, hook=title, body=body, quoted_lead=quoted, outlet=source)
+            try:
+                reply_text(draft, 18, 18)
+            except ValueError:
+                continue
+            eligible.append(draft)
+            break
     # Prefer items where opening the thread actually adds information.
     eligible.sort(key=lambda p: not p["quoted_lead"])
     lead, rest, beats = [], [], set()

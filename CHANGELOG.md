@@ -17,6 +17,23 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-28 — Candidate: reliable discovery, source context and Bluesky measurement
+
+**What** — Stage small sets before joining the tag archive, retry transient database
+opens, and retain the existing memory limit and publishing cadence. Cache original
+Radar excerpts privately. Separate tagged request types and sample public post counts.
+**Why** — Discovery ran out of memory while scheduled publication still worked.
+An apparent traffic surge included hundreds of repeated HEAD/GET sequences.
+Database locks also left Radar with headlines instead of the available excerpts.
+**How it was verified** — 131 focused tests, lint, identical ordered results on the
+frozen slice, 44 eligible events on a read-only full-size scan, and a 25-post public
+count sample on an isolated SQLite copy. In a cached replay, 15 of 18 replies used
+source sentences versus 10 before; the unseen pool had 4 of 17 versus zero.
+**Files** — Social publisher, store, admin template, event route, Radar editorial
+cache, social editor, Radar publisher and associated tests.
+**Notes** — Candidate only. New request classes are aggregate signals, not unique
+visitors. No changes to approval gates, posting schedules or site reader layout.
+
 ## 2026-12-27 — Candidate: Bluesky dispatches and source-led Radar threads
 
 **What** — Lead with the news, verify the actual post, link a compact footer and render

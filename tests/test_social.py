@@ -361,3 +361,83 @@ def test_calibration_requires_real_pilot_data(social_modules):
     assert not ready
     assert report["reviewed"] == 0
     assert "50" in report["reason"]
+
+
+def test_busy_reader_has_bounded_retries(social_modules, monkeypatch):
+    _, publisher, _ = social_modules
+    waits = []
+
+    def busy():
+        raise duckdb.IOException("already open in another process")
+
+    monkeypatch.setattr(publisher, "_connect_news_db", busy)
+    monkeypatch.setattr(publisher.time, "sleep", waits.append)
+    with pytest.raises(duckdb.IOException):
+        publisher.scan_candidates()
+    assert waits == [3, 9]
+
+
+def test_limit_applies_to_tagged_pairs_not_recent_clusters(social_modules):
+    _, publisher, _ = social_modules
+    with duckdb.connect() as con:
+        con.execute("""
+            CREATE TABLE clusters AS SELECT i AS cluster_id, 'Title' AS title,
+                20261228090000 AS first_seen, 20261228100000 AS latest_seen,
+                '[]' AS members_json, 'active' AS status FROM range(900) t(i);
+            CREATE TABLE cluster_members AS SELECT cluster_id, cluster_id::VARCHAR AS article_url
+                FROM clusters;
+            CREATE TABLE article_tags AS SELECT article_url AS article_id,
+                CASE WHEN cluster_id < 200 THEN 'gkg' ELSE 'gal' END AS source_type,
+                'cyber_attacks' AS category FROM cluster_members
+        """)
+        rows = publisher._candidate_rows(con, datetime(2026, 12, 28, 16, tzinfo=timezone.utc))
+        assert [row[0] for row in rows] == list(range(200, 800))
+
+
+def test_tagged_requests_are_not_visitors(social_modules):
+    from flask import Flask, render_template
+
+    store, _, _ = social_modules
+    browser = {"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Sec-Fetch-User": "?1"}
+    for headers in [browser, {}, dict(browser, Purpose="prefetch"), {"User-Agent": "ExampleBot/1"}]:
+        store.record_visit("event", "bsky", headers=headers)
+    store.record_visit("event", "bsky", method="HEAD", headers=browser)
+    store.record_visit("event", "other", headers=browser)
+    summary = store.status_summary()
+    assert summary["traffic"] == {"head": 1, "automation": 2, "navigation": 1, "unknown": 1}
+    assert summary["bluesky_visits_30d"] == 5
+    app = Flask(__name__, template_folder=str(Path(store.__file__).parent / "templates"))
+    with app.test_request_context("/admin/social"):
+        html = render_template("social_admin.html", summary=summary, current_user=None,
+                               csrf_token=lambda: "", candidates=[], expired_count=0)
+    assert "1 user-initiated browser" in html and "0 pre-classification" in html
+
+
+def test_engagement_rotation_does_not_convert_unknowns_to_zero(social_modules):
+    store, publisher, _ = social_modules
+    prefix = "at://did:plc:test/app.bsky.feed.post/"
+    post = _candidate()
+    store.upsert_candidate(post)
+    store.mark_publishing(post, "000", post["post_text"])
+    store.mark_published(post["cluster_id"], prefix + "000", "cid")
+    with store.get_social_db() as con:
+        con.execute("CREATE TABLE radar_social_posts(post_uri TEXT, published_at TEXT)")
+        con.executemany("INSERT INTO radar_social_posts VALUES (?, datetime('now'))",
+                        [(prefix + f"{i:03}",) for i in range(1, 27)])
+    batches = []
+
+    def fetch(uris):
+        batches.append(uris)
+        return [dict(uri=uris[0], likeCount=2, repostCount=1, replyCount=0, quoteCount=1),
+                dict(uri=uris[1], likeCount=9)]
+
+    assert publisher.refresh_engagement(fetch) == 1
+    assert publisher.refresh_engagement(fetch) == 0
+    assert len(batches) == 1 and len(batches[0]) == 25
+    store.set_setting("engagement_attempt", "2000-01-01")
+    assert publisher.refresh_engagement(fetch) == 1
+    assert batches[1][0] == prefix + "025"
+    with store.get_social_db() as con:
+        assert con.execute("SELECT like_count FROM social_publications").fetchone()[0] == 2
+    assert {r["kind"]: r["sampled"] for r in store.status_summary()["engagement"]} == {
+        "Standalone": 1, "Radar replies": 1}

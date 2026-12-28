@@ -23,7 +23,26 @@
     <div><span>Pending</span><strong>{{ summary.counts.get('pending', 0) }}</strong></div>
     <div><span>Reviewed</span><strong>{{ summary.reviewed }}</strong></div>
     <div><span>Approval rate</span><strong>{{ ((summary.approval_rate or 0) * 100)|round|int }}%</strong></div>
-    <div><span>Bluesky visits · 30d</span><strong>{{ summary.bluesky_visits_30d }}</strong></div>
+    <div><span>Tagged requests · 30d</span><strong>{{ summary.bluesky_visits_30d }}</strong></div>
+  </section>
+
+  <section class="setup">
+    <h2>Discovery and readership</h2>
+    <p>Last successful worker run: {{ summary.discovery.last_ok or 'none in 24h' }} UTC.
+      Discovery failures in 24h: {{ summary.discovery.failures }}.</p>
+    <p>Bluesky-tagged event requests, 30 UTC days: {{ summary.traffic.get('navigation', 0) }} user-initiated browser navigations,
+      {{ summary.traffic.get('automation', 0) }} likely automated or previews,
+      {{ summary.traffic.get('head', 0) }} HEAD checks,
+      {{ summary.traffic.get('unknown', 0) }} unknown.
+      {{ summary.bluesky_visits_30d - (summary.traffic.values()|sum) }} pre-classification requests.
+      These are signals, not unique people.</p>
+    <h2>Public interactions · posts from the last 7 days</h2>
+    {% for row in summary.engagement %}
+      <p><strong>{{ row.kind }}</strong> · {{ row.sampled }} sampled · {{ row.likes }} likes ·
+        {{ row.reposts }} reposts · {{ row.quotes }} quotes · {{ row.replies }} replies.
+        Oldest observation: {{ row.oldest }} UTC.</p>
+    {% else %}<p>No public counts collected yet.</p>{% endfor %}
+    <p>Latest counts per sampled post, not daily gains. Reply counts include our own thread replies.</p>
   </section>
 
   <section class="setup">

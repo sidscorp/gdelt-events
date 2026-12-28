@@ -100,6 +100,9 @@ def read_radar_cache(view_id: str, *, max_age_s: int | None = RADAR_CACHE_MAX_AG
         return None
     if not isinstance(picks, list):
         return None
+    for p in picks:
+        if isinstance(p, dict):
+            p.pop("_social_excerpt", None)
     try:
         meta = json.loads(row["meta_json"] or "{}")
     except Exception:
@@ -383,7 +386,9 @@ def generate_editorial(view_id: str, *, db_opener=None, chat=_chat,
     if persist:
         write_radar_cache(
             view_id,
-            result["picks"],
+            # The source's own words travel with the cached pick, for social posts only.
+            [dict(p, _social_excerpt=(candidates[p["n"] - 1].get("description") or "")[:450])
+             for p in result["picks"]],
             generated_at=generated_at,
             main_generated_at=main_gen_at,
             candidate_count=len(candidates),

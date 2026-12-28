@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -110,6 +111,15 @@ def init_social_db() -> None:
             PRIMARY KEY(day, cluster_id, source)
         );
 
+        CREATE TABLE IF NOT EXISTS social_request_counts (
+            day TEXT NOT NULL, kind TEXT NOT NULL, requests INTEGER NOT NULL,
+            PRIMARY KEY(day,kind)
+        );
+        CREATE TABLE IF NOT EXISTS social_engagement (
+            uri TEXT PRIMARY KEY, kind TEXT NOT NULL, published_at TEXT NOT NULL,
+            likes INTEGER NOT NULL, reposts INTEGER NOT NULL, replies INTEGER NOT NULL,
+            quotes INTEGER NOT NULL, checked_at TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS social_shadow (
             cluster_id  TEXT PRIMARY KEY REFERENCES social_candidates(cluster_id),
             decision    TEXT NOT NULL,
@@ -606,8 +616,22 @@ def status_summary() -> dict:
     ).fetchone()[0]
     visits = con.execute(
         "SELECT coalesce(sum(visits),0) FROM social_daily_visits "
-        "WHERE day >= date('now','-30 days')"
+        "WHERE source='bsky' AND day >= date('now','-29 days')"
     ).fetchone()[0]
+    traffic = dict(con.execute(
+        "SELECT kind,sum(requests) FROM social_request_counts "
+        "WHERE day >= date('now','-29 days') GROUP BY kind"))
+    engagement = [dict(row) for row in con.execute("""
+        SELECT kind, count(*) AS sampled, sum(likes) AS likes, sum(reposts) AS reposts,
+               sum(quotes) AS quotes, sum(replies) AS replies, min(checked_at) AS oldest
+        FROM social_engagement WHERE published_at >= datetime('now','-7 days')
+        GROUP BY kind ORDER BY kind
+    """)]
+    discovery = con.execute("""
+        SELECT max(CASE WHEN outcome='ok' THEN started_at END) AS last_ok,
+               count(*) FILTER (WHERE error_message LIKE '%scan:%') AS failures
+        FROM social_runs WHERE started_at >= datetime('now','-24 hours')
+    """).fetchone()
     con.close()
     return {
         "mode": setting("mode", "review"),
@@ -619,6 +643,9 @@ def status_summary() -> dict:
         "approved": int(approved or 0),
         "approval_rate": round((approved or 0) / reviewed, 3) if reviewed else None,
         "bluesky_visits_30d": int(visits or 0),
+        "traffic": traffic,
+        "engagement": engagement,
+        "discovery": dict(discovery),
     }
 
 
@@ -636,16 +663,39 @@ def published_context(cluster_id: str) -> dict | None:
     return _row_dict(row)
 
 
-def record_visit(cluster_id: str, source: str) -> None:
+def request_kind(method, headers):
+    if method == "HEAD":
+        return "head"
+    purpose = (headers.get("Purpose", "") + " " + headers.get("Sec-Purpose", "")).lower()
+    ua = headers.get("User-Agent", "")
+    if ("prefetch" in purpose or "preview" in purpose
+            or re.search(r"bot|crawler|spider|preview|headless|curl/|wget/|python-|go-http-client|"
+                         r"facebookexternalhit|linkexpanding|unfurl", ua, re.I)):
+        return "automation"
+    if (method == "GET" and headers.get("Sec-Fetch-Mode") == "navigate"
+            and headers.get("Sec-Fetch-Dest") == "document"
+            and headers.get("Sec-Fetch-User") == "?1"):
+        return "navigation"
+    return "unknown"
+
+
+def record_visit(cluster_id: str, source: str, *, method="GET", headers=None) -> None:
     source = (source or "")[:30].lower()
     if source != "bsky":
         return
     con = get_social_db()
-    con.execute(
-        "INSERT INTO social_daily_visits(day, cluster_id, source, visits) "
-        "VALUES (date('now'), ?, ?, 1) "
-        "ON CONFLICT(day,cluster_id,source) DO UPDATE SET visits=visits+1",
-        (cluster_id, source),
-    )
-    con.commit()
-    con.close()
+    try:
+        with con:
+            con.execute(
+                "INSERT INTO social_daily_visits(day, cluster_id, source, visits) "
+                "VALUES (date('now'), ?, ?, 1) "
+                "ON CONFLICT(day,cluster_id,source) DO UPDATE SET visits=visits+1",
+                (cluster_id, source),
+            )
+            con.execute(
+                "INSERT INTO social_request_counts VALUES (date('now'), ?, 1) "
+                "ON CONFLICT(day,kind) DO UPDATE SET requests=requests+1",
+                (request_kind(method, headers or {}),),
+            )
+    finally:
+        con.close()

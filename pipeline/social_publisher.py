@@ -628,47 +628,59 @@ def _connect_news_db():
         con.execute("SET threads=2")
         con.execute(f"SET temp_directory='{(DATA_DIR / 'duckdb_tmp').as_posix()}'")
     except Exception:
-        pass
+        con.close()
+        raise
     return con
 
 
-def scan_candidates() -> list[dict]:
-    latest_cutoff = int((_utcnow() - timedelta(hours=MAX_EVENT_AGE_H)).strftime("%Y%m%d%H%M%S"))
-    first_cutoff = int((_utcnow() - timedelta(hours=MAX_EVENT_LIFE_H)).strftime("%Y%m%d%H%M%S"))
-    placeholders = ",".join("?" for _ in PILOT_TOPICS)
-    query = f"""
-        WITH recent AS MATERIALIZED (
-            SELECT cluster_id, latest_seen
-            FROM clusters
-            WHERE status='active' AND latest_seen >= ? AND first_seen >= ?
-        ),
-        recent_members AS MATERIALIZED (
-            SELECT cm.cluster_id, cm.article_url
-            FROM recent r JOIN cluster_members cm USING (cluster_id)
-        ),
-        tagged AS (
-            SELECT cm.cluster_id, t.category, count(DISTINCT t.article_id) AS tag_members
-            FROM recent_members cm
-            JOIN article_tags t ON t.article_id=cm.article_url AND t.source_type='gal'
-            WHERE t.category IN ({placeholders})
-            GROUP BY cm.cluster_id, t.category
-        ),
-        selected AS (
-            SELECT r.cluster_id, tagged.category, tagged.tag_members
-            FROM recent r JOIN tagged USING (cluster_id)
-            ORDER BY r.latest_seen DESC, r.cluster_id, tagged.category
-            LIMIT 600
-        )
+def _candidate_rows(con, now):
+    """One dedicated read connection; only the small, recent sets build hash tables."""
+    bounds = [int((now - timedelta(hours=h)).strftime("%Y%m%d%H%M%S"))
+              for h in (MAX_EVENT_AGE_H, MAX_EVENT_LIFE_H)]
+    con.execute("SET preserve_insertion_order=false")
+    con.execute("""
+        CREATE TEMP TABLE social_recent AS
+        SELECT cluster_id, latest_seen FROM clusters
+        WHERE status='active' AND latest_seen >= ? AND first_seen >= ?
+    """, bounds)
+    # Explicit build sides avoid materializing historical URLs or wide JSON rows.
+    con.execute("SET disabled_optimizers='join_order,build_side_probe_side'")
+    con.execute("""
+        CREATE TEMP TABLE social_members AS
+        SELECT m.cluster_id, m.article_url
+        FROM cluster_members m JOIN social_recent r USING(cluster_id)
+    """)
+    con.execute("""
+        CREATE TEMP TABLE social_selected AS
+        SELECT m.cluster_id, t.category, count(DISTINCT t.article_id) AS tag_members
+        FROM article_tags t JOIN social_members m ON m.article_url=t.article_id
+        WHERE t.source_type='gal' AND t.category IN (SELECT unnest(?))
+        GROUP BY m.cluster_id, t.category
+    """, [list(PILOT_TOPICS)])
+    return con.execute("""
         SELECT c.cluster_id, c.title, c.first_seen, c.latest_seen, c.members_json,
-               selected.category, selected.tag_members
-        FROM selected JOIN clusters c USING (cluster_id)
-        ORDER BY c.latest_seen DESC, c.cluster_id, selected.category
-    """
-    con = _connect_news_db()
+               s.category, s.tag_members
+        FROM clusters c JOIN (
+            SELECT r.cluster_id, t.category, t.tag_members
+            FROM social_selected t JOIN social_recent r USING(cluster_id)
+            ORDER BY r.latest_seen DESC, r.cluster_id, t.category LIMIT 600
+        ) s USING(cluster_id)
+        WHERE c.latest_seen >= ? AND c.first_seen >= ?
+        ORDER BY c.latest_seen DESC, c.cluster_id, s.category
+    """, bounds).fetchall()
+
+
+def scan_candidates() -> list[dict]:
+    for attempt in range(3):
+        try:
+            con = _connect_news_db()
+            break
+        except duckdb.IOException as exc:
+            if attempt == 2 or not re.search(r"already open|used by another process|conflicting lock", str(exc), re.I):
+                raise
+            time.sleep((3, 9)[attempt])
     try:
-        rows = con.execute(
-            query, [latest_cutoff, first_cutoff, *PILOT_TOPICS.keys()]
-        ).fetchall()
+        rows = _candidate_rows(con, _utcnow())
     finally:
         con.close()
 
@@ -1009,6 +1021,75 @@ def publish_one(dry_run: bool = False) -> int:
     return 0
 
 
+def _public_counts(uris):
+    query = urllib.parse.urlencode({"uris": uris}, doseq=True)
+    url = "https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts?" + query
+    with urllib.request.urlopen(url, timeout=6) as response:
+        return json.load(response)["posts"]
+
+
+def refresh_engagement(fetch=_public_counts):
+    """One public batch per 30 minutes. Never hold SQLite open across HTTP."""
+    con = get_social_db()
+    try:
+        sources = ["SELECT record_uri uri, published_at, 'Standalone' kind FROM social_publications"]
+        tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "radar_social_threads" in tables:
+            sources.append("SELECT root_uri, published_at, 'Radar introductions' FROM radar_social_threads")
+        if "radar_social_posts" in tables:
+            sources.append("SELECT post_uri, published_at, 'Radar replies' FROM radar_social_posts")
+        with con:
+            due = con.execute("""
+                INSERT INTO social_settings(key,value) VALUES ('engagement_attempt',datetime('now'))
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value
+                WHERE value <= datetime('now','-30 minutes')
+            """).rowcount
+            if not due:
+                return 0
+            con.execute("DELETE FROM social_engagement WHERE published_at < datetime('now','-8 days')")
+            # Rotate even when deleted posts are missing from the API response.
+            cursor = con.execute("SELECT value FROM social_settings WHERE key='engagement_cursor'").fetchone()
+            rows = con.execute(f"""
+                SELECT uri, published_at, kind FROM ({" UNION ALL ".join(sources)})
+                WHERE published_at >= datetime('now','-7 days') AND uri LIKE 'at://did:%/app.bsky.feed.post/%'
+                ORDER BY uri <= ?, uri LIMIT 25
+            """, (cursor[0] if cursor else "",)).fetchall()
+            if not rows:
+                return 0
+            con.execute("""
+                INSERT INTO social_settings(key,value) VALUES ('engagement_cursor',?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value
+            """, (rows[-1]["uri"],))
+    finally:
+        con.close()
+    targets = {r["uri"]: r for r in rows}
+    observed = []
+    for post in fetch(list(targets)):
+        uri = post.get("uri")
+        counts = tuple(post.get(field) for field in ("likeCount", "repostCount", "replyCount", "quoteCount"))
+        if uri not in targets or not all(type(n) is int and n >= 0 for n in counts):
+            continue
+        row = targets[uri]
+        observed.append((uri, row["kind"], row["published_at"], *counts))
+    if not observed:
+        return 0
+    con = get_social_db()
+    try:
+        with con:
+            con.executemany("""
+                INSERT INTO social_engagement VALUES (?,?,?,?,?,?,?,datetime('now'))
+                ON CONFLICT(uri) DO UPDATE SET likes=excluded.likes, reposts=excluded.reposts,
+                    replies=excluded.replies, quotes=excluded.quotes, checked_at=excluded.checked_at
+            """, observed)
+            con.executemany("""
+                UPDATE social_publications SET like_count=?, repost_count=?, reply_count=?,
+                    last_checked_at=datetime('now') WHERE record_uri=?
+            """, [(r[3], r[4], r[5], r[0]) for r in observed if r[1] == "Standalone"])
+    finally:
+        con.close()
+    return len(observed)
+
+
 def calibrate() -> tuple[bool, dict]:
     """Evaluate reviewed pilot labels; unlock auto only on a chronological holdout."""
     con = get_social_db()
@@ -1152,6 +1233,13 @@ def main() -> int:
             except Exception as exc:
                 LOG.exception("social discovery failed")
                 errors.append(f"scan: {exc}")
+            if not args.dry_run:
+                try:
+                    sampled = refresh_engagement()
+                    if sampled:
+                        LOG.info("refreshed public interaction counts for %d posts", sampled)
+                except Exception as exc:
+                    LOG.warning("engagement unavailable: %s", type(exc).__name__)
             if errors:
                 detail = " | ".join(errors)
                 finish_run(run_id, "error", scanned, queued, published, detail)

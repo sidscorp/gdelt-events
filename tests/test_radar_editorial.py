@@ -155,6 +155,12 @@ def test_generate_editorial_closes_duckdb_before_model_call(isolated_user_db, mo
     assert cached is not None
     assert cached["mode"] == "editorial"
     assert cached["picks"][0]["why"].startswith("Adds cleanroom capacity")
+    # The source excerpt is stored for social posts and never served.
+    excerpt = _sample_candidates()[1]["description"]
+    assert all("_social_excerpt" not in p for p in out["picks"] + cached["picks"])
+    from pipeline import radar_social
+    social = radar_social.load_cached_radar_picks(isolated_user_db.parent, now=now)
+    assert [p["excerpt"] for p in social] == [excerpt]
 
     expired = radar_editorial.read_radar_cache(
         "semiconductors", max_age_s=60, now=now + timedelta(minutes=5)

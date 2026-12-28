@@ -862,7 +862,7 @@ def event_detail(cluster_id):
         "topics": enriched_topics,
     }
     try:
-        record_visit(cluster_id, request.args.get("src", ""))
+        record_visit(cluster_id, request.args.get("src", ""), method=request.method, headers=request.headers)
     except Exception:
         pass  # Attribution must never make an evidence page fail.
     return render_template(

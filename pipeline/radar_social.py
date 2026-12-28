@@ -53,7 +53,7 @@ log = logging.getLogger("gdelt.radar_social")
 CANON_BASE = sp.CANON_BASE
 MAX_RADAR_THREADS_24H = 4
 # Deduplicated picks offered to the editor, which keeps the few worth posting.
-CURATION_POOL = 40
+CURATION_POOL = 80
 MIN_THREAD_GAP_S = 3 * 3600
 DEDUP_LOOKBACK_H = 72
 DEDUP_OVERLAP = 0.65
@@ -223,6 +223,7 @@ def load_cached_radar_picks(data_dir: Path | None = None, *,
                 "original_title": " ".join((p.get("original_title") or "").split()),
                 "why": " ".join((p.get("why") or "").split()).strip(),
                 "outlet": (p.get("outlet") or "").strip(),
+                "excerpt": str(p.get("_social_excerpt") or "")[:450],
                 "url": url,
                 "is_event": url.startswith(f"{CANON_BASE}/event/"),
                 "generated_at": gen_str,

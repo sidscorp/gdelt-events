@@ -281,3 +281,25 @@ def test_a_full_thread_is_eighteen_replies_and_calls_no_model(tmp_path, monkeypa
     assert res["replies"][-1]["text"].endswith("18/18 · Semiconductors · site.test →")
     assert [r["url"] for r in res["replies"]] == [p["url"] for p in picks[:18]]
     assert res["root"]["text"].startswith("Under the Radar · 18 stories ↓")
+
+
+def test_the_pool_is_deeper_than_the_thread(tmp_path):
+    con = radar_social._connect_social(tmp_path)
+    picks = [{"url": f"https://site.test/{i}", "title": f"alpha{i} beta{i} gamma{i} delta{i}"}
+             for i in range(100)]
+    assert radar_social.CURATION_POOL == 80
+    assert len(radar_social.select_unposted_picks(picks, con)) == 80
+    con.close()
+
+
+def test_a_cached_excerpt_is_quoted_while_the_news_database_is_locked(tmp_path, monkeypatch):
+    now = datetime(2026, 12, 25, 23, 0, 0, tzinfo=timezone.utc)
+    title = "Harbour dredging contract awarded to consortium"
+    said = "The port authority awarded the dredging contract to a local consortium on Friday."
+    _seed_radar_cache(tmp_path, [("semiconductors", [
+        {"title": title, "original_title": title, "url": "https://site.test/a", "_social_excerpt": said}],
+        "2026-12-25 22:50:00")])
+    (tmp_path / "gdelt.duckdb").write_bytes(b"")
+    monkeypatch.setattr(radar_social.editor.duckdb, "connect", lambda *a, **k: pytest.fail("opened"))
+    res = radar_social.publish_radar_thread(dry_run=True, data_dir=tmp_path, now=now)
+    assert res["replies"][0]["text"].startswith(f"“{said}”")

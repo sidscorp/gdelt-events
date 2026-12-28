@@ -331,16 +331,24 @@ def _json_array(text: str):
 EDITOR_MAX_TOKENS = 4000
 
 
+# Gateway aliases whose replies may be named after the provider's own model.
+_PROVIDER_MODELS = {"gdelt-gemma": "google-gemma-4-31b-it", "venice-gpt-oss": "openai-gpt-oss-120b"}
+
+
 def _chat(prompt: str, max_tokens: int, temperature: float,
-          timeout: int = 180, reasoning_effort: str | None = None) -> tuple[str, dict]:
-    """One non-streaming gateway completion -> (content, usage)."""
+          timeout: int = 180, reasoning_effort: str | None = None, *,
+          model: str | None = None) -> tuple[str, dict]:
+    """One non-streaming gateway completion -> (content, usage).
+
+    A named ``model`` is asked once, and its reply is refused unless it finished
+    and came from that model."""
     from urllib.request import Request, urlopen
 
     key = _get_openrouter_key()
     if not key:
         raise RuntimeError("no gateway key")
     body_kwargs = {
-        "model": BRIEFING_MODEL,
+        "model": model or BRIEFING_MODEL,
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": max_tokens,
         "temperature": temperature,
@@ -360,7 +368,7 @@ def _chat(prompt: str, max_tokens: int, temperature: float,
     # overlap. Without this, one 429 became a 500 on the page (2026-11-30).
     import urllib.error
 
-    attempts = 3
+    attempts = 1 if model else 3
     for attempt in range(attempts):
         try:
             with urlopen(req, timeout=timeout) as resp:
@@ -375,6 +383,12 @@ def _chat(prompt: str, max_tokens: int, temperature: float,
                 time.sleep(wait)
                 continue
             raise
+    if model:
+        provider = _PROVIDER_MODELS.get(model)
+        served = (model, provider, f"hosted_vllm/{provider}") if provider else (model,)
+        if ((body.get("choices") or [{}])[0].get("finish_reason") != "stop" or body.get("model") not in served
+                or (body.get("venice_parameters") or {}).get("replaced_model")):
+            raise RuntimeError("the requested model did not complete the reply")
     content = (body.get("choices") or [{}])[0].get("message", {}).get("content", "") or ""
     return content, (body.get("usage") or {})
 

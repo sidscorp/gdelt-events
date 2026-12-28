@@ -17,6 +17,25 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-28 — Candidate: optional checked additions to Global Now
+
+**What** — With `.global_editor_enabled` in the data directory, a finished Global page may gain short
+sentences on thin stories and, where it has no short intro, an opening, shown as Top Stories and Also
+Worth Knowing. Gemma writes them and GPT-OSS on Venice Private must cite the evidence fields for each;
+only details it ties to that story's evidence are added.
+**Why** — Many Global entries say little beyond their headline. Some carried pages already have a short
+intro and others have none.
+**How it was verified** — Candidate only, not deployed: offline tests with scripted model replies. A
+trial on a real cached page added nothing because the checker rejected every claim; each claim is now
+sent with its own evidence, and only claims that could be used are sent. Rechecking the same draft
+directly through Venice kept all 20 entries and added two sentences. A simulated timeout returned the
+original page. The production gateway route still needs an activation check.
+**Files** — `dashboard/global_editor.py`, `dashboard/global_enhancement.py`,
+`dashboard/global_prompts.py`, `dashboard/briefing.py`, `dashboard/routes/api_briefing.py`,
+`dashboard/templates/about.html`, `dashboard/templates/methodology.html`, tests
+**Notes** — Off by default. At most two extra calls per edition, one attempt each. The published page
+is the fallback for any failure or unfamiliar layout, and publication memory is unchanged.
+
 ## 2026-12-28 — Candidate: retry Global Now before the queue drains
 
 **What** — On a database lock, give Global Now its first scheduled retry after

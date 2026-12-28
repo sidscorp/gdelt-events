@@ -20,6 +20,7 @@ import time as _time
 
 import briefing_entailment
 import fda_notices
+import global_editor
 import rolling_now
 import briefing_evidence
 import now_integrity
@@ -827,6 +828,10 @@ def _generate_now(view_id, trigger):
     else:
         briefing = rolling_now.context_lead(briefing, sources_payload, meta)
     _restore_carried_events(sources_payload)
+    if (not view_id and not meta.get('quiet') and not meta.get('current_freshness_failed')
+            and (DATA_DIR / '.global_editor_enabled').is_file()):
+        briefing, meta['global_editor'] = global_editor.enhance(
+            briefing, sources_payload, selected, candidate_observed_at, _chat)
     meta["briefing_chars"] = len(briefing)
     if view_id == OFFICIAL_NOTICES_VIEW:
         # The agency's own announcements, listed beside the briefing and never part of it.

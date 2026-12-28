@@ -398,3 +398,24 @@ def test_fulltext_now_persists_editor_picks_only(users_db, client, monkeypatch):
     assert set(public.json["meta"]["prompts"]) == {"selection"}
     assert b"Oak Street" not in public.data and b"Mill Creek" not in public.data
     assert fetch.call_count == 4
+
+
+@pytest.mark.parametrize(("view", "enabled", "asked"), [("", True, True), ("", False, False), ("us", True, False)])
+def test_the_global_editor_runs_only_for_an_enabled_global_generation(users_db, client, monkeypatch,
+                                                                     tmp_path, view, enabled, asked):
+    import _paths
+
+    monkeypatch.setattr(_paths, "DATA_DIR", tmp_path)
+    if enabled:
+        (tmp_path / ".global_editor_enabled").touch()
+    calls = []
+    monkeypatch.setattr(route.global_editor, "enhance",
+                        lambda briefing, *a: calls.append(a) or (briefing + "\nAdded.\n", {"status": "enhanced"}))
+    events = [event(1)]
+    monkeypatch.setattr(route, "_fetch_now_events", lambda view: (events, "Global News", ""))
+    monkeypatch.setattr(route.briefing_evidence, "generate", lambda *a, **k: pipeline_result(events))
+    response = client.post(f"/api/now?prewarm=1&view={view}", headers=worker_headers(monkeypatch))
+    assert response.status_code == 200 and bool(calls) is asked
+    assert ("Added." in response.json["briefing"]) is asked
+    calls.clear()
+    assert client.get(f"/api/now?view={view}").status_code == 200 and not calls

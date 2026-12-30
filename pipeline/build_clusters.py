@@ -35,7 +35,7 @@ import re
 import sys
 import time
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -48,6 +48,7 @@ import cluster_schema  # noqa: E402
 from db_retry import connect_with_retry  # noqa: E402
 from event_context import is_roundup_article  # noqa: E402
 from source_policy import authority  # noqa: E402
+from writer_intent import requesting_write  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("build_clusters")
@@ -62,6 +63,7 @@ STALE_MINUTES = 60          # skip not-yet-embedded rows older than this; else w
 MEMBERS_CAP = 400           # cap members_json entries (size counter still counts all)
 FLUSH_EVERY = 3000          # flush to DB every N processed articles
 CHUNK = 20_000              # gal cursor page size
+STAGE_MAX_BACKLOG_HOURS = 168  # an older watermark would copy too much; read in place
 LOCK_FILE = config.DATA_DIR / ".cluster.lock"
 
 _OUTLET_SUFFIX = re.compile(r"\s*[\|\-–—:]\s*[^|\-–—:]{1,40}$")
@@ -469,10 +471,37 @@ def _connect_write(path):
     return con
 
 
+def _staged_path():
+    return SCRATCH_PATH.with_suffix(".gal.parquet")
+
+
+def _stage_recent(read_con, write_con, watermark, now):
+    """Copy the articles this run can touch into scratch and let go of production.
+
+    True when staged, with ``read_con`` closed. False, untouched, for a first run
+    or a backlog too long to copy. A failed copy raises: nothing is merged.
+    """
+    if not watermark or hours_between(now, watermark) > STAGE_MAX_BACKLOG_HOURS:
+        return False
+    started = time.monotonic()
+    # New articles can pair with a neighbour up to one window older, in any language.
+    since = int((_to_dt(watermark) - timedelta(hours=WINDOW_HOURS)).strftime("%Y%m%d%H%M%S"))
+    staged = _staged_path().as_posix().replace("'", "''")
+    read_con.execute(
+        "COPY (SELECT url, crawled_at, published_at, title, description, outlet_name, domain, image, "
+        f"language FROM gal WHERE crawled_at >= {int(since)} AND crawled_at <= {int(now)}) "
+        f"TO '{staged}' (FORMAT PARQUET, COMPRESSION SNAPPY)"
+    )
+    read_con.close()
+    log.info("production copy took %.1fs", time.monotonic() - started)
+    write_con.execute("CREATE TEMP TABLE gal AS SELECT * FROM read_parquet(?)", [_staged_path().as_posix()])
+    write_con.execute("CREATE INDEX staged_gal_url ON gal(url)")
+    return True
+
+
 def _cleanup_scratch():
-    for ext in ("", ".wal"):
-        p = Path(str(SCRATCH_PATH) + ext)
-        if p.exists():
+    for p in (SCRATCH_PATH, Path(str(SCRATCH_PATH) + ".wal"), _staged_path()):
+        if p.is_file():
             try:
                 p.unlink()
             except OSError:
@@ -483,7 +512,8 @@ def _merge_scratch_to_prod():
     """The ONLY production write: upsert this run's clusters/members from the
     scratch DB into prod and advance the watermark. Brief, so the dashboard's
     read-connection retries absorb it (the long scan was fully read-only)."""
-    pcon = _connect_write(config.DB_PATH)
+    with requesting_write(config.DB_PATH):
+        pcon = _connect_write(config.DB_PATH)
     try:
         cluster_schema.create_cluster_tables(pcon)
         pcon.execute(f"ATTACH '{SCRATCH_PATH.as_posix()}' AS scr (READ_ONLY)")
@@ -540,12 +570,17 @@ def run(max_articles=None):
 
         cl.load_recent_clusters(now)
 
+        read_started = time.monotonic()
+        if _stage_recent(read_con, write_con, watermark, now):
+            read_con = None
+            cl.read_con = write_con
+
         processed = matched = 0
         new_wm = watermark
         cursor = watermark
         stop = False
         while not stop:
-            page = read_con.execute(
+            page = cl.read_con.execute(
                 "SELECT url, crawled_at, published_at, title, description, outlet_name, domain, image "
                 "FROM gal WHERE language='en' AND crawled_at > ? "
                 "ORDER BY crawled_at LIMIT ?",
@@ -599,8 +634,10 @@ def run(max_articles=None):
         write_con = None
         # Close the read-only prod connection BEFORE the merge: one process
         # cannot hold read-only + read-write to the same file concurrently.
-        read_con.close()
-        read_con = None
+        if read_con is not None:
+            read_con.close()
+            read_con = None
+            log.info("production read took %.1fs", time.monotonic() - read_started)
         # Brief production write (the scan above held no prod write lock).
         _merge_scratch_to_prod()
         log.info("DONE processed=%d matched(into clusters)=%d total_clusters=%d watermark=%s elapsed=%.0fs",

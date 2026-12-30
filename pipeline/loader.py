@@ -28,6 +28,7 @@ from .config import DB_PATH
 from .db_retry import is_lock_conflict
 from .downloader import FILENAME_RE
 from .schema import TABLE_MAP, create_tables, read_csv_sql, select_columns
+from .writer_intent import requesting_write
 
 log = logging.getLogger(__name__)
 
@@ -201,6 +202,12 @@ def _configure(con: duckdb.DuckDBPyConnection, db_path: Path | None = None) -> N
 
 
 def _open_connection(db_path: Path, budget_s: float | None = None) -> duckdb.DuckDBPyConnection:
+    """Open DuckDB for write, telling readers to stay out while this one queues."""
+    with requesting_write(db_path):
+        return _open_waiting(db_path, budget_s)
+
+
+def _open_waiting(db_path: Path, budget_s: float | None = None) -> duckdb.DuckDBPyConnection:
     """Open DuckDB for write, waiting out a reader that holds the file.
 
     DuckDB is single-writer. During a bulk load the dashboard, the embedder and the

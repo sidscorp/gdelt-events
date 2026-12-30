@@ -12,6 +12,7 @@ from flask import Blueprint, request, jsonify, g
 from flask_login import current_user
 
 import discovery
+import reader_store
 from _paths import DATA_DIR
 from views import VIEWS, find_view
 from pipeline import topic_activity
@@ -403,6 +404,32 @@ def api_pill_info(view_id):
     return jsonify(info)
 
 
+FEATURED_EVENTS = 12
+
+
+def _featured_events(con, resp):
+    """Rows for the front page's events, so they can be kept before anyone asks."""
+    data = resp.get_json(silent=True) if getattr(resp, "status_code", None) == 200 else None
+    ids = list(dict.fromkeys(
+        a["cluster_id"] for a in (data or {}).get("articles", []) if a.get("cluster_id")))[:FEATURED_EVENTS]
+    if not ids:
+        return []
+    try:
+        return con.execute(
+            "SELECT cluster_id, rep_url, title, image, size, first_seen, latest_seen, members_json "
+            f"FROM clusters WHERE cluster_id IN ({', '.join('?' * len(ids))})", ids).fetchall()
+    except duckdb.Error:
+        logging.getLogger("dashboard.requests").warning("featured events not prefetched", exc_info=True)
+        return []
+
+
+def _keep_featured(rows):
+    """Plain copies without descriptions or topics; a saved page already there is richer."""
+    for row in rows:
+        if not reader_store.load("event", row[0]):
+            reader_store.save("event", row[0], {"row": list(row), "prefetched": True})
+
+
 @bp.route("/api/articles")
 def api_articles():
     """Main API endpoint for article list with filtering.
@@ -424,34 +451,57 @@ def api_articles():
         g._req_phases["feed_cache"] = 0.0  # mark a cache hit in the log
         return Response(hit[1], mimetype="application/json")
 
-    con = get_db()
-    if con is None:
-        return jsonify({
-            "error": "Database is busy (backfill in progress). Try again shortly.",
-            "articles": [], "total": 0, "page": 1, "per_page": 50, "pages": 0,
-        }), 503
+    name = reader_store.feed_name(request.args)
 
-    cancel_timeout = _arm_statement_timeout(con)
+    # The last good copy of a public feed; a warm call must see the failure.
+    found = reader_store.load("feed", name) if name and not warming else None
+
+    def _saved():
+        if not found:
+            return None
+        data, age = found
+        return (jsonify(dict(data, snapshot_age_s=age)), 200,
+                {"Cache-Control": "no-store", "X-Snapshot-Age": str(age)})
+
+    def _unavailable(message):
+        return _saved() or (jsonify({
+            "error": message, "articles": [], "total": 0, "page": 1, "per_page": 50, "pages": 0}), 503)
+
+    con = get_db(max_retries=1) if found else get_db()
+    if con is None:
+        return _unavailable("Database is busy (backfill in progress). Try again shortly.")
+
+    # The company-news lookup is secondary and must not hold the library for long.
+    cancel_timeout = (_arm_statement_timeout(con, 4) if request.args.get("linked_headlines") == "1"
+                      else _arm_statement_timeout(con))
+    failure, featured = None, []
     try:
         resp = _api_articles_inner(con)
         if key is not None and getattr(resp, "status_code", 200) == 200:
             _feed_cache[key] = (now + _FEED_TTL_S, resp.get_data())
             if len(_feed_cache) > _FEED_CACHE_MAX:
                 _feed_cache.pop(min(_feed_cache, key=lambda k: _feed_cache[k][0]), None)
-        return resp
+        if warming and name == ":24":
+            featured = _featured_events(con, resp)
     except GlobalCandidatesUnavailable:
-        return jsonify({'error': 'Global articles temporarily unavailable. Try again shortly.',
-                        'articles': [], 'total': 0, 'page': 1, 'per_page': 50, 'pages': 0}), 503
+        failure = 'Global articles temporarily unavailable. Try again shortly.'
     except duckdb.InterruptException:
-        return jsonify({
-            "error": "Query timed out server-side. Try a narrower time window.",
-            "articles": [], "total": 0, "page": 1, "per_page": 50, "pages": 0,
-        }), 503
+        failure = "Query timed out server-side. Try a narrower time window."
+    except (duckdb.IOException, duckdb.OutOfMemoryException) as exc:
+        failure = "Article database temporarily unavailable."
+        logging.getLogger("dashboard.requests").warning("feed query failed: %s", type(exc).__name__)
     finally:
         try: cancel_timeout()
         except Exception: pass
         try: con.close()
         except Exception: pass
+    # DuckDB is closed before the small store is touched.
+    if failure:
+        return _unavailable(failure)
+    if name and getattr(resp, "status_code", None) == 200:
+        reader_store.save("feed", name, resp.get_json(silent=True))
+    _keep_featured(featured)
+    return resp
 
 
 _stats_cache = {"at": 0.0, "data": None, "version": None}

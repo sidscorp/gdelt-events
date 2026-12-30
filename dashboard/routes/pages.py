@@ -12,8 +12,9 @@ from zoneinfo import ZoneInfo
 import duckdb
 from flask import Blueprint, render_template, current_app, request, Response
 
+import reader_store
 import rolling_now
-from db import get_db
+from db import get_db, _arm_statement_timeout
 from views import UNDER_THE_RADAR_VIEWS, VIEWS, find_view
 
 bp = Blueprint("pages", __name__)
@@ -27,6 +28,8 @@ SITE_DESC = (
 )
 
 _VALID_HOURS = {"3", "6", "24", "72", "168", "720"}
+# A saved event this recent is served without opening DuckDB.
+HOT_EVENT_S = 120
 
 
 def _resolve_view_hours():
@@ -69,6 +72,7 @@ def _ssr_feed(view_id, hours):
     try:
         with current_app.test_request_context(f"/api/articles?{qs}"):
             key = _feed_cache_key()
+            name = reader_store.feed_name(request.args)
         now = time.time()
         hit = _feed_cache.get(key)
         if hit and hit[0] > now:
@@ -86,7 +90,8 @@ def _ssr_feed(view_id, hours):
             if best_written is None or written > best_written:
                 best_written, best_payload = written, payload
         if best_payload is None:
-            return None
+            saved = reader_store.load("feed", name)
+            return dict(saved[0], snapshot_age_s=saved[1]) if saved else None
         data = json.loads(best_payload)
         return data if data.get("articles") else None
     except Exception:
@@ -478,6 +483,7 @@ def index():
         og_image=f"{CANON_BASE}/static/og-card.png",
         ssr_articles=(feed or {}).get("articles"),
         ssr_total=(feed or {}).get("total"),
+        ssr_snapshot_age_s=(feed or {}).get("snapshot_age_s"),
         ssr_snap_key=f"snap2:feed:{view_id}|{hours}|1|importance|coverage|groups" if feed else None,
         ssr_briefing=briefing,
         ssr_briefing_key=f"{view_id}|now",
@@ -740,23 +746,29 @@ def event_detail(cluster_id):
     from models import get_user_db
     from social_store import published_context, record_visit
 
-    con = None
+    con = cancel = None
     row = None
-    library_unavailable = False
+    library_unavailable = missing = False
+    snapshot_age = None
     enriched_topics = []
     members = []
     related_events = []
     from_view_arg = (request.args.get("from") or "").strip()
+    saved = reader_store.load("event", cluster_id)
+    hot = bool(saved) and saved[1] < HOT_EVENT_S and not saved[0].get("prefetched")
     try:
-        con = get_db()
-        if con is None:
-            library_unavailable = True
-        else:
+        if not hot:
+            # With a saved copy to fall back on, do not wait for a busy library.
+            con = get_db(max_retries=1) if saved else get_db()
+            library_unavailable = con is None
+        if con is not None:
+            cancel = _arm_statement_timeout(con, 6)
             row = con.execute(
                 "SELECT cluster_id, rep_url, title, image, size, first_seen, latest_seen, members_json "
                 "FROM clusters WHERE cluster_id = ?",
                 [cluster_id],
             ).fetchone()
+            missing = not row
             if row:
                 cid, rep_url, title, image, size, first_seen, latest_seen, mjson = row
                 members = json.loads(mjson) if mjson else []
@@ -768,10 +780,32 @@ def event_detail(cluster_id):
         current_app.logger.warning("Event lookup failed for %s", cluster_id, exc_info=True)
         library_unavailable = True
     finally:
+        if cancel is not None:
+            cancel()
         if con is not None:
             con.close()
 
-    if not related_events and library_unavailable:
+    # A saved row stands in when it is fresh or the library cannot answer; never for a live "not found".
+    use_saved = bool(saved) and (hot or library_unavailable and not row and not missing)
+    if use_saved:
+        cid, rep_url, title, image, size, first_seen, latest_seen, mjson = saved[0]["row"]
+        row = saved[0]["row"]
+        members = json.loads(mjson)
+        enriched_topics = list(saved[0].get("topics") or [])
+        if not hot:
+            snapshot_age = saved[1]
+    elif row and not library_unavailable:
+        public = [m for m in members if isinstance(m, dict)
+                  and str(m.get("url", "")).startswith(("https://", "http://"))]
+        reader_store.save("event", cluster_id, {
+            "row": [cid, rep_url, title, image, size, first_seen, latest_seen,
+                    json.dumps(public, default=str)],
+            "topics": [{"id": t["id"], "name": t["name"]} for t in enriched_topics],
+        })
+    elif missing:
+        reader_store.forget("event", cluster_id)
+
+    if not related_events and (use_saved or library_unavailable):
         related_events = ec.load_related_events(
             DATA_DIR, cluster_id, duckdb_con=None, from_view=from_view_arg
         )
@@ -798,7 +832,7 @@ def event_detail(cluster_id):
     if not row and not archived:
         back_link = ec.resolve_back_link(request.args.get("from"), request.referrer)
         if library_unavailable:
-            return render_template("event_detail.html", cluster=None, back_link=back_link,
+            return render_template("event_detail.html", cluster=None, back_link=back_link, unavailable=True,
                                    error="Event evidence is temporarily unavailable."), 503, {"Retry-After": "15"}
         return render_template("event_detail.html", cluster=None, back_link=back_link,
                                error="Event not found"), 404
@@ -877,6 +911,7 @@ def event_detail(cluster_id):
         back_link=back_link,
         error=None,
         archived=archived,
+        snapshot_age_s=snapshot_age,
         canonical=f"{CANON_BASE}/event/{cid}",
         og_image=f"{CANON_BASE}/static/og-card.png",
     )

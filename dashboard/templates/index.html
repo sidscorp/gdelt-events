@@ -221,6 +221,10 @@
    feed cache. Markup mirrors dashboard.js renderArticle closely enough for
    the CSS; the client hydrates over it (data-ssr) and replaces it with the
    live render on first fetch. On cache miss this is the classic shell. #}
+{% if ssr_articles and ssr_snapshot_age_s is defined and ssr_snapshot_age_s is not none %}
+{% set minutes = [1, ssr_snapshot_age_s // 60]|max %}
+<p class="results-meta" id="snapshotNotice" role="status">Showing saved articles from {{ minutes }} minute{{ '' if minutes == 1 else 's' }} ago.</p>
+{% endif %}
 <ul class="article-list" id="articleList" data-zone="{{ clock_zone }}" data-initial-view="{{ ssr_view or '' }}"{% if ssr_articles %} data-ssr="1" data-snap-key="{{ ssr_snap_key }}"{% endif %}>
 {% if ssr_articles %}
   {% for label, cards in ssr_groups|default([("Time unavailable", ssr_articles)]) %}
@@ -336,7 +340,7 @@
 {% endblock %}
 {% block scripts %}
 <script src="/static/js/rum.js?v=18"></script>
-<script src="/static/js/dashboard.js?v=60"></script>
+<script src="/static/js/dashboard.js?v=61"></script>
 <script src="/static/js/reading.js?v=1"></script>
 <script src="/static/js/markdown.js?v=45"></script>
 {% endblock %}

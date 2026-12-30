@@ -1429,27 +1429,24 @@ def _window_events(con, view, cutoff, en_only=True, end=None):
     kind = (view or {}).get("kind")
     if view is None:
         cards = _global_window_events(con, cutoff, en_only=en_only, end=end)
-    elif kind == "tag_match":
+    elif kind in ("tag_match", "fda_match"):
+        # Narrow keys first, then hydrate. The taggers store the article's own crawl time,
+        # so matching it exactly keeps other days' copies of a URL out of the join.
+        table = _gal_table(con, cutoff=cutoff)
+        tags = "article_tags" if kind == "tag_match" else "fda_match_cache"
+        cat = "t.category = ? AND " if kind == "tag_match" else ""
+        params = [view["tag_category"]] if cat else []
         lang_cond = "AND g.language = 'en' " if en_only else ""
         end_cond = "AND t.crawled_at <= ? " if end else ""
-        params = ([view["tag_category"], cutoff] + ([end] if end else [])
-                  + [BRIEFING_EVENT_BUFFER])
         rows = con.execute(
-            f"SELECT {_GAL_G_COLS} FROM article_tags t JOIN {_gal_table(con, cutoff=cutoff)} g ON g.url = t.article_id "
-            f"WHERE t.category = ? AND t.source_type = 'gal' AND t.crawled_at >= ? {end_cond}{lang_cond}"
-            f"ORDER BY t.crawled_at DESC LIMIT ?",
-            params,
-        ).fetchall()
-        cards = _cards_from_gal_rows(con, rows, bounds=(cutoff, end) if end else None)
-    elif kind == "fda_match":
-        lang_cond = "AND g.language = 'en' " if en_only else ""
-        end_cond = "AND f.crawled_at <= ? " if end else ""
-        params = ([cutoff] + ([end] if end else []) + [BRIEFING_EVENT_BUFFER])
-        rows = con.execute(
-            f"SELECT {_GAL_G_COLS} FROM fda_match_cache f JOIN {_gal_table(con, cutoff=cutoff)} g ON g.url = f.article_id "
-            f"WHERE f.source_type = 'gal' AND f.crawled_at >= ? {end_cond}{lang_cond}"
-            f"ORDER BY f.crawled_at DESC LIMIT ?",
-            params,
+            f"WITH picked AS MATERIALIZED ("
+            f"SELECT g.rowid AS rid, t.crawled_at AS ts FROM {tags} t JOIN {table} g "
+            f"ON g.url = t.article_id AND g.crawled_at = t.crawled_at "
+            f"WHERE {cat}t.source_type = 'gal' AND t.crawled_at >= ? {end_cond}{lang_cond}"
+            f"ORDER BY t.crawled_at DESC, g.rowid LIMIT ?) "
+            f"SELECT {_GAL_G_COLS} FROM {table} g JOIN picked p ON g.rowid = p.rid "
+            f"ORDER BY p.ts DESC, p.rid",
+            params + [cutoff] + ([end] if end else []) + [BRIEFING_EVENT_BUFFER],
         ).fetchall()
         cards = _cards_from_gal_rows(con, rows, bounds=(cutoff, end) if end else None)
     else:

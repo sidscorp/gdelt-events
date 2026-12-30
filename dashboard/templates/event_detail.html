@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{% if cluster %}{{ cluster.title }}{% else %}Event not found{% endif %} — GDELT Monitor{% endblock %}
+{% block title %}{% if cluster %}{{ cluster.title }}{% elif unavailable %}Event temporarily unavailable{% else %}Event not found{% endif %} — GDELT Monitor{% endblock %}
 {% block meta %}
   {% if cluster %}
   <link rel="canonical" href="{{ canonical }}">
@@ -28,6 +28,10 @@
       <p style="margin-top:.75rem;"><a href="/">Return to dashboard</a></p>
     </div>
   {% else %}
+    {% if snapshot_age_s is defined and snapshot_age_s is not none %}
+    {% set minutes = [1, snapshot_age_s // 60]|max %}
+    <p class="ev-filter-status" role="status">Saved coverage from {{ minutes }} minute{{ '' if minutes == 1 else 's' }} ago.</p>
+    {% endif %}
     <header class="ev-head">
       <div class="ev-head-grid">
         <div>

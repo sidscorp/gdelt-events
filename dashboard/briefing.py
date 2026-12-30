@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from urllib.parse import quote
 
 import fulltext_fetch
-from db import get_db, _hours_cutoff
+from db import get_db, _arm_statement_timeout, _hours_cutoff
 from views import find_view
 from webutil import usable_title
 from _paths import DATA_DIR, OPENROUTER_KEY_PATH
@@ -1738,6 +1738,7 @@ def _fetch_now_events(view_id):
 
     events = []
     view_name, view_desc = "Global News", "All articles from 44K+ sources worldwide"
+    cancel = _arm_statement_timeout(con, 30)
     try:
         cutoff = _hours_cutoff(NOW_LOOKBACK_H)
         view = find_view(view_id) if view_id else None
@@ -1782,6 +1783,7 @@ def _fetch_now_events(view_id):
         req_log.warning("now event fetch failed: %s", e)
         raise BriefingGenerationError("event_query_failed", str(e)) from e
     finally:
+        cancel()
         try:
             con.close()
         except Exception:

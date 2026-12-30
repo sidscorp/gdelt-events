@@ -6,6 +6,8 @@ can't hang a worker or balloon the process. Kept separate from app.py so the
 service modules (briefing, articles) can share it without importing the app.
 """
 
+import logging
+import sys
 import threading
 import time
 from datetime import datetime, timedelta
@@ -13,6 +15,7 @@ from datetime import datetime, timedelta
 import duckdb
 
 from _paths import DB_PATH
+from pipeline.writer_intent import writer_waiting
 
 
 def _hours_cutoff(hours):
@@ -29,6 +32,8 @@ def _hours_cutoff(hours):
 # requests and the process drifted OOM-ward.
 CONN_MEMORY_LIMIT = "1500MB"
 CONN_THREADS = 4
+log = logging.getLogger("dashboard.requests")
+SLOW_HOLD_S = 3
 STATEMENT_TIMEOUT_S = 35  # dashboard aborts its own slow queries at 35s
 
 
@@ -37,9 +42,12 @@ def get_db(max_retries=3):
 
     Each connection has a bounded memory_limit + thread count to prevent the
     dashboard process from accumulating DuckDB page cache across requests.
-    Read-only mode still allows multiple readers in parallel.
+    Read-only mode still allows multiple readers in parallel. While a writer is
+    queued, no new reader is opened at all.
     """
     for attempt in range(max_retries):
+        if writer_waiting(DB_PATH):
+            return None
         try:
             con = duckdb.connect(str(DB_PATH), read_only=True)
             try:
@@ -58,15 +66,27 @@ def get_db(max_retries=3):
     return None
 
 
-def _arm_statement_timeout(con):
+def _arm_statement_timeout(con, seconds=None):
     """Install a threading.Timer that calls con.interrupt() after
-    STATEMENT_TIMEOUT_S. Returns a cancel function."""
+    ``seconds`` (default STATEMENT_TIMEOUT_S). Returns a cancel function.
+
+    One interrupt only: it does not stop statements started after it fires.
+    Cancel before closing; a connection held over SLOW_HOLD_S is logged."""
+    holder = sys._getframe(1).f_code.co_name
+    started = time.monotonic()
     def _kill():
         try:
             con.interrupt()
         except Exception:
             pass
-    t = threading.Timer(STATEMENT_TIMEOUT_S, _kill)
+    t = threading.Timer(STATEMENT_TIMEOUT_S if seconds is None else seconds, _kill)
     t.daemon = True
     t.start()
-    return t.cancel
+
+    def cancel():
+        t.cancel()
+        held = time.monotonic() - started
+        if held > SLOW_HOLD_S:
+            log.warning("DuckDB connection held %.1fs by %s", held, holder)
+
+    return cancel

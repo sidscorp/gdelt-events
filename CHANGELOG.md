@@ -17,6 +17,27 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-30 — Candidate: preserve public reading during database writes
+
+**What** — Save bounded public feed and event data in SQLite. Yield new dashboard
+reads to queued loaders and cluster merges. Stage recent clustering inputs before
+vector searches, narrow topic joins, interrupt slow queries and log long holds.
+Commit GAL, its recent mirror and the import record together. Reconcile only exact
+prior copies, stop on fatal errors and rotate the writer after three new archives.
+**Why** — A writer waited 240 seconds and gave up. An interrupted archive left
+5,711 rows in the corpus but none in the mirror. Restarting the site did not fix either.
+**How it was verified** — With four local readers, emptied process cache and a
+separate DuckDB writer, 20/20 requests returned actual warmed content versus 0/20
+on the prior code. Synthetic tests also cover a failed copy, concurrent writer
+access during cluster search, broken archives, conflicting rows and expired copies.
+**Files** — dashboard reader_store, db, articles, briefing, feed and page routes,
+templates and static shell; pipeline loader, writer_intent, gal_loader and
+build_clusters; reader, ingestion and writer tests.
+**Notes** — Saved public feeds last up to two hours, events six. Not all URLs
+are saved. No search or personal results are persisted by this feature. The
+single interrupt is not a hard deadline for multi-statement work. No change to
+model selection. Production-scale checkpoint and copy costs still need validation.
+
 ## 2026-12-28 — Candidate: optional checked additions to Global Now
 
 **What** — With `.global_editor_enabled` in the data directory, a finished Global page may gain short

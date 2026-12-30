@@ -922,7 +922,8 @@ async function prefetchCombo(view, hours) {
     const resp = await fetch(`/api/articles?${params}`);
     if (!resp.ok) return;
     const data = await resp.json();
-    if (!data.articles || !data.articles.length) return;
+    // A saved server copy is not worth keeping as if it were current.
+    if (!data.articles || !data.articles.length || Number.isFinite(data.snapshot_age_s)) return;
     localStorage.setItem(key, JSON.stringify({
       ts: Date.now(),
       feed: renderFeed(data.articles, hours, zone),
@@ -1768,6 +1769,7 @@ async function fetchArticles() {
 
     meta.textContent = '';
     updateSourceSummary(data.total);
+    document.getElementById('snapshotNotice')?.remove();
 
     if (data.articles.length === 0) {
       openSourceArticles();
@@ -1801,6 +1803,10 @@ async function fetchArticles() {
         noticeHtml = `<li class="feed-notice">No articles in the last ${hoursLabel(window.__widenFrom)} — showing the last ${hoursLabel(parseInt(state.hours, 10))}.</li>`;
       }
       window.__widenFrom = null;
+      if (Number.isFinite(data.snapshot_age_s)) {
+        const mins = Math.max(1, Math.floor(data.snapshot_age_s / 60));
+        noticeHtml += `<li class="feed-notice" role="status">Showing saved articles from ${mins} minute${mins === 1 ? '' : 's'} ago.</li>`;
+      }
       list.innerHTML = noticeHtml + renderFeed(data.articles, state.hours, state.feedZone);
       if (list.classList.contains('anim-next')) {
         list.classList.remove('anim-next');
@@ -1811,7 +1817,7 @@ async function fetchArticles() {
         window.perfMark('feed_ms', performance.now() - fetchStart);
         if (!window.__ttaSent) { window.__ttaSent = true; window.perfMark('time_to_articles', performance.now()); }
       }
-      saveFeedSnapshot();
+      if (!Number.isFinite(data.snapshot_age_s)) saveFeedSnapshot();
     }
 
     renderPagination(data);

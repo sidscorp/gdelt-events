@@ -169,7 +169,19 @@ def _build_gkg_where(request):
     return where, params
 
 
-def _build_gal_where(request):
+def _substring_filter(col: str, value: str) -> tuple[str, str]:
+    """Case-insensitive substring predicate; uses contains(lower(...)) for plain
+    ASCII terms (faster than ILIKE in DuckDB with identical semantics)."""
+    if value.isascii() and "%" not in value and "_" not in value:
+        return f"contains(lower({col}), ?)", value.lower()
+    return f"{col} ILIKE ?", f"%{value}%"
+
+
+_LINKED_TITLE_SQL = r"regexp_matches(title, '\S')"
+_LINKED_URL_SQL = r"regexp_matches(url, '^https?://[^/?#:\s]+(:[0-9]+)?([/?#]\S*)?$', 'i')"
+
+
+def _build_gal_where(request, *, include_linked: bool = True):
     """Build GAL WHERE clause. GAL has no entities so person/org/theme/location
     filters are not applicable (caller should skip GAL in those cases).
     """
@@ -194,37 +206,42 @@ def _build_gal_where(request):
 
     q = request.args.get("q", "").strip()
     if q:
-        conditions.append("(title ILIKE ? OR description ILIKE ? OR domain ILIKE ? OR outlet_name ILIKE ?)")
-        params.extend([f"%{q}%"] * 4)
+        preds, q_params = zip(*(_substring_filter(c, q) for c in ("title", "description", "domain", "outlet_name")))
+        conditions.append("(" + " OR ".join(preds) + ")")
+        params.extend(q_params)
 
     # SEC news needs linked headlines. Apply before both the count and LIMIT
     # so description-only matches cannot crowd usable stories off the page.
-    if request.args.get("linked_headlines") == "1":
-        conditions.append(r"regexp_matches(title, '\S')")
-        conditions.append(r"regexp_matches(url, '^https?://[^/?#:\s]+(:[0-9]+)?([/?#]\S*)?$', 'i')")
+    if include_linked and request.args.get("linked_headlines") == "1":
+        conditions.append(_LINKED_TITLE_SQL)
+        conditions.append(_LINKED_URL_SQL)
 
     title = request.args.get("title", "").strip()
     if title:
-        conditions.append("title ILIKE ?")
-        params.append(f"%{title}%")
+        pred, val = _substring_filter("title", title)
+        conditions.append(pred)
+        params.append(val)
 
     description = request.args.get("description", "").strip()
     if description:
-        conditions.append("description ILIKE ?")
-        params.append(f"%{description}%")
+        pred, val = _substring_filter("description", description)
+        conditions.append(pred)
+        params.append(val)
 
     # The `source` filter param is about the news outlet (domain), not the
     # GAL/GKG table selector — those are different concepts. The request
     # sends ?domain= for outlet domain filtering.
     domain = request.args.get("domain", "").strip()
     if domain:
-        conditions.append("domain ILIKE ?")
-        params.append(f"%{domain}%")
+        pred, val = _substring_filter("domain", domain)
+        conditions.append(pred)
+        params.append(val)
 
     outlet = request.args.get("outlet", "").strip()
     if outlet:
-        conditions.append("outlet_name ILIKE ?")
-        params.append(f"%{outlet}%")
+        pred, val = _substring_filter("outlet_name", outlet)
+        conditions.append(pred)
+        params.append(val)
 
     language = request.args.get("language", "").strip()
     if request.args.get("en_only") == "1":
@@ -573,14 +590,14 @@ def _fetch_gkg_view(con, view, request, per_page, page) -> tuple[int, list, dict
             SELECT article_id, crawled_at, matched_name, medical_specialties, match_type
             FROM fda_match_cache
             WHERE {cache_where}
-            ORDER BY crawled_at {sd}
+            ORDER BY crawled_at {sd}, article_id {sd}
             LIMIT ?
         )
         SELECT {GKG_COLS}, top_ids.matched_name, top_ids.medical_specialties, top_ids.match_type
         FROM top_ids
         INNER JOIN gkg ON gkg."GKGRECORDID" = top_ids.article_id
         WHERE 1=1{join_where_suffix}
-        ORDER BY top_ids.crawled_at {sd}
+        ORDER BY top_ids.crawled_at {sd}, top_ids.article_id {sd}
         LIMIT ?
         """,
         cache_params + [cache_limit] + extra_params + [fetch_n],
@@ -628,7 +645,7 @@ def _fetch_gal_view(con, view, request, per_page, page) -> tuple[int, list, dict
         SELECT article_id, crawled_at, matched_name, medical_specialties, match_type
         FROM fda_match_cache
         WHERE {cache_where}
-        ORDER BY crawled_at {sd}
+        ORDER BY crawled_at {sd}, article_id {sd}
         LIMIT ?
         """,
         cache_params + [cache_limit],
@@ -717,10 +734,33 @@ def _fetch_gkg_plain(con, request, per_page, page) -> tuple[int, list]:
 
 def _fetch_gal_plain(con, request, per_page, page) -> tuple[int, list]:
     """Non-view GAL path with filter support."""
-    gal_where, gal_params = _build_gal_where(request)
     sd = _sort_dir(request)
     tbl = _gal_table(con, req=request)
     fetch_n = (page * per_page) + per_page
+    has_text = any((request.args.get(k) or "").strip()
+                   for k in ("q", "title", "description", "domain", "outlet"))
+    if has_text:
+        linked = request.args.get("linked_headlines") == "1"
+        gal_where, gal_params = _build_gal_where(request, include_linked=False)
+        if linked:
+            sql = (
+                f"WITH cand AS MATERIALIZED (SELECT {GAL_COLS} FROM {tbl} WHERE {gal_where}), "
+                f"matched AS MATERIALIZED (SELECT * FROM cand WHERE {_LINKED_TITLE_SQL} AND {_LINKED_URL_SQL}) "
+                f"SELECT *, (SELECT count(*) FROM matched) FROM matched "
+                f"ORDER BY crawled_at {sd}, url {sd} LIMIT ?"
+            )
+        else:
+            sql = (
+                f"WITH matched AS MATERIALIZED (SELECT {GAL_COLS} FROM {tbl} WHERE {gal_where}) "
+                f"SELECT *, (SELECT count(*) FROM matched) FROM matched "
+                f"ORDER BY crawled_at {sd}, url {sd} LIMIT ?"
+            )
+        raw = _phase("gal_query", lambda: con.execute(sql, gal_params + [fetch_n]).fetchall())
+        total = raw[0][-1] if raw else 0
+        rows = [r[:-1] for r in raw]
+        return total, rows
+
+    gal_where, gal_params = _build_gal_where(request)
     rows = _phase("gal_query", lambda: con.execute(
         f"SELECT {GAL_COLS} FROM {tbl} WHERE {gal_where} "
         f"ORDER BY crawled_at {sd}, url {sd} LIMIT ?",
@@ -761,13 +801,13 @@ def _fetch_gkg_tag_view(con, view, request, per_page, page) -> tuple[int, list]:
             SELECT article_id, crawled_at
             FROM article_tags
             WHERE {cache_where}
-            ORDER BY crawled_at {sd}
+            ORDER BY crawled_at {sd}, article_id {sd}
             LIMIT ?
         )
         SELECT {GKG_COLS}
         FROM top_ids
         INNER JOIN gkg ON gkg."GKGRECORDID" = top_ids.article_id
-        ORDER BY top_ids.crawled_at {sd}
+        ORDER BY top_ids.crawled_at {sd}, top_ids.article_id {sd}
         """,
         cache_params + [fetch_n],
     ).fetchall())
@@ -805,7 +845,7 @@ def _fetch_gal_tag_view(con, view, request, per_page, page) -> tuple[int, list]:
         SELECT article_id, crawled_at
         FROM article_tags
         WHERE {cache_where}
-        ORDER BY crawled_at {sd}
+        ORDER BY crawled_at {sd}, article_id {sd}
         LIMIT ?
         """,
         cache_params + [cache_limit],
@@ -1215,7 +1255,7 @@ def _global_day_events(con, start, end, en_only=True):
         rows = con.execute(
             "SELECT cluster_id, rep_url, title, image, size, first_seen, latest_seen, members_json "
             "FROM clusters WHERE latest_seen >= ? AND first_seen <= ? AND status = 'active' "
-            "ORDER BY size DESC LIMIT ?",
+            "ORDER BY size DESC, latest_seen DESC, cluster_id ASC LIMIT ?",
             # Over-fetch because some large clusters merely SPAN the day with no
             # in-day member and are dropped below. Still bounded and indexed.
             [int(start), int(end), IMP_GLOBAL_CLUSTERS * 3],
@@ -1238,7 +1278,7 @@ def _global_day_events(con, start, end, en_only=True):
         srows = con.execute(
             f"SELECT {GAL_COLS} FROM {_gal_table(con, cutoff=start)} "
             f"WHERE crawled_at >= ? AND crawled_at <= ? {lang_cond}AND title IS NOT NULL "
-            f"ORDER BY crawled_at DESC LIMIT ?",
+            f"ORDER BY crawled_at DESC, url DESC LIMIT ?",
             [int(start), int(end), IMP_GLOBAL_SINGLES * 2],
         ).fetchall()
         cmap = _cluster_ids(con, [r[0] for r in srows])
@@ -1282,7 +1322,7 @@ def _global_window_events(con, cutoff, en_only=True, end=None,
         rows = con.execute(
             "SELECT cluster_id, rep_url, title, image, size, first_seen, latest_seen, members_json "
             "FROM clusters WHERE latest_seen >= ? AND status = 'active' "
-            "ORDER BY size DESC LIMIT ?",
+            "ORDER BY size DESC, latest_seen DESC, cluster_id ASC LIMIT ?",
             [cutoff, cluster_limit],
         ).fetchall()
         for row in rows:
@@ -1298,7 +1338,7 @@ def _global_window_events(con, cutoff, en_only=True, end=None,
         srows = con.execute(
             f"SELECT {GAL_COLS} FROM {_gal_table(con, cutoff=cutoff)} "
             f"WHERE crawled_at >= ? {lang_cond}AND title IS NOT NULL "
-            f"ORDER BY crawled_at DESC LIMIT ?",
+            f"ORDER BY crawled_at DESC, url DESC LIMIT ?",
             [cutoff, singles_limit * 2],
         ).fetchall()
         cmap = _cluster_ids(con, [r[0] for r in srows])
@@ -1448,12 +1488,12 @@ def _window_events(con, view, cutoff, en_only=True, end=None):
         end_cond = "AND t.crawled_at <= ? " if end else ""
         rows = con.execute(
             f"WITH picked AS MATERIALIZED ("
-            f"SELECT g.rowid AS rid, t.crawled_at AS ts FROM {tags} t JOIN {table} g "
+            f"SELECT g.rowid AS rid, t.crawled_at AS ts, t.article_id AS aid FROM {tags} t JOIN {table} g "
             f"ON g.url = t.article_id AND g.crawled_at = t.crawled_at "
             f"WHERE {cat}t.source_type = 'gal' AND t.crawled_at >= ? {end_cond}{lang_cond}"
-            f"ORDER BY t.crawled_at DESC, g.rowid LIMIT ?) "
+            f"ORDER BY t.crawled_at DESC, t.article_id ASC, g.rowid LIMIT ?) "
             f"SELECT {_GAL_G_COLS} FROM {table} g JOIN picked p ON g.rowid = p.rid "
-            f"ORDER BY p.ts DESC, p.rid",
+            f"ORDER BY p.ts DESC, p.aid ASC, p.rid",
             params + [cutoff] + ([end] if end else []) + [BRIEFING_EVENT_BUFFER],
         ).fetchall()
         cards = _cards_from_gal_rows(con, rows, bounds=(cutoff, end) if end else None)
@@ -1464,7 +1504,7 @@ def _window_events(con, view, cutoff, en_only=True, end=None):
         rows = con.execute(
             f"SELECT {GAL_COLS} FROM {_gal_table(con, cutoff=cutoff)} "
             f"WHERE crawled_at >= ? {end_cond}{lang_cond}AND title IS NOT NULL "
-            f"ORDER BY crawled_at DESC LIMIT ?",
+            f"ORDER BY crawled_at DESC, url DESC LIMIT ?",
             params,
         ).fetchall()
         cards = _cards_from_gal_rows(con, rows, bounds=(cutoff, end) if end else None)

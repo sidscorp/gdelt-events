@@ -11,12 +11,15 @@ Usage:
     python embed_new_articles.py              # process up to MAX_PER_RUN
     python embed_new_articles.py --all        # process everything (no cap)
     python embed_new_articles.py --status     # show current state
+    python embed_new_articles.py --embed-only # embed, leave scoring to another run
+    python embed_new_articles.py --score-only # score what is embedded, fail loudly
 """
 
 import logging
+import os
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -126,6 +129,13 @@ def status():
 
 def main():
     args = sys.argv[1:]
+    embed_only = "--embed-only" in args
+    if "--score-only" in args:
+        if args != ["--score-only"]:
+            sys.exit("--score-only takes no other option")
+        embedding_store.init()
+        _run_pill_scorer(strict=True)
+        return
 
     if "--status" in args:
         status()
@@ -147,7 +157,8 @@ def main():
 
     if not missing:
         log.info("Nothing to embed.")
-        _run_pill_scorer()
+        if not embed_only:
+            _run_pill_scorer()
         return
 
     t0 = time.time()
@@ -161,13 +172,42 @@ def main():
     s = embedding_store.stats()
     log.info("Store now has %d active vectors", s["active"])
 
-    _run_pill_scorer()
+    if not embed_only:
+        _run_pill_scorer()
 
 
-def _run_pill_scorer():
+@contextmanager
+def scorer_lock(path: Path):
+    """One pill scorer at a time. A lock left by a dead process needs removing by hand."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        handle = open(path, "x")
+    except FileExistsError as exc:
+        raise RuntimeError(f"pill scorer already running; remove {path} only if none is") from exc
+    try:
+        handle.write(str(os.getpid()))
+        handle.flush()
+        yield
+    finally:
+        handle.close()
+        path.unlink(missing_ok=True)
+
+
+def _require_small_backlog(pill_scorer):
+    """A run on its own schedule must neither start from "now" nor silently skip rows."""
+    try:
+        next_row = int(pill_scorer.WATERMARK.read_text().strip())
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("no valid pill scorer watermark") from exc
+    lag = pill_scorer.embedding_store.total_rows() - next_row
+    if next_row < 0 or lag > pill_scorer.MAX_LAG_ROWS:
+        raise RuntimeError(f"pill scorer watermark {next_row} is unusable: {lag} rows behind")
+
+
+def _run_pill_scorer(*, strict: bool = False):
     """Score fresh vectors against all pill queries (hybrid pill membership).
     Chained here because vectors are guaranteed current at this point.
-    Never lets a scorer failure break embedding."""
+    Never lets a scorer failure break embedding, unless ``strict``."""
     try:
         try:
             from . import pill_scorer
@@ -176,9 +216,16 @@ def _run_pill_scorer():
             if repo not in sys.path:
                 sys.path.insert(0, repo)
             from pipeline import pill_scorer
-        result = pill_scorer.score_new()
+        with scorer_lock(embedding_store.BASE_DIR / ".scoring.lock"):
+            if strict:
+                _require_small_backlog(pill_scorer)
+            result = pill_scorer.score_new()
         log.info("pill_scorer: %s", result)
+        if strict and result.get("halted_on_judge_failure"):
+            raise RuntimeError("pill scorer stopped: the judge is unavailable")
     except Exception:
+        if strict:
+            raise
         log.exception("pill_scorer failed (non-fatal)")
 
 

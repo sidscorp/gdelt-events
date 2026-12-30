@@ -1,6 +1,7 @@
 """Lock waiting, partial-embedding failure and connection order of the semantic jobs."""
 import importlib
 import json
+import os
 import subprocess
 import sys
 import time
@@ -344,3 +345,94 @@ def test_rows_sharing_a_time_are_neither_skipped_nor_queued_twice(tmp_path, load
         found = job.find_missing_urls(con, 100)
         assert [r[0] for r in found] == ["old", "a", "b", "c", "d", "e", "f"]
         assert [r[0] for r in job.find_missing_urls(con, 4)] == ["old", "a", "b", "c"]
+
+
+# --- scoring apart from embedding --------------------------------------------
+
+@pytest.fixture
+def scoring(load, monkeypatch):
+    """The job with a stand-in scorer: no judge, no database."""
+    import types
+
+    import pipeline
+
+    job = load("embed_new_articles")
+    calls, outcome = [], {"result": {"judged": 1}}
+    scorer = types.ModuleType("pipeline.pill_scorer")
+    scorer.MAX_LAG_ROWS = 100
+    scorer.WATERMARK = job.embedding_store.BASE_DIR / ".pill_scorer_row"
+    scorer.embedding_store = types.SimpleNamespace(total_rows=lambda: 500)
+    lock = job.embedding_store.BASE_DIR / ".scoring.lock"
+
+    def score_new(*args, **kwargs):
+        calls.append((args, kwargs, lock.read_text()))
+        if isinstance(outcome["result"], Exception):
+            raise outcome["result"]
+        return outcome["result"]
+
+    scorer.score_new = score_new
+    monkeypatch.setitem(sys.modules, "pipeline.pill_scorer", scorer)
+    monkeypatch.setattr(pipeline, "pill_scorer", scorer, raising=False)
+    job.embedding_store.init()
+    scorer.WATERMARK.write_text("450")
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["embed_new_articles.py", *args])
+        job.main()
+
+    return types.SimpleNamespace(job=job, run=run, calls=calls, outcome=outcome, scorer=scorer, lock=lock)
+
+
+def test_score_only_scores_under_the_lock_and_embeds_nothing(scoring, monkeypatch):
+    monkeypatch.setattr(scoring.job, "find_missing_urls", lambda *a, **k: pytest.fail("embedding"))
+    scoring.run("--score-only")
+    assert scoring.calls == [((), {}, str(os.getpid()))] and not scoring.lock.exists()
+
+
+@pytest.mark.parametrize("watermark", [None, "junk", "-1", "399"], ids=["none", "junk", "negative", "too far"])
+def test_score_only_refuses_a_backlog_it_would_have_to_guess_or_skip(scoring, watermark):
+    if watermark is None:
+        scoring.scorer.WATERMARK.unlink()
+    else:
+        scoring.scorer.WATERMARK.write_text(watermark)
+    with pytest.raises(RuntimeError, match="watermark"):
+        scoring.run("--score-only")
+    assert not scoring.calls and not scoring.lock.exists()
+
+
+@pytest.mark.parametrize("result", [ValueError("judge"), {"halted_on_judge_failure": True}],
+                         ids=["error", "halted"])
+def test_scoring_failures_are_fatal_only_on_their_own(scoring, result):
+    scoring.outcome["result"] = result
+    with pytest.raises((ValueError, RuntimeError)):
+        scoring.run("--score-only")
+    scoring.job._run_pill_scorer()                       # chained after embedding: logged only
+    assert len(scoring.calls) == 2 and not scoring.lock.exists()
+
+
+def test_a_held_lock_prevents_a_second_scorer(scoring):
+    scoring.lock.write_text("4242")
+    with pytest.raises(RuntimeError, match="already running"):
+        scoring.run("--score-only")
+    scoring.job._run_pill_scorer()
+    assert not scoring.calls and scoring.lock.read_text() == "4242"
+
+
+@pytest.mark.parametrize("args", [("--score-only", "--all"), ("--score-only", "--embed-only"),
+                                  ("--all", "--score-only")])
+def test_score_only_takes_no_other_option(scoring, args):
+    with pytest.raises(SystemExit):
+        scoring.run(*args)
+    assert not scoring.calls
+
+
+@pytest.mark.parametrize("missing", [[], [("u", "t", "d")]], ids=["nothing to embed", "embedded"])
+@pytest.mark.parametrize("embed_only", [True, False])
+def test_embed_only_never_scores(scoring, monkeypatch, tmp_path, missing, embed_only):
+    job, scored = scoring.job, []
+    duckdb.connect(str(tmp_path / "gdelt.duckdb")).close()
+    monkeypatch.setattr(job, "find_missing_urls", lambda *a, **k: missing)
+    monkeypatch.setattr(job, "embed_and_store", len)
+    monkeypatch.setattr(job, "_run_pill_scorer", lambda **k: scored.append(k))
+    scoring.run(*(["--embed-only"] if embed_only else []))
+    assert scored == ([] if embed_only else [{}])

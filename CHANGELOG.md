@@ -17,6 +17,32 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-30 — Local experiment: publication lifecycle, embed/score split and Windows replay fixes
+
+**What** — Add generation retention (`--keep-generations`), content-signature reuse
+(`--incremental`), staleness rejection (`--max-age-minutes`), and `--embed-only` /
+`--score-only` modes with an exclusive scoring lock. Fix deterministic tie-breaking on
+global events, topic windows, and facets; switch plain GAL text search to single-pass
+materialized CTEs using `contains(lower(...))` for plain ASCII terms with post-filter
+`linked_headlines` regexes; match reader threads to `db.CONN_THREADS` (4) and create
+the `duckdb_tmp` parent directory before Windows DuckDB spills.
+**Why** — A 78-route Windows replay on a 7-day dev copy caught three failures: untied
+`ORDER BY` clauses shifted global/RSS/facet ordering across Parquet copies; double-scan
+`ILIKE` search hit 5.08s P95 on 2 threads; and SEC news (`linked_headlines=1`) exceeded
+its 4s timeout on both original and published catalogs. Windows also failed catalog
+builds when `duckdb_tmp` did not yet exist during spill.
+**How it was verified** — Full offline pytest suite: 1,886 passed, 1 skipped, 36 live
+deselected. Windows 78-route replay against an isolated 7-day dev copy with an active
+writer lock and 4 concurrent readers: 0 errors, 0 of 78 differences; search P95 dropped
+5,084 -> 1,285 ms; SEC news 503 -> 200 (1,986 ms original / 2,440 ms published); event
+P95 1,174 ms. Live Windows `--public-reader` (:8028) + `--briefing-worker` (:8029)
+split passed 7/7 HTTP routing and auth checks.
+**Files** — pipeline/reader_publication.py, pipeline/embed_new_articles.py,
+dashboard/articles.py, tests/test_reader_publication.py, tests/test_semantic_recovery.py.
+**Notes** — Not deployed. A read-only production sizing probe showed `gkg` (4.31M live
+rows) is 94% of `WHOLE` table Parquet volume (~2.6 GB Parquet / ~12 GiB catalog rebuilt
+every publish); partition `gkg` daily before attempting a 15-minute production schedule.
+
 ## 2026-12-30 — Local experiment: isolate dashboard reads and generation
 
 **What** — Publish versioned Parquet days and a read-only catalog, precompute

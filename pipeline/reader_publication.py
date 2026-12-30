@@ -2,7 +2,8 @@
 
 A publisher copies from the pipeline database into new files and then moves one
 pointer, ``current.json``. Readers open only the published catalog, so they never
-hold a lock on the pipeline database. Nothing published is ever rewritten.
+hold a lock on the pipeline database. Nothing published is ever rewritten; old
+generations are deleted only when retention is asked for.
 
     python -m pipeline.reader_publication --source PATH --root PATH [--dirty-day YYYYMMDD ...]
 """
@@ -14,6 +15,8 @@ import os
 import re
 import time
 import uuid
+import weakref
+from datetime import datetime, timezone
 from pathlib import Path
 
 import duckdb
@@ -32,6 +35,9 @@ INDEXES = (("clusters", "cluster_id"), ("cluster_members", "article_url"))
 ROWS_PER_DAY = 1_000_000_000    # row identifiers are day * this + position in the day's file
 MANIFEST = "current.json"
 LOCK = "publish.lock"
+READERS = "readers.lock"
+READER_SLOTS = 4096             # Windows only: readers each hold one byte of READERS
+FUTURE_MINUTES = 5
 _HEX = re.compile(r"[0-9a-f]{32}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
@@ -56,19 +62,27 @@ def _name(identifier: str) -> str:
     return '"' + identifier.replace('"', '""') + '"'
 
 
-def _config(root: Path, catalog: Path) -> dict:
+def _temp_dir(root: Path, name: str) -> str:
+    """Create the parent spill directory so DuckDB on Windows can spill safely."""
+    parent = root / "duckdb_tmp"
+    parent.mkdir(parents=True, exist_ok=True)
+    return (parent / name).as_posix()
+
+
+def _config(root: Path, catalog: Path, *, memory_limit: str = "1500MB") -> dict:
     # A spill directory per catalog, so two generations open at once cannot collide.
-    return {"threads": "2", "memory_limit": "1500MB",
-            "temp_directory": (root / "duckdb_tmp" / catalog.stem).as_posix()}
+    return {"threads": "4", "memory_limit": memory_limit,
+            "temp_directory": _temp_dir(root, catalog.stem)}
 
 
-def _manifest(root: Path) -> dict:
-    """current.json with its shape checked; the files it names are not looked at."""
+def _manifest(root: Path, name: str = MANIFEST) -> dict:
+    """A pointer file with its shape checked; the files it names are not looked at."""
     try:
-        data = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
+        data = json.loads((root / name).read_text(encoding="utf-8"))
         generation, parts = data["generation"], data["parts"]
         if not (_HEX.fullmatch(generation) and type(data["published_at"]) is int
-                and data["catalog"] == f"catalog-{generation}.duckdb"):
+                and data["catalog"] == f"catalog-{generation}.duckdb"
+                and type(data.get("sequence", 0)) is int):
             raise PublicationError("invalid manifest")
         for table in DAILY:
             latest, days = parts[table]["latest"], parts[table]["days"]
@@ -86,8 +100,16 @@ def _manifest(root: Path) -> dict:
         raise PublicationError(f"unreadable manifest: {type(exc).__name__}") from exc
 
 
+def _referenced(manifest: dict) -> dict[str, int | None]:
+    """Every file a publication needs, with its recorded size where there is one."""
+    names = {manifest["catalog"]: None}
+    for table in DAILY:
+        names.update((part["file"], part["size"]) for part in manifest["parts"][table]["days"].values())
+    return names
+
+
 def current(root: Path) -> dict:
-    """The active publication: generation, published_at, catalog and parts.
+    """The active publication: generation, published_at, sequence, catalog and parts.
 
     Every file it names must be present at its recorded size. Contents are only
     hashed by the publisher, when it decides whether to reuse a part.
@@ -106,11 +128,125 @@ def current(root: Path) -> dict:
     return data
 
 
+# --- readers and pruning exclude each other -------------------------------------
+
+def _advisory_lock(root: Path, *, exclusive: bool) -> int | None:
+    """A file descriptor holding the readers lock, or None when it is not free.
+
+    Many readers or one pruner, without waiting. The system drops the lock if
+    the process dies.
+    """
+    fd = os.open(root / READERS, os.O_RDWR | os.O_CREAT)
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            # Only exclusive byte ranges here: a reader takes one byte, a pruner all of them.
+            for slot in ([0] if exclusive else range(READER_SLOTS)):
+                os.lseek(fd, slot, os.SEEK_SET)
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, READER_SLOTS if exclusive else 1)
+                    return fd
+                except OSError:
+                    continue
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+                return fd
+            except OSError:
+                pass
+    except BaseException:
+        os.close(fd)
+        raise
+    os.close(fd)
+    return None
+
+
+def _release(con, fd: int) -> None:
+    try:
+        con.close()
+    finally:
+        os.close(fd)
+
+
+class _Reader:
+    """A DuckDB connection that keeps old generations from being pruned while open."""
+
+    def __init__(self, con, fd: int):
+        self._con = con
+        self.close = weakref.finalize(self, _release, con, fd)     # runs once: on close or collection
+
+    def __getattr__(self, name):
+        return getattr(self._con, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
 def connect(root: Path):
     """A read-only connection pinned to the publication that is current now."""
     root = Path(root).resolve()
-    catalog = root / current(root)["catalog"]
-    return duckdb.connect(str(catalog), read_only=True, config=_config(root, catalog))
+    for _ in range(100):
+        fd = _advisory_lock(root, exclusive=False)
+        if fd is not None:
+            break
+        time.sleep(0.05)        # a prune is deleting files
+    else:
+        raise PublicationError("old generations are being pruned")
+    try:
+        catalog = root / current(root)["catalog"]       # read under the lock
+        return _Reader(duckdb.connect(str(catalog), read_only=True, config=_config(root, catalog)), fd)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _prune(root: Path, manifest: dict, keep: int) -> None:
+    """Delete the files only generations older than the newest ``keep`` use.
+
+    Only generations recorded in our history files are candidates. Anything
+    wrong stops before the first deletion; a reader anywhere postpones it.
+    """
+    fd = _advisory_lock(root, exclusive=True)
+    if fd is None:
+        log.info("readers are active; old generations kept for now")
+        return
+    try:
+        histories = []
+        for path in root.glob("history-*.json"):
+            found = re.fullmatch(r"history-([0-9a-f]{32})\.json", path.name)
+            if not found:
+                continue
+            if path.is_symlink():
+                raise PublicationError(f"{path.name} is a link")
+            history = _manifest(root, path.name)
+            if history["generation"] != found[1]:
+                raise PublicationError(f"{path.name} describes another generation")
+            if history["generation"] != manifest["generation"]:
+                histories.append(history)
+        histories.sort(key=lambda h: h.get("sequence", 0), reverse=True)
+        kept, old = [manifest, *histories[:keep - 1]], histories[keep - 1:]
+        protected = {}
+        for publication in kept:
+            protected.update(_referenced(publication))
+        for name, size in protected.items():
+            path = root / name
+            if path.is_symlink() or not path.is_file() or size is not None and path.stat().st_size != size:
+                raise PublicationError(f"a kept generation lacks {name}")
+        doomed = [(history, [root / n for n in _referenced(history) if n not in protected]) for history in old]
+        if any(path.is_symlink() for _, paths in doomed for path in paths):
+            raise PublicationError("an old generation names a link")
+        for history, paths in doomed:
+            for path in paths:
+                path.unlink(missing_ok=True)
+            (root / f"history-{history['generation']}.json").unlink(missing_ok=True)
+    finally:
+        os.close(fd)
 
 
 # --- aggregates computed once per publication ---------------------------------
@@ -147,7 +283,7 @@ def query_gal_facets(con) -> dict:
         WHERE lang IS NOT NULL
         GROUP BY lang
         HAVING n >= 1000
-        ORDER BY n DESC
+        ORDER BY n DESC, lang ASC
         LIMIT 30
     """).fetchall()
     outlet_rows = con.execute("""
@@ -155,7 +291,7 @@ def query_gal_facets(con) -> dict:
         FROM gal
         WHERE outlet_name IS NOT NULL AND length(outlet_name) > 0
         GROUP BY outlet_name
-        ORDER BY n DESC
+        ORDER BY n DESC, outlet_name ASC
         LIMIT 100
     """).fetchall()
     total = con.execute("SELECT count(*) FROM gal").fetchone()[0]
@@ -203,14 +339,14 @@ def _intact(root: Path, part: dict) -> bool:
         return False
 
 
-def _verified(root: Path, previous: dict | None, dirty_days) -> dict:
+def _verified(root: Path, previous: dict | None, dirty_days, incremental: bool) -> dict:
     """Earlier parts that may be reused, hashed before the source is opened."""
-    if not previous or dirty_days is None:
+    if not previous or dirty_days is None and not incremental:
         return {}
     return {table: {
         "schema": previous["parts"][table]["schema"],
         "days": {day: part for day, part in previous["parts"][table]["days"].items()
-                 if int(day) not in dirty_days and _intact(root, part)},
+                 if int(day) not in (dirty_days or ()) and _intact(root, part)},
     } for table in DAILY}
 
 
@@ -224,12 +360,19 @@ def _reusable(root: Path, part: dict | None, count: int) -> bool:
         return False
 
 
+def _signatures(con, table: str, columns: str) -> dict[int, str]:
+    """A digest of each day's rows, so a correction that keeps the count is seen."""
+    return {day: f"{mixed}:{total}" for day, mixed, total in con.execute(
+        f"SELECT crawled_at // 1000000, bit_xor(hash({columns})), sum(hash({columns})::HUGEINT) "
+        f"FROM {table} GROUP BY 1").fetchall()}
+
+
 def _yield_to_writer(source: Path) -> None:
     if writer_waiting(source):
         raise PublicationError("writer waiting")
 
 
-def _copy_source(source: Path, root: Path, generation: str, reusable: dict,
+def _copy_source(source: Path, root: Path, generation: str, reusable: dict, incremental: bool,
                  created: list[Path]) -> tuple[dict, dict, dict]:
     """Everything read from the pipeline database, in one transaction.
 
@@ -239,7 +382,7 @@ def _copy_source(source: Path, root: Path, generation: str, reusable: dict,
     _yield_to_writer(source)
     con = duckdb.connect(str(source), read_only=True, config={
         "threads": "4", "memory_limit": "8GB",
-        "temp_directory": (root / "duckdb_tmp" / f"source-{generation}").as_posix()})
+        "temp_directory": _temp_dir(root, f"source-{generation}")})
     try:
         con.execute("BEGIN TRANSACTION")
         schemas = {table: _schema(con, table) for table in TABLES}
@@ -255,9 +398,14 @@ def _copy_source(source: Path, root: Path, generation: str, reusable: dict,
             if before and before["schema"] != schemas[table]:
                 before = None
             days = {}
-            for day, count in sorted(_day_counts(con, table).items()):
+            day_counts = _day_counts(con, table)
+            if incremental:
+                _yield_to_writer(source)
+            signatures = _signatures(con, table, columns) if incremental else {}
+            for day, count in sorted(day_counts.items()):
                 old = before["days"].get(str(day)) if before else None
-                if _reusable(root, old, count):
+                # Judged by content when incremental: no recorded signature, no reuse.
+                if _reusable(root, old, count) and (not incremental or old.get("signature") == signatures[day]):
                     days[str(day)] = old
                     continue
                 path = root / f"{table}-{day}-{generation}.parquet"
@@ -269,6 +417,8 @@ def _copy_source(source: Path, root: Path, generation: str, reusable: dict,
                     f"TO {_literal(path)} (FORMAT PARQUET, COMPRESSION SNAPPY)")
                 days[str(day)] = {"file": path.name, "count": count, "size": path.stat().st_size,
                                   "sha256": None}     # hashed once the source is closed
+                if incremental:
+                    days[str(day)]["signature"] = signatures[day]
             latest = con.execute(f"SELECT max(crawled_at) FROM {table}").fetchone()[0]
             parts[table] = {"schema": schemas[table], "latest": latest, "days": days}
         for table in WHOLE:
@@ -287,7 +437,7 @@ def _copy_source(source: Path, root: Path, generation: str, reusable: dict,
 
 
 def _build_catalog(root: Path, catalog: Path, parts: dict, whole: dict) -> None:
-    con = duckdb.connect(str(catalog), config=_config(root, catalog))
+    con = duckdb.connect(str(catalog), config=_config(root, catalog, memory_limit="4GB"))
     try:
         for table in DAILY:
             names = ", ".join(_name(n) for n, _ in parts[table]["schema"])
@@ -341,8 +491,9 @@ def _validate(root: Path, catalog: Path, parts: dict, counts: dict, previous: di
         raise PublicationError("the source is older than the current publication")
 
 
-def _swap(root: Path, manifest: dict) -> None:
-    pending = root / f"current-{manifest['generation']}.tmp"
+def _swap(root: Path, manifest: dict, name: str = MANIFEST) -> None:
+    """Write a pointer file in one step."""
+    pending = root / f"{Path(name).stem}-{manifest['generation']}.tmp"
     try:
         with open(pending, "w", encoding="utf-8") as f:
             json.dump(manifest, f)
@@ -350,7 +501,7 @@ def _swap(root: Path, manifest: dict) -> None:
             os.fsync(f.fileno())
         for attempt in range(20):
             try:
-                os.replace(pending, root / MANIFEST)
+                os.replace(pending, root / name)
                 return
             except PermissionError:     # Windows: a reader has the pointer open this instant
                 if attempt == 19:
@@ -360,14 +511,40 @@ def _swap(root: Path, manifest: dict) -> None:
         pending.unlink(missing_ok=True)
 
 
-def publish(source: Path, root: Path, *, dirty_days=None) -> str:
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _check_age(latest: int, max_age_minutes: int) -> None:
+    try:
+        newest = datetime.strptime(str(latest), "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+    except ValueError as exc:
+        raise PublicationError("the newest article time is not a time") from exc
+    age = (_utcnow() - newest).total_seconds() / 60
+    if age > max_age_minutes:
+        raise PublicationError(f"the source is stale: newest article {age:.0f} minutes old")
+    if age < -FUTURE_MINUTES:
+        raise PublicationError("the newest article is in the future")
+
+
+def publish(source: Path, root: Path, *, dirty_days=None, incremental: bool = False,
+            keep_generations: int | None = None, max_age_minutes: int | None = None) -> str:
     """Publish ``source`` under ``root`` and return the new generation.
 
     ``dirty_days`` None copies every day again. A collection (possibly empty) is
     incremental: a day's file is reused when it is not listed, holds as many rows
     as the source and still hashes as recorded. A correction that keeps the row
     count is only picked up if its day is listed.
+
+    ``incremental`` compares each day's content instead, at the cost of reading
+    it all; listed days are still copied again. ``keep_generations`` (2 or more)
+    records replaced generations and prunes older recorded ones when no reader
+    is open. ``max_age_minutes`` refuses a stale or future-dated source.
     """
+    if keep_generations is not None and keep_generations < 2:
+        raise PublicationError("keep at least 2 generations")
+    if max_age_minutes is not None and max_age_minutes <= 0:
+        raise PublicationError("the maximum age must be positive")
     source, root = Path(source).resolve(), Path(root).resolve()
     if not source.is_file():
         raise PublicationError("source database not found")
@@ -382,11 +559,14 @@ def publish(source: Path, root: Path, *, dirty_days=None) -> str:
     published = False
     try:
         os.write(lock, str(os.getpid()).encode())
+        (root / READERS).touch()
         previous = _manifest(root) if (root / MANIFEST).exists() else None
         generation = uuid.uuid4().hex
         dirty = None if dirty_days is None else {int(day) for day in dirty_days}
-        reusable = _verified(root, previous, dirty)
-        parts, whole, counts = _copy_source(source, root, generation, reusable, created)
+        reusable = _verified(root, previous, dirty, incremental)
+        parts, whole, counts = _copy_source(source, root, generation, reusable, incremental, created)
+        if max_age_minutes is not None:
+            _check_age(parts["gal"]["latest"], max_age_minutes)
         for table in DAILY:
             for part in parts[table]["days"].values():
                 part["sha256"] = part["sha256"] or _hash(root / part["file"])
@@ -396,9 +576,21 @@ def publish(source: Path, root: Path, *, dirty_days=None) -> str:
         _validate(root, catalog, parts, counts, previous)
         for path in whole.values():     # now inside the catalog
             path.unlink()
-        _swap(root, {"generation": generation, "published_at": int(time.time()),
-                     "catalog": catalog.name, "parts": parts})
+        manifest = {"generation": generation, "published_at": int(time.time()),
+                    "sequence": (previous or {}).get("sequence", 0) + 1,
+                    "catalog": catalog.name, "parts": parts}
+        if keep_generations and previous:
+            history = f"history-{previous['generation']}.json"
+            if not (root / history).exists():
+                created.append(root / history)
+            _swap(root, previous, history)
+        _swap(root, manifest)
         published = True
+        if keep_generations:
+            try:
+                _prune(root, manifest, keep_generations)
+            except Exception:
+                log.warning("old generations not pruned", exc_info=True)
         return generation
     finally:
         try:
@@ -418,11 +610,15 @@ def main(argv=None) -> int:
     parser.add_argument("--source", type=Path, required=True, help="pipeline database, opened read-only")
     parser.add_argument("--root", type=Path, required=True, help="publication directory")
     parser.add_argument("--dirty-day", type=int, action="append", metavar="YYYYMMDD",
-                        help="incremental: copy this day again; repeatable")
+                        help="copy this day again and reuse the others by row count; repeatable")
+    parser.add_argument("--incremental", action="store_true", help="reuse days whose content is unchanged")
+    parser.add_argument("--keep-generations", type=int, metavar="N", help="prune beyond N (at least 2)")
+    parser.add_argument("--max-age-minutes", type=int, metavar="M", help="refuse a source older than this")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     started = time.monotonic()
-    generation = publish(args.source, args.root, dirty_days=args.dirty_day)
+    generation = publish(args.source, args.root, dirty_days=args.dirty_day, incremental=args.incremental,
+                         keep_generations=args.keep_generations, max_age_minutes=args.max_age_minutes)
     log.info("published %s in %.1fs", generation, time.monotonic() - started)
     print(generation)
     return 0

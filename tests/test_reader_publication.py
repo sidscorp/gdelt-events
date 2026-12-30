@@ -1,9 +1,12 @@
 """An immutable published copy for the dashboard. Synthetic file databases; no app, no network."""
+import gc
 import json
+import logging
+import os
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import duckdb
@@ -104,7 +107,7 @@ def files(root):
 def test_a_publication_is_complete_and_read_only(source, root):
     generation = rp.publish(source, root)
     manifest = rp.current(root)
-    assert set(manifest) == {"generation", "published_at", "catalog", "parts"}
+    assert set(manifest) == {"generation", "published_at", "sequence", "catalog", "parts"}
     assert manifest["generation"] == generation and abs(manifest["published_at"] - time.time()) < 60
     assert sorted(parts(root)) == [20261227, 20261228, 20261229] == sorted(parts(root, "gal_recent"))
     with duckdb.connect(str(source), read_only=True) as con:
@@ -115,7 +118,7 @@ def test_a_publication_is_complete_and_read_only(source, root):
     assert columns["gkg"] == list(rp.GKG_COLUMNS)
     ids = [r[0] for r in read(root, "SELECT rowid FROM gal ORDER BY rowid")]
     assert len(set(ids)) == 5 and {i // rp.ROWS_PER_DAY for i in ids} == set(parts(root))
-    assert read(root, "SELECT current_setting('threads')") == [(2,)]
+    assert read(root, "SELECT current_setting('threads')") == [(4,)]
     assert {r[0] for r in read(root, "SELECT index_name FROM duckdb_indexes()")} == {
         "idx_clusters_cluster_id", "idx_cluster_members_article_url"}
     with pytest.raises(duckdb.Error):
@@ -531,3 +534,265 @@ def test_a_cold_front_page_reads_the_publication_while_the_source_is_unavailable
     assert api_feed._feed_cache                              # the next visitor hits it
     with client.application.test_request_context("/"):
         assert pages._ssr_feed("custom-1", "24") is None and pages._ssr_feed("", "720") is None
+
+
+# --- content-based incremental -------------------------------------------------------
+
+def test_incremental_sees_a_correction_that_keeps_the_count(source, root):
+    rp.publish(source, root, incremental=True)
+    first = parts(root)
+    rp.publish(source, root, incremental=True)
+    assert parts(root) == first                                       # nothing changed
+    change(source, "UPDATE gal SET description = 'Corrected.' WHERE url LIKE '%bridge'")
+    rp.publish(source, root, incremental=True)
+    assert parts(root)[20261227] != first[20261227] and parts(root)[20261228] == first[20261228]
+    assert read(root, "SELECT count(*) FROM gal WHERE description = 'Corrected.'") == [(1,)]
+    second = parts(root)
+    rp.publish(source, root, incremental=True, dirty_days=[20261229])     # a named day is still copied
+    assert parts(root)[20261229] != second[20261229] and parts(root)[20261228] == second[20261228]
+
+
+def test_parts_without_a_recorded_signature_are_never_assumed_unchanged(source, root):
+    rp.publish(source, root)
+    first = parts(root)
+    rp.publish(source, root, incremental=True)
+    assert not set(parts(root).values()) & set(first.values())
+    assert all("signature" in p for p in rp.current(root)["parts"]["gal"]["days"].values())
+
+
+# --- freshness ---------------------------------------------------------------------
+
+@pytest.mark.parametrize(("minutes_after", "reason"), [
+    (10, None), (59, None), (61, "stale"), (-4, None), (-6, "future"),
+])
+def test_the_newest_article_must_be_recent_when_asked(source, root, monkeypatch, minutes_after, reason):
+    newest = datetime(2026, 12, 29, 14, tzinfo=timezone.utc)
+    monkeypatch.setattr(rp, "_utcnow", lambda: newest + timedelta(minutes=minutes_after))
+    if reason is None:
+        assert rp.publish(source, root, max_age_minutes=60)
+        return
+    with pytest.raises(rp.PublicationError, match=reason):
+        rp.publish(source, root, max_age_minutes=60)
+    assert not (root / rp.MANIFEST).exists() and not list(root.glob("*.parquet"))
+
+
+# --- retention ---------------------------------------------------------------------
+
+def catalogs(root):
+    return {p.name for p in root.glob("catalog-*.duckdb")}
+
+
+def publish_again(source, root, name, **kwargs):
+    grow(source, name, 20261229, hour=15)
+    return rp.publish(source, root, dirty_days=[], keep_generations=2, **kwargs)
+
+
+def test_without_retention_nothing_is_recorded_or_deleted(source, root):
+    for _ in range(3):
+        rp.publish(source, root)
+    assert len(catalogs(root)) == 3 and not list(root.glob("history-*"))
+    with pytest.raises(rp.PublicationError, match="at least 2"):
+        rp.publish(source, root, keep_generations=1)
+
+
+def test_only_the_newest_generations_and_what_they_share_are_kept(source, root):
+    rp.publish(source, root)
+    (root / "notes.txt").write_text("mine")
+    (root / f"catalog-{'0' * 32}.duckdb").write_text("unknown")
+    (root / f"gal-20200101-{'0' * 32}.parquet").write_text("unknown")
+    generations = [publish_again(source, root, f"n{i}") for i in range(4)]     # within one second
+    assert catalogs(root) == {f"catalog-{g}.duckdb" for g in generations[-2:]} | {f"catalog-{'0' * 32}.duckdb"}
+    assert [p.name for p in root.glob("history-*")] == [f"history-{generations[-2]}.json"]
+    assert (root / "notes.txt").read_text() == "mine" and (root / f"gal-20200101-{'0' * 32}.parquet").exists()
+    assert read(root, "SELECT count(*) FROM gal") == [(9,)]              # reused older days survive
+    previous = json.loads((root / f"history-{generations[-2]}.json").read_text())
+    assert all((root / name).is_file() for name in rp._referenced(previous))
+
+
+def test_an_open_reader_postpones_pruning(source, root):
+    rp.publish(source, root)
+    reader = rp.connect(root)
+    for i in range(3):
+        publish_again(source, root, f"n{i}")
+    assert len(catalogs(root)) == 4 and reader.execute("SELECT count(*) FROM gal").fetchone() == (5,)
+    reader.close()
+    reader.close()                                                       # harmless twice
+    publish_again(source, root, "after")
+    assert len(catalogs(root)) == 2
+
+
+@pytest.mark.parametrize("release", ["context", "collected"])
+def test_a_reader_releases_on_exit_or_collection(source, root, release):
+    rp.publish(source, root)
+    if release == "context":
+        with rp.connect(root) as reader:
+            assert rp._advisory_lock(root, exclusive=True) is None
+            reader.execute("SELECT 1")
+    else:
+        rp.connect(root)
+        gc.collect()
+    fd = rp._advisory_lock(root, exclusive=True)
+    assert fd is not None
+    os.close(fd)
+
+
+READ = """
+import sys, time, pathlib
+sys.path.insert(0, sys.argv[1])
+from pipeline import reader_publication as rp
+con = rp.connect(pathlib.Path(sys.argv[2]))
+pathlib.Path(sys.argv[3]).touch()
+deadline = time.time() + 60
+while not pathlib.Path(sys.argv[4]).exists() and time.time() < deadline:
+    time.sleep(0.05)
+print(con.execute("SELECT count(*) FROM gal").fetchone()[0])
+"""
+
+
+def test_a_reader_in_another_process_postpones_pruning(tmp_path, source, root):
+    rp.publish(source, root)
+    ready, release = tmp_path / "ready", tmp_path / "release"
+    reader = subprocess.Popen([sys.executable, "-c", READ, str(ROOT), str(root), str(ready), str(release)],
+                              stdout=subprocess.PIPE, text=True)
+    try:
+        deadline = time.time() + 60
+        while not ready.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        for i in range(3):
+            publish_again(source, root, f"n{i}")
+        assert len(catalogs(root)) == 4
+    finally:
+        release.touch()
+        out, _ = reader.communicate(timeout=60)
+    assert out.strip() == "5"
+    publish_again(source, root, "after")
+    assert len(catalogs(root)) == 2
+
+
+@pytest.mark.parametrize("damage", ["junk", "wrong generation", "link", "missing kept part"])
+def test_anything_wrong_stops_pruning_before_any_deletion(source, root, caplog, damage):
+    rp.publish(source, root)
+    publish_again(source, root, "one")
+    history = next(root.glob("history-*.json"))
+    if damage == "junk":
+        (root / f"history-{'1' * 32}.json").write_text("{")
+    elif damage == "wrong generation":
+        (root / f"history-{'1' * 32}.json").write_text(history.read_text())
+    elif damage == "link":
+        try:
+            (root / f"history-{'1' * 32}.json").symlink_to(history)
+        except OSError:
+            pytest.skip("symlinks need a privilege here")
+    else:
+        rp.publish(source, root)                                  # untracked, then break what is current
+    before = {p.name for p in root.iterdir()}
+    if damage == "missing kept part":
+        kept = rp.current(root)
+        missing = next(iter(kept["parts"]["gal"]["days"].values()))["file"]
+        (root / missing).unlink()
+        with pytest.raises(rp.PublicationError, match="lacks"):
+            rp._prune(root, kept, 2)
+        assert {p.name for p in root.iterdir()} == before - {missing}
+        return
+    with caplog.at_level(logging.WARNING):
+        generation = publish_again(source, root, "two")
+    assert rp.current(root)["generation"] == generation and "not pruned" in caplog.text
+    assert before <= {p.name for p in root.iterdir()}
+
+
+def test_a_failed_swap_prunes_nothing_and_leaves_no_history(source, root, monkeypatch):
+    rp.publish(source, root)
+    publish_again(source, root, "one")
+    before = files(root)
+    real = rp.os.replace
+    monkeypatch.setattr(rp.os, "replace", lambda src, dst: (_ for _ in ()).throw(OSError("disk"))
+                        if Path(dst).name == rp.MANIFEST else real(src, dst))
+    with pytest.raises(OSError, match="disk"):
+        publish_again(source, root, "two")
+    assert files(root) == before
+
+
+def test_the_command_line_accepts_the_new_options(source, root):
+    command = [sys.executable, "-m", "pipeline.reader_publication", "--source", str(source), "--root", str(root),
+               "--incremental", "--keep-generations", "2"]
+    for _ in range(3):
+        assert subprocess.run(command, cwd=ROOT, capture_output=True, timeout=120).returncode == 0
+    assert len(catalogs(root)) == 2
+    done = subprocess.run(command + ["--max-age-minutes", "1"], cwd=ROOT, capture_output=True, text=True,
+                          timeout=120)
+    assert done.returncode != 0 and ("stale" in done.stderr or "future" in done.stderr)
+
+
+def test_tied_facets_and_global_events_keep_deterministic_order(source, root):
+    with duckdb.connect(str(source)) as con:
+        for outlet in ("Zeta Wire", "Alpha Wire", "Mid Wire"):
+            url = f"https://ex.test/{outlet.split()[0].lower()}"
+            for table in ("gal", "gal_recent"):
+                con.execute(
+                    f"INSERT INTO {table} ({RECENT_COLUMNS}) VALUES "
+                    "(?, 20261229150000, 20261229150000, 'ex.test', ?, NULL, NULL, 'Shared headline', NULL, 'desc', 'en', NULL)",
+                    [url, outlet],
+                )
+        for cid in ("c-z", "c-a", "c-m"):
+            members = json.dumps([{"url": f"https://ex.test/{cid}", "crawled_at": 20261229150000,
+                                   "title": f"Cluster {cid}", "desc": "d", "outlet": "ex.test"}])
+            con.execute(
+                "INSERT INTO clusters (cluster_id, rep_url, title, size, first_seen, latest_seen, members_json) "
+                "VALUES (?, ?, ?, 5, 20261229140000, 20261229150000, ?)",
+                [cid, f"https://ex.test/{cid}", f"Cluster {cid}", members],
+            )
+    rp.publish(source, root)
+    with duckdb.connect(str(source), read_only=True) as orig, rp.connect(root) as pub:
+        assert rp.query_gal_facets(orig) == rp.read_precomputed(pub, "gal_facets")
+        top = [name for name, _ in rp.read_precomputed(pub, "gal_facets")["top_outlets"]]
+        tied = [name for name in top if name in ("Alpha Wire", "Mid Wire", "Zeta Wire")]
+        assert tied == ["Alpha Wire", "Mid Wire", "Zeta Wire"]
+
+        orig_cards = articles._global_window_events(orig, 20261229000000, cluster_limit=2, singles_limit=2)
+        pub_cards = articles._global_window_events(pub, 20261229000000, cluster_limit=2, singles_limit=2)
+        assert [c["url"] for c in orig_cards] == [c["url"] for c in pub_cards]
+
+
+def test_single_pass_search_and_linked_headlines_match_across_source_and_publication(source, root):
+    with duckdb.connect(str(source)) as con:
+        rows = [
+            ("https://news.test/apple-1", 20261229160000, "news.test", "News", "Apple ships update", "details", "en"),
+            ("https://news.test/apple-blank", 20261229160001, "news.test", "News", "   ", "Apple mentioned", "en"),
+            ("file:///bad-apple", 20261229160002, "news.test", "News", "Apple bad scheme", "desc", "en"),
+            ("https://news.test/cafe", 20261229160003, "news.test", "News", "Café opening", "desc", "en"),
+            ("https://news.test/pct", 20261229160004, "news.test", "News", "100% Apple growth", "desc", "en"),
+        ]
+        for url, at, dom, outlet, title, desc, lang in rows:
+            for table in ("gal", "gal_recent"):
+                con.execute(
+                    f"INSERT INTO {table} ({RECENT_COLUMNS}) VALUES "
+                    "(?, ?, ?, ?, ?, NULL, NULL, ?, NULL, ?, ?, NULL)",
+                    [url, at, at, dom, outlet, title, desc, lang],
+                )
+    rp.publish(source, root)
+
+    app = Flask(__name__)
+    queries = [
+        "q=Apple&hours=720&order=date&rollup=0&per_page=10",
+        "q=Apple&hours=720&order=date&rollup=0&per_page=10&linked_headlines=1",
+        "q=NoSuchTermEver&hours=720&order=date&rollup=0&per_page=10",
+        "q=Caf%C3%A9&hours=720&order=date&rollup=0&per_page=10",
+        "q=100%25&hours=720&order=date&rollup=0&per_page=10",
+    ]
+    with duckdb.connect(str(source), read_only=True) as orig, rp.connect(root) as pub:
+        for qs in queries:
+            with app.test_request_context(f"/api/articles?{qs}"):
+                t_orig, r_orig = articles._fetch_gal_plain(orig, articles.request, 10, 1)
+                t_pub, r_pub = articles._fetch_gal_plain(pub, articles.request, 10, 1)
+                assert (t_orig, r_orig) == (t_pub, r_pub)
+        with app.test_request_context("/api/articles?q=Apple&hours=720&order=date&rollup=0&per_page=10&linked_headlines=1"):
+            total, got = articles._fetch_gal_plain(pub, articles.request, 10, 1)
+            assert total == 2
+            assert [r[0] for r in got] == ["https://news.test/pct", "https://news.test/apple-1"]
+
+
+def test_temp_dir_creates_parent_directory_for_windows_spill(tmp_path):
+    fresh = tmp_path / "fresh-root"
+    spill = rp._temp_dir(fresh, "catalog-abc")
+    assert (fresh / "duckdb_tmp").is_dir()
+    assert spill.endswith("/duckdb_tmp/catalog-abc")

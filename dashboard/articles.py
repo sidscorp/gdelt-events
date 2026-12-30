@@ -27,6 +27,7 @@ from webutil import _phase, usable_title
 from importance import explain_importance
 from importance import compute_importance
 from wire_fingerprint import count_reports
+from pipeline import reader_publication
 from pipeline.source_policy import AGGREGATORS, authority
 # Cluster helpers live in briefing.py; importing them here (not the other way)
 # keeps the dependency acyclic — briefing.py imports _window_events lazily.
@@ -337,10 +338,17 @@ _data_version_memo = (0.0, "0")  # (checked_at, version)
 
 
 def _data_version():
-    """mtime of data/data_version.txt (written by gdelt_ingest after each cycle
-    that loaded files). Memoized 5s so cache hits never stat() more than
-    occasionally. '0' when the marker doesn't exist yet."""
+    """The published generation when the reader is isolated; otherwise the
+    mtime of data/data_version.txt (written by gdelt_ingest after each cycle
+    that loaded files). The mtime is memoized 5s so cache hits never stat() more
+    than occasionally. '0' when the marker doesn't exist yet."""
     global _DATA_VERSION_PATH, _data_version_memo
+    root = reader_publication.configured_root()
+    if root:
+        try:
+            return reader_publication.current(root)["generation"]
+        except reader_publication.PublicationError:
+            return "unpublished"
     now = time.time()
     checked_at, version = _data_version_memo
     if now - checked_at < 5:

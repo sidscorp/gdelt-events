@@ -328,3 +328,19 @@ def test_topic_activity_waits_out_a_lock_and_keeps_snapshot_on_failure(tmp_path,
         topic_activity.refresh(db)
     assert len(calls) == 3
     assert snapshot.read_bytes() == published
+
+
+def test_rows_sharing_a_time_are_neither_skipped_nor_queued_twice(tmp_path, load, monkeypatch):
+    job = load("embed_new_articles")
+    monkeypatch.setattr(job, "DUCKDB_CHUNK", 2)
+    job.embedding_store.init()
+    at = 20261229120000
+    with duckdb.connect(str(tmp_path / "gdelt.duckdb")) as con:
+        con.execute("CREATE TABLE gal (url VARCHAR, crawled_at BIGINT, title VARCHAR, "
+                    "description VARCHAR, language VARCHAR)")
+        rows = [("a", at), ("b", at), ("c", at), ("c", at), ("d", at), ("e", at),
+                ("a", at + 1), ("f", at + 1), (None, at), ("  ", at), ("old", at - 5)]
+        con.executemany("INSERT INTO gal VALUES (?, ?, 'Title', 'Text', 'en')", rows)
+        found = job.find_missing_urls(con, 100)
+        assert [r[0] for r in found] == ["old", "a", "b", "c", "d", "e", "f"]
+        assert [r[0] for r in job.find_missing_urls(con, 4)] == ["old", "a", "b", "c"]

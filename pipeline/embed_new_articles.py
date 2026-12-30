@@ -49,22 +49,27 @@ def find_missing_urls(con, max_count: int, hours_back: int = 0) -> list[tuple[st
     else:
         cursor_ts = 0
 
+    # A keyset on (time, URL): a batch of thousands shares one time, so time alone would skip rows.
+    last_url, queued = None, set()
     while len(found) < max_count:
+        after = ("crawled_at > ?", [cursor_ts]) if last_url is None else (
+            "crawled_at >= ? AND (crawled_at > ? OR url > ?)", [cursor_ts, cursor_ts, last_url])
         chunk = con.execute(
             "SELECT url, crawled_at, title, description FROM gal "
-            "WHERE language = 'en' AND crawled_at > ? "
-            "ORDER BY crawled_at LIMIT ?",
-            [cursor_ts, DUCKDB_CHUNK],
+            f"WHERE language = 'en' AND url IS NOT NULL AND trim(url) <> '' AND {after[0]} "
+            "ORDER BY crawled_at, url LIMIT ?",
+            [*after[1], DUCKDB_CHUNK],
         ).fetchall()
         if not chunk:
             break
 
-        cursor_ts = chunk[-1][1]
+        last_url, cursor_ts = chunk[-1][0], chunk[-1][1]
         urls = [row[0] for row in chunk]
         missing = set(embedding_store.get_missing_urls(urls))
 
         for url, _, title, desc in chunk:
-            if url in missing:
+            if url in missing and url not in queued:
+                queued.add(url)
                 found.append((url, title or "", desc or ""))
                 if len(found) >= max_count:
                     break

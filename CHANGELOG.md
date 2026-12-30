@@ -17,6 +17,24 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-30 — Local experiment: isolate dashboard reads and generation
+
+**What** — Publish versioned Parquet days and a read-only catalog, precompute
+facets and stats, and allow scheduled generation on a separate loopback worker.
+Page missing embeddings by time and URL without queuing repeated URLs.
+**Why** — Pipeline writes block cold pages. Filters hit a shared DuckDB memory
+ceiling. A 5,200-URL synthetic batch with one timestamp lost 200 URLs when
+the cursor advanced by timestamp alone.
+**How it was verified** — A million synthetic rows, four Flask clients and a
+separate writer: all 100 comparisons matched. Cold homepage 189.5 ms; event,
+topic and keyword search p95 85.2, 40.1 and 111.9 ms (32 each). Tested rejected
+publications, role routing, worker authorization and equal-time paging.
+**Files** — pipeline/reader_publication.py, prewarm_briefings.py and
+embed_new_articles.py; dashboard db, articles, routes and serve; reader tests,
+semantic recovery tests, scripts/reader_rehearsal.py and docs/isolated-reader.md.
+**Notes** — Not deployed. Publication and worker roles require explicit
+configuration. No scheduler changes, data repair or new frontend assets.
+
 ## 2026-12-30 — Candidate: preserve public reading during database writes
 
 **What** — Save bounded public feed and event data in SQLite. Yield new dashboard

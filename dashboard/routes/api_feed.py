@@ -15,7 +15,7 @@ import discovery
 import reader_store
 from _paths import DATA_DIR
 from views import VIEWS, find_view
-from pipeline import topic_activity
+from pipeline import reader_publication, topic_activity
 from models import get_user_db, get_user_pills
 from db import get_db, _arm_statement_timeout, _hours_cutoff
 from parsers import (
@@ -531,21 +531,11 @@ def api_stats():
     if con is None:
         return jsonify({"error": "Database busy", "total_articles": 0, "sources": 0, "latest_ago": "loading..."}), 503
     try:
-        # GKG side — primary metadata (earliest/latest come from here)
-        gkg_row = con.execute("""
-            SELECT count(*), min("V1DATE"), max("V1DATE"),
-                   count(DISTINCT "V2SOURCECOMMONNAME")
-            FROM gkg
-        """).fetchone()
-        # Only GAL is browsable in the article feed. Its range can differ from GKG.
-        try:
-            gal_row = con.execute(
-                "SELECT count(*), max(crawled_at), count(DISTINCT domain), min(crawled_at) FROM gal"
-            ).fetchone()
-        except Exception:
-            gal_row = (0, None, 0, None)
+        raw = (reader_publication.read_precomputed(con, "stats") if reader_publication.configured_root()
+               else reader_publication.query_stats(con))
     finally:
         con.close()
+    gkg_row, gal_row = raw["gkg"], raw["gal"]
 
     latest_dt = format_timestamp(gkg_row[2])
     earliest_dt = format_timestamp(gkg_row[1])
@@ -683,35 +673,20 @@ _FACETS_MEMORY_LIMIT = "4GB"
 req_log = logging.getLogger("dashboard.requests")
 
 
-def _query_gal_facets(con):
-    """Build the complete facet payload, or raise without a partial result."""
-    # Top 30 languages by count. Limit to those with meaningful volume.
-    lang_rows = con.execute("""
-        SELECT COALESCE(NULLIF(language, ''), NULL) AS lang, count(*) AS n
-        FROM gal
-        WHERE lang IS NOT NULL
-        GROUP BY lang
-        HAVING n >= 1000
-        ORDER BY n DESC
-        LIMIT 30
-    """).fetchall()
-    outlet_rows = con.execute("""
-        SELECT outlet_name, count(*) AS n
-        FROM gal
-        WHERE outlet_name IS NOT NULL AND length(outlet_name) > 0
-        GROUP BY outlet_name
-        ORDER BY n DESC
-        LIMIT 100
-    """).fetchall()
-    total = con.execute("SELECT count(*) FROM gal").fetchone()[0]
+def _facet_payload(raw):
     return {
         "languages": [
-            {"code": r[0], "name": _LANG_NAMES.get(r[0], r[0]), "count": r[1]}
-            for r in lang_rows
+            {"code": code, "name": _LANG_NAMES.get(code, code), "count": count}
+            for code, count in raw["languages"]
         ],
-        "top_outlets": [{"name": r[0], "count": r[1]} for r in outlet_rows],
-        "total": total,
+        "top_outlets": [{"name": name, "count": count} for name, count in raw["top_outlets"]],
+        "total": raw["total"],
     }
+
+
+def _query_gal_facets(con):
+    """Build the complete facet payload, or raise without a partial result."""
+    return _facet_payload(reader_publication.query_gal_facets(con))
 
 
 @bp.route("/api/gal_facets")
@@ -719,17 +694,24 @@ def api_gal_facets():
     """Return language and top-outlet facets for the GAL source. Cached
     for 10 minutes to avoid repeated count-distinct queries."""
     now = time.time()
-    if _facets_cache["data"] and now - _facets_cache["at"] < _FACETS_TTL_S:
+    isolated = bool(reader_publication.configured_root())
+    # A published copy changes all at once, so its facets are kept per generation.
+    version = _data_version() if isolated else None
+    if (_facets_cache["data"] and _facets_cache.get("version") == version
+            and now - _facets_cache["at"] < _FACETS_TTL_S):
         return jsonify(_facets_cache["data"])
 
     con = get_db()
     if con is None:
         return jsonify({"error": "Database busy"}), 503
     try:
-        # Only these two cold, full-corpus scans get more headroom. Keep the
-        # tighter default on every feed connection.
-        con.execute(f"SET memory_limit='{_FACETS_MEMORY_LIMIT}'")
-        data = _query_gal_facets(con)
+        if isolated:
+            data = _facet_payload(reader_publication.read_precomputed(con, "gal_facets"))
+        else:
+            # Only these two cold, full-corpus scans get more headroom. Keep the
+            # tighter default on every feed connection.
+            con.execute(f"SET memory_limit='{_FACETS_MEMORY_LIMIT}'")
+            data = _query_gal_facets(con)
     except Exception:
         # The scheduled task discards Flask's stderr; retain the real DuckDB
         # failure beside the request's 500 timing for the next diagnosis.
@@ -738,8 +720,7 @@ def api_gal_facets():
     finally:
         con.close()
 
-    _facets_cache["at"] = now
-    _facets_cache["data"] = data
+    _facets_cache.update(at=now, data=data, version=version)
     return jsonify(data)
 
 

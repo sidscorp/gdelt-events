@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 import duckdb
 
 from _paths import DB_PATH
+from pipeline import reader_publication
 from pipeline.writer_intent import writer_waiting
 
 
@@ -44,7 +45,17 @@ def get_db(max_retries=3):
     dashboard process from accumulating DuckDB page cache across requests.
     Read-only mode still allows multiple readers in parallel. While a writer is
     queued, no new reader is opened at all.
+
+    With GDELT_READER_ROOT set only the published copy is read; when it is not
+    usable there is no connection, never a fall back to the pipeline database.
     """
+    root = reader_publication.configured_root()
+    if root:
+        try:
+            return reader_publication.connect(root)
+        except Exception as exc:
+            log.warning("reader publication unavailable: %s", type(exc).__name__)
+            return None
     for attempt in range(max_retries):
         if writer_waiting(DB_PATH):
             return None

@@ -10,10 +10,11 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import duckdb
-from flask import Blueprint, render_template, current_app, request, Response
+from flask import Blueprint, render_template, current_app, g, request, Response
 
 import reader_store
 import rolling_now
+from pipeline import reader_publication
 from db import get_db, _arm_statement_timeout
 from views import UNDER_THE_RADAR_VIEWS, VIEWS, find_view
 
@@ -50,11 +51,24 @@ def _resolve_view_hours():
 _SSR_STALE_MAX_S = 900  # one ingest cycle — never serve older than the last but one
 
 
+def _published_feed():
+    """Page one through the feed API, in the current canonical request; None when it has none."""
+    from routes.api_feed import api_articles
+    try:
+        g._req_phases = getattr(g, "_req_phases", {})
+        response = current_app.make_response(api_articles())
+        data = response.get_json(silent=True)
+    except Exception:
+        current_app.logger.warning("front page feed unavailable", exc_info=True)
+        return None
+    return data if response.status_code == 200 and data and data.get("articles") else None
+
+
 def _ssr_feed(view_id, hours):
     """Page 1 of the feed straight from the warmed in-process cache.
 
-    Cache hit or nothing: this path must NEVER open a DuckDB connection or
-    trigger a recompute (issue #6). The probe request context mirrors the
+    Cache hit or nothing: this path must NEVER open the pipeline database or
+    trigger a recompute (issue #6); only a published copy may be read here. The probe request context mirrors the
     exact query string the client and pipeline/warm_feed.py send, so the key
     lands on the warmed entry.
 
@@ -73,6 +87,12 @@ def _ssr_feed(view_id, hours):
         with current_app.test_request_context(f"/api/articles?{qs}"):
             key = _feed_cache_key()
             name = reader_store.feed_name(request.args)
+            cached = _feed_cache.get(key)
+            # A published copy is cheap to read: a cold front page asks it now.
+            if name and reader_publication.configured_root() and not (cached and cached[0] > time.time()):
+                data = _published_feed()
+                if data:
+                    return data
         now = time.time()
         hit = _feed_cache.get(key)
         if hit and hit[0] > now:
@@ -755,7 +775,9 @@ def event_detail(cluster_id):
     related_events = []
     from_view_arg = (request.args.get("from") or "").strip()
     saved = reader_store.load("event", cluster_id)
-    hot = bool(saved) and saved[1] < HOT_EVENT_S and not saved[0].get("prefetched")
+    # A published copy can change at any moment and is cheap to open, so it is always asked.
+    hot = (bool(saved) and saved[1] < HOT_EVENT_S and not saved[0].get("prefetched")
+           and not reader_publication.configured_root())
     try:
         if not hot:
             # With a saved copy to fall back on, do not wait for a busy library.

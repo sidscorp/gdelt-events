@@ -659,6 +659,8 @@ def cache_plan(now=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8015, help="Dashboard port (default: 8015)")
+    parser.add_argument("--generation-port", type=int, default=None,
+                        help="Send generation requests to a separate briefing worker on this port")
     parser.add_argument("--force", action="store_true",
                         help="Force Now regeneration even if fresh (never force Daily)")
     parser.add_argument("--workers", type=int, default=None,
@@ -677,7 +679,10 @@ def main():
                         help="Skip generating frozen day-by-day AI event timelines after prewarm")
     args = parser.parse_args()
 
-    base_url = f"http://localhost:{args.port}"
+    if args.generation_port is not None and (
+            args.port != 8015 or args.generation_port in (8015, 8016) or not 0 < args.generation_port < 65536):
+        parser.error("--generation-port needs --port 8015 and a port of its own, not 8015 or 8016")
+    base_url = f"http://localhost:{args.generation_port or args.port}"
 
     ver = current_version()
     if not ver:

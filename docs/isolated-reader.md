@@ -22,10 +22,12 @@ python -m pipeline.reader_publication --source "$COPY" --root "$PUBLICATION"
 python -m pipeline.reader_publication --source "$COPY" --root "$PUBLICATION" --dirty-day 20261230
 ```
 
-The first form is a full build. The second reuses unchanged daily GAL and
-recent GAL files. **List every affected UTC crawl day**, not publication day,
-for same-count corrections. Without a reliable change ledger, use full builds.
-The seven remaining tables, including a GKG projection, refresh in full.
+The first form is a full build. The second reuses unchanged daily `gal`,
+`gal_recent`, and `gkg` files (preserving `NULL` `V1DATE` rows in `gkg` bucket
+`00000000`). **List every affected UTC crawl day**, not publication day,
+for same-count corrections. Without a reliable change ledger, use full builds
+or `--incremental` on small datasets (avoid `--incremental` on the 45M-row
+production `gal` table). The six remaining `WHOLE` tables refresh in full.
 Readers use absolute local paths. Do not move a catalog to another directory.
 
 Only one publisher runs. It yields between copies if a writer announces itself.

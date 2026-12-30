@@ -17,6 +17,34 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-30 — Local experiment: partition GKG daily for production-scale publishing
+
+**What** — Move `gkg` from `WHOLE` tables into daily Parquet partitions keyed on
+`V1DATE // 1000000` (preserving `NULL` `V1DATE` rows in bucket `00000000`), and read
+`/about` + `/methodology` storage bounds from precomputed `reader_stats` when isolated
+mode is active. Raise `_build_catalog` memory limit to 8 GB.
+**Why** — A production sizing audit showed `gkg` (4.31M live rows) was 94% of `WHOLE`
+table Parquet volume (315.8 MB on the 7-day dev slice -> ~2.6 GB Parquet / ~12 GiB
+catalog on prod), which would have been copied and rebuilt in full on every 15-minute
+publication. Five production `gkg` rows also have `NULL` `V1DATE`, which a strict
+non-null day partitioner would reject.
+**How it was verified** — Full offline pytest suite: 1,887 passed, 1 skipped, 36 live
+deselected. On the Windows 7-day dev copy, `catalog-*.duckdb` dropped from 1,546 MB to
+35.3 MB (44x smaller), dirty-day incremental publish dropped from 29.8s to 7.8s, and
+78-route parity stayed 0/78 differences with 0 errors under an active writer lock.
+Live read-only production timing probe on the 180 GB `gdelt.duckdb` measured:
+`day_counts` 0.36s across all 3 daily tables (261 `gal` + 8 `gal_recent` + 65 `gkg`
+days), 1 dirty day 7.87s (`gal` 159.8 MB / 3.28s, `gal_recent` 152.9 MB / 3.07s,
+`gkg` 58.1 MB / 1.52s), `article_tags` 3.11M rows / 78.4 MB / 2.21s, `fda_match_cache`
+1.8 MB / 0.12s, `clusters` 113.7k rows / 468.4 MB / 11.54s (~24s total steady-state
+DB hold).
+**Files** — pipeline/reader_publication.py, dashboard/routes/pages.py,
+tests/test_reader_publication.py, docs/isolated-reader.md.
+**Notes** — Not deployed. Initial 261-day `gal` + 65-day `gkg` bootstrap takes ~11 min
+(~20 GB Parquet) and yields when a 15-minute writer arrives; run the one-time bootstrap
+with background writers paused briefly while the existing dashboard stays online, then
+schedule steady-state refreshes with `--dirty-day <today> --keep-generations 2`.
+
 ## 2026-12-30 — Local experiment: publication lifecycle, embed/score split and Windows replay fixes
 
 **What** — Add generation retention (`--keep-generations`), content-signature reuse

@@ -23,14 +23,19 @@ import duckdb
 
 from pipeline.writer_intent import writer_waiting
 
-# Copied day by day and reused between publications.
-DAILY = ("gal", "gal_recent")
-# Copied whole into the catalog every time.
-WHOLE = ("article_tags", "fda_match_cache", "clusters", "cluster_members", "gkg",
-         "fda_companies", "fda_regulatory_events")
-TABLES = DAILY + WHOLE
 GKG_COLUMNS = ("V1DATE", "V2SOURCECOMMONNAME", "V2ENHANCEDPERSONS", "V2ENHANCEDORGANIZATIONS",
                "V2ENHANCEDTHEMES", "V2ENHANCEDLOCATIONS")
+# Copied day by day and reused between publications.
+DAILY_SPEC = {
+    "gal": {"time_col": "crawled_at", "columns": None, "rowid": True, "allow_null_time": False},
+    "gal_recent": {"time_col": "crawled_at", "columns": None, "rowid": True, "allow_null_time": False},
+    "gkg": {"time_col": "V1DATE", "columns": GKG_COLUMNS, "rowid": False, "allow_null_time": True},
+}
+DAILY = tuple(DAILY_SPEC)
+# Copied whole into the catalog every time.
+WHOLE = ("article_tags", "fda_match_cache", "clusters", "cluster_members",
+         "fda_companies", "fda_regulatory_events")
+TABLES = DAILY + WHOLE
 INDEXES = (("clusters", "cluster_id"), ("cluster_members", "article_url"))
 ROWS_PER_DAY = 1_000_000_000    # row identifiers are day * this + position in the day's file
 MANIFEST = "current.json"
@@ -86,7 +91,9 @@ def _manifest(root: Path, name: str = MANIFEST) -> dict:
             raise PublicationError("invalid manifest")
         for table in DAILY:
             latest, days = parts[table]["latest"], parts[table]["days"]
-            if type(latest) is not int or not isinstance(parts[table]["schema"], list) or not days:
+            null_ok = DAILY_SPEC[table]["allow_null_time"]
+            if ((type(latest) is not int and not (null_ok and latest is None))
+                    or not isinstance(parts[table]["schema"], list) or not days):
                 raise PublicationError("invalid manifest")
             for day, part in days.items():
                 named = re.fullmatch(rf"{table}-{re.escape(day)}-[0-9a-f]{{32}}\.parquet", part["file"])
@@ -313,12 +320,17 @@ def _schema(con, table: str) -> list[list[str]]:
 
 
 def _day_counts(con, table: str) -> dict[int, int]:
-    counts = dict(con.execute(f"SELECT crawled_at // 1000000 AS d, count(*) FROM {table} GROUP BY 1").fetchall())
+    spec = DAILY_SPEC[table]
+    tc = _name(spec["time_col"])
+    counts = dict(con.execute(f"SELECT {tc} // 1000000 AS d, count(*) FROM {table} GROUP BY 1").fetchall())
     if None in counts:
-        raise PublicationError(f"{table} has rows without a time")
+        if not spec["allow_null_time"]:
+            raise PublicationError(f"{table} has rows without a time")
+        counts[0] = counts.pop(None)
     if not counts:
         raise PublicationError(f"{table} is empty")
-    if any(not 19000000 <= day <= 99999999 or n >= ROWS_PER_DAY for day, n in counts.items()):
+    if any((not (19000000 <= day <= 99999999) and not (day == 0 and spec["allow_null_time"]))
+           or n >= ROWS_PER_DAY for day, n in counts.items()):
         raise PublicationError(f"{table} has an impossible day or too many rows in one")
     return counts
 
@@ -362,8 +374,9 @@ def _reusable(root: Path, part: dict | None, count: int) -> bool:
 
 def _signatures(con, table: str, columns: str) -> dict[int, str]:
     """A digest of each day's rows, so a correction that keeps the count is seen."""
+    tc = _name(DAILY_SPEC[table]["time_col"])
     return {day: f"{mixed}:{total}" for day, mixed, total in con.execute(
-        f"SELECT crawled_at // 1000000, bit_xor(hash({columns})), sum(hash({columns})::HUGEINT) "
+        f"SELECT COALESCE({tc} // 1000000, 0), bit_xor(hash({columns})), sum(hash({columns})::HUGEINT) "
         f"FROM {table} GROUP BY 1").fetchall()}
 
 
@@ -390,12 +403,22 @@ def _copy_source(source: Path, root: Path, generation: str, reusable: dict, incr
         if missing:
             raise PublicationError(f"source lacks: {', '.join(missing)}")
         for table in DAILY:
-            names = [name for name, _ in schemas[table]]
-            if "rowid" in names or "crawled_at" not in names:
+            spec = DAILY_SPEC[table]
+            tc = _name(spec["time_col"])
+            by_name = {name: dtype for name, dtype in schemas[table]}
+            if spec["columns"] is not None:
+                missing_cols = [c for c in spec["columns"] if c not in by_name]
+                if missing_cols:
+                    raise PublicationError(f"{table} lacks columns: {', '.join(missing_cols)}")
+                table_schema = [[c, by_name[c]] for c in spec["columns"]]
+            else:
+                table_schema = schemas[table]
+            names = [name for name, _ in table_schema]
+            if (spec["rowid"] and "rowid" in names) or spec["time_col"] not in names:
                 raise PublicationError(f"{table} cannot be partitioned")
             columns = ", ".join(_name(n) for n in names)
             before = reusable.get(table)
-            if before and before["schema"] != schemas[table]:
+            if before and before["schema"] != table_schema:
                 before = None
             days = {}
             day_counts = _day_counts(con, table)
@@ -403,26 +426,30 @@ def _copy_source(source: Path, root: Path, generation: str, reusable: dict, incr
                 _yield_to_writer(source)
             signatures = _signatures(con, table, columns) if incremental else {}
             for day, count in sorted(day_counts.items()):
-                old = before["days"].get(str(day)) if before else None
+                day_key = f"{day:08d}"
+                old = before["days"].get(day_key) if before else None
                 # Judged by content when incremental: no recorded signature, no reuse.
                 if _reusable(root, old, count) and (not incremental or old.get("signature") == signatures[day]):
-                    days[str(day)] = old
+                    days[day_key] = old
                     continue
-                path = root / f"{table}-{day}-{generation}.parquet"
+                path = root / f"{table}-{day_key}-{generation}.parquet"
                 created.append(path)
                 _yield_to_writer(source)
+                where = (f"{tc} IS NULL" if day == 0
+                         else f"{tc} >= {day * 1000000} AND {tc} < {(day + 1) * 1000000}")
+                select_expr = (f"{columns}, {day * ROWS_PER_DAY} + row_number() OVER () AS rowid"
+                               if spec["rowid"] else columns)
                 con.execute(
-                    f"COPY (SELECT {columns}, {day * ROWS_PER_DAY} + row_number() OVER () AS rowid "
-                    f"FROM {table} WHERE crawled_at >= {day * 1000000} AND crawled_at < {(day + 1) * 1000000}) "
+                    f"COPY (SELECT {select_expr} FROM {table} WHERE {where}) "
                     f"TO {_literal(path)} (FORMAT PARQUET, COMPRESSION SNAPPY)")
-                days[str(day)] = {"file": path.name, "count": count, "size": path.stat().st_size,
-                                  "sha256": None}     # hashed once the source is closed
+                days[day_key] = {"file": path.name, "count": count, "size": path.stat().st_size,
+                                 "sha256": None}     # hashed once the source is closed
                 if incremental:
-                    days[str(day)]["signature"] = signatures[day]
-            latest = con.execute(f"SELECT max(crawled_at) FROM {table}").fetchone()[0]
-            parts[table] = {"schema": schemas[table], "latest": latest, "days": days}
+                    days[day_key]["signature"] = signatures[day]
+            latest = con.execute(f"SELECT max({tc}) FROM {table}").fetchone()[0]
+            parts[table] = {"schema": table_schema, "latest": latest, "days": days}
         for table in WHOLE:
-            names = GKG_COLUMNS if table == "gkg" else [name for name, _ in schemas[table]]
+            names = [name for name, _ in schemas[table]]
             path = root / f"{table}-{generation}.parquet"
             created.append(path)
             _yield_to_writer(source)
@@ -437,12 +464,13 @@ def _copy_source(source: Path, root: Path, generation: str, reusable: dict, incr
 
 
 def _build_catalog(root: Path, catalog: Path, parts: dict, whole: dict) -> None:
-    con = duckdb.connect(str(catalog), config=_config(root, catalog, memory_limit="4GB"))
+    con = duckdb.connect(str(catalog), config=_config(root, catalog, memory_limit="8GB"))
     try:
         for table in DAILY:
             names = ", ".join(_name(n) for n, _ in parts[table]["schema"])
+            select_expr = f"{names}, rowid" if DAILY_SPEC[table]["rowid"] else names
             files = ", ".join(_literal(root / p["file"]) for p in parts[table]["days"].values())
-            con.execute(f"CREATE VIEW {table} AS SELECT {names}, rowid FROM "
+            con.execute(f"CREATE VIEW {table} AS SELECT {select_expr} FROM "
                         f"read_parquet([{files}], hive_partitioning=false)")
         for table, path in whole.items():
             con.execute(f"CREATE TABLE {table} AS SELECT * FROM read_parquet({_literal(path)}, "
@@ -462,19 +490,30 @@ def _validate(root: Path, catalog: Path, parts: dict, counts: dict, previous: di
     con = duckdb.connect(str(catalog), read_only=True, config=_config(root, catalog))
     try:
         for table in DAILY:
-            # Each day's identifiers were numbered in one pass, so its ends and count pin them down.
-            expected = {int(day): (part["count"], int(day) * ROWS_PER_DAY + 1,
-                                   int(day) * ROWS_PER_DAY + part["count"])
-                        for day, part in parts[table]["days"].items()}
-            found = {row[0]: tuple(row[1:]) for row in con.execute(
-                f"SELECT crawled_at // 1000000, count(*), min(rowid), max(rowid) FROM {table} GROUP BY 1"
-            ).fetchall()}
+            spec = DAILY_SPEC[table]
+            tc = _name(spec["time_col"])
+            if spec["rowid"]:
+                # Each day's identifiers were numbered in one pass, so its ends and count pin them down.
+                expected = {int(day): (part["count"], int(day) * ROWS_PER_DAY + 1,
+                                       int(day) * ROWS_PER_DAY + part["count"])
+                            for day, part in parts[table]["days"].items()}
+                found = {row[0]: tuple(row[1:]) for row in con.execute(
+                    f"SELECT {tc} // 1000000, count(*), min(rowid), max(rowid) FROM {table} GROUP BY 1"
+                ).fetchall()}
+            else:
+                expected = {int(day): part["count"] for day, part in parts[table]["days"].items()}
+                found = {row[0]: row[1] for row in con.execute(
+                    f"SELECT COALESCE({tc} // 1000000, 0), count(*) FROM {table} GROUP BY 1"
+                ).fetchall()}
             if found != expected:
                 raise PublicationError(f"{table} does not match its source")
-            if con.execute(f"SELECT max(crawled_at) FROM {table}").fetchone()[0] != parts[table]["latest"]:
+            if con.execute(f"SELECT max({tc}) FROM {table}").fetchone()[0] != parts[table]["latest"]:
                 raise PublicationError(f"{table} does not end where its source does")
-        if read_precomputed(con, "stats")["gal"][0] != sum(p["count"] for p in parts["gal"]["days"].values()):
+        pre_stats = read_precomputed(con, "stats")
+        if pre_stats["gal"][0] != sum(p["count"] for p in parts["gal"]["days"].values()):
             raise PublicationError("the stored counts do not match gal")
+        if pre_stats["gkg"][0] != sum(p["count"] for p in parts["gkg"]["days"].values()):
+            raise PublicationError("the stored counts do not match gkg")
         for table, expected in counts.items():
             if con.execute(f"SELECT count(*) FROM {table}").fetchone()[0] != expected:
                 raise PublicationError(f"{table} does not match its source")
@@ -487,7 +526,11 @@ def _validate(root: Path, catalog: Path, parts: dict, counts: dict, previous: di
         con.close()
     if parts["gal"]["latest"] != parts["gal_recent"]["latest"]:
         raise PublicationError("gal and gal_recent end at different times")
-    if previous and any(parts[t]["latest"] < previous["parts"][t]["latest"] for t in DAILY):
+    if previous and any(
+        parts[t]["latest"] is not None and previous["parts"][t]["latest"] is not None
+        and parts[t]["latest"] < previous["parts"][t]["latest"]
+        for t in DAILY
+    ):
         raise PublicationError("the source is older than the current publication")
 
 

@@ -124,7 +124,7 @@ def test_a_publication_is_complete_and_read_only(source, root):
     with pytest.raises(duckdb.Error):
         read(root, "DELETE FROM clusters")
     assert not (root / rp.LOCK).exists() and not list(root.glob("*.tmp"))
-    assert len([n for n in files(root) if n.endswith(".parquet")]) == 6     # only the daily parts stay
+    assert len([n for n in files(root) if n.endswith(".parquet")]) == 7     # only the daily parts stay
 
 
 def test_quotes_in_paths_are_handled(tmp_path, source):
@@ -457,7 +457,7 @@ def test_reused_parts_are_hashed_before_the_source_opens_and_new_ones_after(sour
     monkeypatch.setattr(rp.duckdb, "connect", connect)
     rp.publish(source, root, dirty_days=[])
     opened, closed = events.index("source opened"), events.index("source closed")
-    assert events[:opened] == ["hash"] * 6 and events[opened + 1:closed] == []
+    assert events[:opened] == ["hash"] * 7 and events[opened + 1:closed] == []
     assert events[closed + 1:] == ["hash"] * 2            # the grown day, in both tables
 
 
@@ -796,3 +796,24 @@ def test_temp_dir_creates_parent_directory_for_windows_spill(tmp_path):
     spill = rp._temp_dir(fresh, "catalog-abc")
     assert (fresh / "duckdb_tmp").is_dir()
     assert spill.endswith("/duckdb_tmp/catalog-abc")
+
+
+def test_gkg_daily_partitioning_reuses_unchanged_days_and_preserves_null_v1date(source, root):
+    with duckdb.connect(str(source)) as con:
+        con.execute('INSERT INTO gkg ("GKGRECORDID", "V1DATE", "V2SOURCECOMMONNAME") '
+                    "VALUES ('g0', 20261228120000, 'old.test'), ('gnull', NULL, 'null.test')")
+    first = rp.publish(source, root)
+    m1 = rp.current(root)
+    assert set(m1["parts"]["gkg"]["days"]) == {"00000000", "20261228", "20261229"}
+    assert read(root, "SELECT count(*) FROM gkg") == [(3,)]
+
+    with duckdb.connect(str(source)) as con:
+        con.execute('INSERT INTO gkg ("GKGRECORDID", "V1DATE", "V2SOURCECOMMONNAME") '
+                    "VALUES ('g2', 20261229180000, 'new.test')")
+    second = rp.publish(source, root, dirty_days=[20261229])
+    m2 = rp.current(root)
+    assert second != first
+    assert m2["parts"]["gkg"]["days"]["20261228"] == m1["parts"]["gkg"]["days"]["20261228"]
+    assert m2["parts"]["gkg"]["days"]["00000000"] == m1["parts"]["gkg"]["days"]["00000000"]
+    assert m2["parts"]["gkg"]["days"]["20261229"]["file"] != m1["parts"]["gkg"]["days"]["20261229"]["file"]
+    assert read(root, "SELECT count(*) FROM gkg") == [(4,)]

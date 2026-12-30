@@ -1087,7 +1087,11 @@ def _storage_facts():
     if con is None:
         return out
     try:
-        earliest, latest = con.execute('SELECT min("V1DATE"), max("V1DATE") FROM gkg').fetchone()
+        if reader_publication.configured_root():
+            gkg = reader_publication.read_precomputed(con, "stats")["gkg"]
+            earliest, latest = gkg[1], gkg[2]
+        else:
+            earliest, latest = con.execute('SELECT min("V1DATE"), max("V1DATE") FROM gkg').fetchone()
         if earliest and latest:
             first = datetime.strptime(str(earliest), "%Y%m%d%H%M%S")
             last = datetime.strptime(str(latest), "%Y%m%d%H%M%S")

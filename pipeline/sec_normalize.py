@@ -91,13 +91,91 @@ CONCEPT_CHAINS: dict[str, list[str]] = {
         "DepreciationDepletionAndAmortization", "DepreciationAndAmortization",
     ],
     "interest_expense": ["InterestExpense", "InterestExpenseDebt"],
+    # Cash flow & capital allocation
+    "capex": [
+        "PaymentsToAcquirePropertyPlantAndEquipment",
+        "PaymentsToAcquireProductiveAssets",
+    ],
+    "free_cash_flow": [],  # Computed deterministically: operating_cash_flow - abs(capex)
+    "dividends_paid": [
+        "PaymentsOfDividends",
+        "PaymentsOfDividendsCommonStock",
+    ],
+    "share_repurchases": ["PaymentsForRepurchaseOfCommonStock"],
+    "stock_based_comp": [
+        "ShareBasedCompensation",
+        "AllocatedShareBasedCompensationExpense",
+    ],
+    # Working capital & balance sheet depth
+    "accounts_receivable": [
+        "AccountsReceivableNetCurrent",
+        "ReceivablesNetCurrent",
+    ],
+    "inventory": ["InventoryNet"],
+    "accounts_payable": ["AccountsPayableCurrent"],
+    "deferred_revenue": [
+        "ContractWithCustomerLiabilityCurrent",
+        "DeferredRevenueCurrent",
+    ],
+    "goodwill": ["Goodwill"],
+    "intangible_assets": [
+        "IntangibleAssetsNetExcludingGoodwill",
+        "FiniteLivedIntangibleAssetsNet",
+    ],
+    "retained_earnings": ["RetainedEarningsAccumulatedDeficit"],
+    # Bank & financial-institution lines
+    "net_interest_income": [
+        "InterestIncomeExpenseNet",
+        "InterestIncomeExpenseAfterProvisionForLoanLoss",
+    ],
+    "interest_income": [
+        "InterestAndDividendIncomeOperating",
+        "InterestIncomeOperating",
+    ],
+    "noninterest_income": ["NoninterestIncome"],
+    "deposits": ["Deposits"],
+    "loans_receivable": [
+        "LoansAndLeasesReceivableNetReportedAmount",
+        "NotesReceivableNet",
+    ],
+}
+
+# IFRS (20-F / 40-F foreign private issuers) fallback chains, ranked after us-gaap.
+IFRS_CONCEPT_CHAINS: dict[str, list[str]] = {
+    "revenue": ["Revenue", "RevenueFromContractsWithCustomers"],
+    "cost_of_revenue": ["CostOfSales"],
+    "gross_profit": ["GrossProfit"],
+    "operating_income": ["ProfitLossFromOperatingActivities"],
+    "net_income": ["ProfitLoss", "ProfitLossAttributableToOwnersOfParent"],
+    "eps_basic": ["BasicEarningsLossPerShare"],
+    "eps_diluted": ["DilutedEarningsLossPerShare"],
+    "total_assets": ["Assets"],
+    "total_liabilities": ["Liabilities"],
+    "current_assets": ["CurrentAssets"],
+    "current_liabilities": ["CurrentLiabilities"],
+    "stockholders_equity": ["Equity", "EquityAttributableToOwnersOfParent"],
+    "long_term_debt": ["NoncurrentFinancialLiabilities"],
+    "cash": ["CashAndCashEquivalents"],
+    "operating_cash_flow": ["CashFlowsFromUsedInOperatingActivities"],
+    "capex": ["PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities"],
+    "dividends_paid": ["DividendsPaidClassifiedAsFinancingActivities"],
+    "accounts_receivable": ["TradeAndOtherCurrentReceivables"],
+    "inventory": ["Inventories"],
+    "accounts_payable": ["TradeAndOtherCurrentPayables"],
+    "goodwill": ["Goodwill"],
+    "intangible_assets": ["IntangibleAssetsOtherThanGoodwill"],
+    "retained_earnings": ["RetainedEarnings"],
+    "r_and_d_expense": ["ResearchAndDevelopmentExpense"],
+    "interest_expense": ["FinanceCosts"],
 }
 
 # Balance-sheet stocks: point-in-time, no duration, never de-cumulated.
 INSTANT_METRICS = frozenset({
     "total_assets", "total_liabilities", "current_assets", "current_liabilities",
     "stockholders_equity", "long_term_debt", "short_term_debt", "cash",
-    "shares_outstanding",
+    "shares_outstanding", "accounts_receivable", "inventory", "accounts_payable",
+    "deferred_revenue", "goodwill", "intangible_assets", "retained_earnings",
+    "deposits", "loans_receivable",
 })
 FLOW_METRICS = frozenset(CONCEPT_CHAINS) - INSTANT_METRICS
 
@@ -122,6 +200,9 @@ class Fact:
     fp: str
     form: str
     filed: date | None = None
+    taxonomy: str = "us-gaap"
+    accession: str = ""
+    unit: str = "USD"
 
     @property
     def duration_days(self) -> int | None:
@@ -142,20 +223,32 @@ def _parse_date(s: str | None) -> date | None:
 
 
 def collect_facts(companyfacts: dict) -> dict[str, list[Fact]]:
-    """Every usable fact per metric, from EVERY concept in the chain.
+    """Every usable fact per metric, from EVERY concept in the us-gaap/dei/ifrs-full chains.
 
     The old code chose one concept up front and lived with it. Collecting all of
     them and ranking by chain position lets a filer switch tags mid-history
     without a metric silently going blank.
     """
-    gaap = companyfacts.get("facts", {}).get("us-gaap", {})
-    dei = companyfacts.get("facts", {}).get("dei", {})
+    all_tax = companyfacts.get("facts", {})
+    gaap = all_tax.get("us-gaap", {})
+    dei = all_tax.get("dei", {})
+    ifrs = all_tax.get("ifrs-full", {})
     out: dict[str, list[Fact]] = {}
 
     for metric, chain in CONCEPT_CHAINS.items():
         facts: list[Fact] = []
+        sources: list[tuple[int, str, str, dict | None]] = []
         for rank, concept in enumerate(chain):
-            node = gaap.get(concept) or dei.get(concept)
+            if concept in gaap:
+                sources.append((rank, "us-gaap", concept, gaap.get(concept)))
+            elif concept in dei:
+                sources.append((rank, "dei", concept, dei.get(concept)))
+        ifrs_base = len(chain) + 10
+        for idx, concept in enumerate(IFRS_CONCEPT_CHAINS.get(metric, ())):
+            if concept in ifrs:
+                sources.append((ifrs_base + idx, "ifrs-full", concept, ifrs.get(concept)))
+
+        for rank, taxonomy, concept, node in sources:
             if not node:
                 continue
             for unit, entries in (node.get("units") or {}).items():
@@ -172,6 +265,7 @@ def collect_facts(companyfacts: dict) -> dict[str, list[Fact]]:
                         value=float(val), end=end, start=_parse_date(e.get("start")),
                         fy=int(e.get("fy") or 0), fp=(e.get("fp") or ""),
                         form=(e.get("form") or ""), filed=_parse_date(e.get("filed")),
+                        taxonomy=taxonomy, accession=(e.get("accn") or ""), unit=unit,
                     ))
         out[metric] = facts
     return out
@@ -223,7 +317,7 @@ def pick(facts: list[Fact], metric: str, end: date, fp: str) -> Fact | None:
     )[0]
 
 
-def _decumulate(facts: list[Fact], metric: str, end: date, fp: str) -> float | None:
+def _decumulate_with_source(facts: list[Fact], metric: str, end: date, fp: str) -> tuple[float, Fact] | None:
     """Fallback for filers that report ONLY year-to-date in their 10-Qs.
 
     Qn = YTD(Qn) - YTD(Q(n-1)). Only ever called for flow metrics, and never for
@@ -253,8 +347,13 @@ def _decumulate(facts: list[Fact], metric: str, end: date, fp: str) -> float | N
         if not prior:
             continue
         prev = sorted(prior, key=lambda f: (abs((cur.end - f.end).days - QUARTER_DAYS), -_filed_ord(f)))[0]
-        return cur.value - prev.value
+        return cur.value - prev.value, cur
     return None
+
+
+def _decumulate(facts: list[Fact], metric: str, end: date, fp: str) -> float | None:
+    res = _decumulate_with_source(facts, metric, end, fp)
+    return res[0] if res is not None else None
 
 
 def _infer_fye_month(fy_ends: list[date]) -> int:
@@ -367,30 +466,130 @@ def periods(all_facts: dict[str, list[Fact]], limit: int = 24) -> list[tuple[dat
     return ordered[:limit]
 
 
-def build_snapshots(companyfacts: dict, limit: int = 24) -> list[dict]:
-    """companyfacts JSON -> per-period rows ready for the snapshots table."""
+def _matching_versions(facts: list[Fact], metric: str, end: date, fp: str, chosen: Fact) -> list[Fact]:
+    """All filed versions matching the winning concept & period for point-in-time history."""
+    out: dict[tuple[str, str], Fact] = {}
+    for f in facts:
+        if f.end != end or f.concept != chosen.concept or f.taxonomy != chosen.taxonomy:
+            continue
+        if metric in INSTANT_METRICS:
+            if chosen.is_instant and not f.is_instant:
+                continue
+        else:
+            if f.duration_days is None or not _duration_ok(f.duration_days, fp):
+                continue
+        filed_s = f.filed.isoformat() if f.filed else ""
+        key = (filed_s, f.accession)
+        prev = out.get(key)
+        if prev is None or (f.duration_days or 0) == (chosen.duration_days or 0):
+            out[key] = f
+    return list(out.values())
+
+
+def build_snapshots_with_ledger(companyfacts: dict, limit: int = 60) -> tuple[list[dict], list[dict]]:
+    """companyfacts JSON -> (snapshots rows, fact_ledger provenance & point-in-time rows)."""
     all_facts = collect_facts(companyfacts)
     rows: list[dict] = []
+    ledger: list[dict] = []
 
     for end, fp, fy, form in periods(all_facts, limit=limit):
+        end_iso = end.isoformat()
         row: dict = {
-            "period_end": end.isoformat(), "fp": fp, "fy": fy, "form": form,
+            "period_end": end_iso, "fp": fp, "fy": fy, "form": form,
             "duration_days": _target_duration(fp),
         }
+        chosen_by_metric: dict[str, Fact] = {}
         for metric in CONCEPT_CHAINS:
             facts = all_facts.get(metric, [])
+            if not facts:
+                row[metric] = None
+                continue
             chosen = pick(facts, metric, end, fp)
             if chosen is not None:
                 row[metric] = chosen.value
+                chosen_by_metric[metric] = chosen
+                chosen_key = (chosen.filed.isoformat() if chosen.filed else "", chosen.accession)
+                for ver in _matching_versions(facts, metric, end, fp, chosen):
+                    v_filed = ver.filed.isoformat() if ver.filed else ""
+                    ledger.append({
+                        "period_end": end_iso,
+                        "fp": fp,
+                        "fy": fy,
+                        "metric": metric,
+                        "filed_date": v_filed,
+                        "accession": ver.accession,
+                        "form": ver.form or form,
+                        "taxonomy": ver.taxonomy,
+                        "concept": ver.concept,
+                        "unit": ver.unit,
+                        "duration_days": ver.duration_days,
+                        "method": "direct",
+                        "value": ver.value,
+                        "is_latest": 1 if (v_filed, ver.accession) == chosen_key else 0,
+                    })
                 continue
             # No natively-correct fact: try de-cumulating a YTD figure.
-            row[metric] = _decumulate(facts, metric, end, fp)
+            dec = _decumulate_with_source(facts, metric, end, fp)
+            if dec is not None:
+                val, src = dec
+                row[metric] = val
+                ledger.append({
+                    "period_end": end_iso,
+                    "fp": fp,
+                    "fy": fy,
+                    "metric": metric,
+                    "filed_date": src.filed.isoformat() if src.filed else "",
+                    "accession": src.accession,
+                    "form": src.form or form,
+                    "taxonomy": src.taxonomy,
+                    "concept": src.concept,
+                    "unit": src.unit,
+                    "duration_days": _target_duration(fp),
+                    "method": "decumulated",
+                    "value": val,
+                    "is_latest": 1,
+                })
+            else:
+                row[metric] = None
 
         # Gross profit is frequently not tagged even when both inputs are.
         if row.get("gross_profit") is None and row.get("revenue") is not None \
                 and row.get("cost_of_revenue") is not None:
-            row["gross_profit"] = row["revenue"] - row["cost_of_revenue"]
+            gp_val = row["revenue"] - row["cost_of_revenue"]
+            row["gross_profit"] = gp_val
+            src = chosen_by_metric.get("revenue") or chosen_by_metric.get("cost_of_revenue")
+            ledger.append({
+                "period_end": end_iso, "fp": fp, "fy": fy, "metric": "gross_profit",
+                "filed_date": (src.filed.isoformat() if src and src.filed else ""),
+                "accession": (src.accession if src else ""),
+                "form": (src.form if src and src.form else form),
+                "taxonomy": "derived", "concept": "revenue - cost_of_revenue",
+                "unit": "USD", "duration_days": _target_duration(fp),
+                "method": "computed", "value": gp_val, "is_latest": 1,
+            })
+
+        # Free cash flow = operating cash flow - capital expenditures (positive outflow in GAAP).
+        if row.get("operating_cash_flow") is not None and row.get("capex") is not None:
+            fcf_val = row["operating_cash_flow"] - abs(row["capex"])
+            row["free_cash_flow"] = fcf_val
+            src = chosen_by_metric.get("operating_cash_flow") or chosen_by_metric.get("capex")
+            ledger.append({
+                "period_end": end_iso, "fp": fp, "fy": fy, "metric": "free_cash_flow",
+                "filed_date": (src.filed.isoformat() if src and src.filed else ""),
+                "accession": (src.accession if src else ""),
+                "form": (src.form if src and src.form else form),
+                "taxonomy": "derived", "concept": "operating_cash_flow - abs(capex)",
+                "unit": "USD", "duration_days": _target_duration(fp),
+                "method": "computed", "value": fcf_val, "is_latest": 1,
+            })
+
         rows.append(row)
+    return rows, ledger
+
+
+def build_snapshots(companyfacts: dict, limit: int = 24) -> list[dict]:
+    """companyfacts JSON -> per-period rows ready for the snapshots table."""
+    rows, _ = build_snapshots_with_ledger(companyfacts, limit=limit)
     return rows
 
 

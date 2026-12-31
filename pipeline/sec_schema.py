@@ -108,7 +108,10 @@ def create(con: sqlite3.Connection) -> None:
             rev_growth_rank_n INTEGER, rev_growth_is_best INTEGER,
             rev_growth_is_worst INTEGER, decline_streak INTEGER,
             return_on_equity REAL, return_on_assets REAL,
+            fcf_margin REAL, fcf_yoy REAL, ebitda REAL,
+            net_debt REAL, current_ratio REAL, debt_to_equity REAL,
             sector_gross_margin_pct REAL, sector_net_margin_pct REAL,
+            sector_operating_margin_pct REAL, sector_roe_pct REAL, sector_roa_pct REAL,
             sector_peers INTEGER,
             PRIMARY KEY (cik, period_end, fp)
         );
@@ -118,14 +121,90 @@ def create(con: sqlite3.Connection) -> None:
             p25 REAL, p50 REAL, p75 REAL, n INTEGER,
             PRIMARY KEY (sic, period_end, metric)
         );
+
+        -- Per-metric XBRL provenance and point-in-time filing history (#108).
+        -- Allows API consumers to audit any figure back to its accession/tag
+        -- and reconstruct point-in-time (as_of) or restatement diffs.
+        CREATE TABLE IF NOT EXISTS fact_ledger (
+            cik           INTEGER NOT NULL,
+            period_end    TEXT    NOT NULL,
+            fp            TEXT    NOT NULL,
+            fy            INTEGER NOT NULL,
+            metric        TEXT    NOT NULL,
+            filed_date    TEXT    NOT NULL,
+            accession     TEXT    NOT NULL,
+            form          TEXT    NOT NULL,
+            taxonomy      TEXT    NOT NULL,
+            concept       TEXT    NOT NULL,
+            unit          TEXT    NOT NULL,
+            duration_days INTEGER,
+            method        TEXT    NOT NULL,
+            value         REAL    NOT NULL,
+            is_latest     INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (cik, period_end, fp, metric, filed_date, accession)
+        );
+        CREATE INDEX IF NOT EXISTS ix_fact_ledger_latest
+            ON fact_ledger (cik, period_end DESC, fp) WHERE is_latest = 1;
+        CREATE INDEX IF NOT EXISTS ix_fact_ledger_pit
+            ON fact_ledger (cik, filed_date, period_end);
+
+        -- Precomputed one-row-per-company summary rebuilt atomically by sec_derive.
+        -- Powers fast /v1/sec/screener queries and eliminates window scans on /sec-analysis.
+        CREATE TABLE IF NOT EXISTS latest_company_metrics (
+            cik                  INTEGER PRIMARY KEY,
+            ticker               TEXT,
+            name                 TEXT,
+            sic                  TEXT,
+            sic_description      TEXT,
+            exchange             TEXT,
+            filer_class          TEXT,
+            latest_filing_date   TEXT,
+            latest_form          TEXT,
+            latest_report_period TEXT,
+            period_end           TEXT,
+            fp                   TEXT,
+            fy                   INTEGER,
+            revenue              REAL,
+            revenue_yoy          REAL,
+            operating_income     REAL,
+            net_income           REAL,
+            net_income_yoy       REAL,
+            free_cash_flow       REAL,
+            gross_margin         REAL,
+            operating_margin     REAL,
+            net_margin           REAL,
+            fcf_margin           REAL,
+            total_assets         REAL,
+            total_liabilities    REAL,
+            stockholders_equity  REAL,
+            return_on_equity     REAL,
+            return_on_assets     REAL,
+            ttm_revenue          REAL,
+            ttm_net_income       REAL,
+            ttm_fcf              REAL
+        );
+        CREATE INDEX IF NOT EXISTS ix_lcm_filer_rev
+            ON latest_company_metrics (filer_class, revenue DESC);
+        CREATE INDEX IF NOT EXISTS ix_lcm_sic
+            ON latest_company_metrics (sic);
+        CREATE INDEX IF NOT EXISTS ix_lcm_filing_date
+            ON latest_company_metrics (latest_filing_date DESC);
     """)
 
     # Columns added after the first release; ALTER is the migration path since
-    # the table already exists in production with 15,909 rows.
-    # Same story for `derived`: ROE/ROA were added after the table shipped, and
-    # CREATE TABLE IF NOT EXISTS does not add columns to an existing table.
+    # the table already exists in production with ~16k filers / ~288k rows.
+    have_s = {r[1] for r in con.execute("PRAGMA table_info(snapshots)")}
+    for col in METRIC_COLUMNS:
+        if col not in have_s:
+            con.execute(f"ALTER TABLE snapshots ADD COLUMN {col} REAL")
+
     have_d = {r[1] for r in con.execute("PRAGMA table_info(derived)")}
-    for col in ("return_on_equity", "return_on_assets"):
+    for col in (
+        "return_on_equity", "return_on_assets",
+        "fcf_margin", "fcf_yoy", "ebitda", "net_debt",
+        "current_ratio", "debt_to_equity",
+        "sector_operating_margin_pct", "sector_roe_pct", "sector_roa_pct",
+    ):
         if col not in have_d:
             con.execute(f"ALTER TABLE derived ADD COLUMN {col} REAL")
 
@@ -200,6 +279,31 @@ def replace_snapshots(con: sqlite3.Connection, cik: int, rows: list[dict]) -> in
         return 0
     con.execute("DELETE FROM snapshots WHERE cik = ?", (cik,))
     return upsert_snapshots(con, cik, rows)
+
+
+def replace_fact_ledger(con: sqlite3.Connection, cik: int, rows: list[dict]) -> int:
+    """Replace a company's provenance ledger rows for its stored periods."""
+    con.execute("DELETE FROM fact_ledger WHERE cik = ?", (cik,))
+    if not rows:
+        return 0
+    con.executemany(
+        """
+        INSERT OR REPLACE INTO fact_ledger (
+            cik, period_end, fp, fy, metric, filed_date, accession, form,
+            taxonomy, concept, unit, duration_days, method, value, is_latest
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        [
+            (
+                cik, r["period_end"], r["fp"], r["fy"], r["metric"],
+                r["filed_date"], r["accession"], r["form"], r["taxonomy"],
+                r["concept"], r["unit"], r["duration_days"], r["method"],
+                r["value"], r["is_latest"],
+            )
+            for r in rows
+        ],
+    )
+    return len(rows)
 
 
 def upsert_filings(con: sqlite3.Connection, rows: list[dict], ts: str) -> None:

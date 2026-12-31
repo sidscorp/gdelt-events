@@ -123,6 +123,24 @@ def compute_for_company(rows: list[dict]) -> list[dict]:
         if ni is not None and at:
             d["return_on_assets"] = ni / at
 
+        # Cash flow, profitability & balance-sheet ratios (v1 API + Financials)
+        fcf = r.get("free_cash_flow")
+        prior_fcf = prior_y.get("free_cash_flow") if prior_y else None
+        if fcf is not None and rev:
+            d["fcf_margin"] = fcf / rev
+        d["fcf_yoy"] = _pct_change(fcf, prior_fcf)
+        da = r.get("depreciation_amortization")
+        if oi is not None and da is not None:
+            d["ebitda"] = oi + da
+        ltd, std, cash = r.get("long_term_debt"), r.get("short_term_debt"), r.get("cash")
+        if cash is not None and (ltd is not None or std is not None):
+            d["net_debt"] = (ltd or 0.0) + (std or 0.0) - cash
+        if ca is not None and cl:
+            d["current_ratio"] = ca / cl
+        tl = r.get("total_liabilities")
+        if tl is not None and eq and eq > 0:
+            d["debt_to_equity"] = tl / eq
+
         # Where profit actually came from. GOOGL Q2 FY2026: operating income
         # $40.77B but net income $112.19B, because $97.98B arrived from
         # non-operating gains. A table of totals hides exactly this.
@@ -152,21 +170,47 @@ def compute_for_company(rows: list[dict]) -> list[dict]:
     return out
 
 
+def _classify_filer(sic: str | None) -> str:
+    try:
+        code = int(sic)
+    except (TypeError, ValueError):
+        return "operating"
+    if 6020 <= code <= 6199:
+        return "bank"
+    if 6200 <= code <= 6299:
+        return "broker"
+    if 6300 <= code <= 6411:
+        return "insurer"
+    if 6500 <= code <= 6599:
+        return "reit"
+    if 6722 <= code <= 6799:
+        return "investment"
+    return "operating"
+
+
 def build_sector_stats(con) -> int:
-    """Quartiles per (sic, period_end, metric), so a margin can be judged."""
+    """Quartiles per (sic, period_end, metric), including ROE/ROA for financial filers."""
     con.execute("DELETE FROM sector_stats")
     rows = con.execute("""
-        SELECT c.sic, s.period_end, d.gross_margin, d.net_margin, d.revenue_yoy
+        SELECT c.sic, s.period_end,
+               d.gross_margin, d.operating_margin, d.net_margin,
+               d.fcf_margin, d.revenue_yoy, d.return_on_equity, d.return_on_assets
         FROM derived d
         JOIN snapshots s ON s.cik=d.cik AND s.period_end=d.period_end AND s.fp=d.fp
         JOIN companies c ON c.cik = d.cik
         WHERE c.sic IS NOT NULL AND s.fp <> 'FY'
     """).fetchall()
+    metric_names = (
+        "gross_margin", "operating_margin", "net_margin",
+        "fcf_margin", "revenue_yoy", "return_on_equity", "return_on_assets",
+    )
     buckets: dict[tuple, dict[str, list]] = {}
-    for sic, pe, gm, nm, rg in rows:
-        b = buckets.setdefault((sic, pe), {"gross_margin": [], "net_margin": [], "revenue_yoy": []})
-        for k, v in (("gross_margin", gm), ("net_margin", nm), ("revenue_yoy", rg)):
-            # Guard against the long-tail rows that would drag a quartile around.
+    for row in rows:
+        sic, pe = row[0], row[1]
+        b = buckets.setdefault((sic, pe), {m: [] for m in metric_names})
+        for idx, k in enumerate(metric_names, start=2):
+            v = row[idx]
+            # Guard against extreme outliers that would skew quartiles.
             if v is not None and -10 < v < 10:
                 b[k].append(v)
     n = 0
@@ -184,36 +228,147 @@ def build_sector_stats(con) -> int:
 
 
 def attach_sector_position(con) -> int:
-    """Percentile of each company's margins within its industry that period."""
+    """Percentile of each company's key ratios within its SIC industry that period."""
     peers: dict[tuple, list[float]] = {}
-    for sic, pe, gm, nm in con.execute("""
-            SELECT c.sic, d.period_end, d.gross_margin, d.net_margin
+    rows = con.execute("""
+            SELECT d.cik, d.period_end, d.fp, c.sic,
+                   d.gross_margin, d.net_margin, d.operating_margin,
+                   d.return_on_equity, d.return_on_assets
             FROM derived d JOIN companies c ON c.cik=d.cik
-            WHERE c.sic IS NOT NULL"""):
-        if gm is not None and -10 < gm < 10:
-            peers.setdefault((sic, pe, "gm"), []).append(gm)
-        if nm is not None and -10 < nm < 10:
-            peers.setdefault((sic, pe, "nm"), []).append(nm)
+            WHERE c.sic IS NOT NULL""").fetchall()
+    cols = ("gm", "nm", "om", "roe", "roa")
+    for row in rows:
+        sic, pe = row[3], row[1]
+        for idx, tag in enumerate(cols, start=4):
+            v = row[idx]
+            if v is not None and -10 < v < 10:
+                peers.setdefault((sic, pe, tag), []).append(v)
     for k in peers:
         peers[k].sort()
 
     n = 0
-    for cik, pe, fp, sic, gm, nm in con.execute("""
-            SELECT d.cik, d.period_end, d.fp, c.sic, d.gross_margin, d.net_margin
-            FROM derived d JOIN companies c ON c.cik=d.cik
-            WHERE c.sic IS NOT NULL""").fetchall():
-        g_peers = peers.get((sic, pe, "gm"), [])
-        n_peers = peers.get((sic, pe, "nm"), [])
-        gp = _percentile(g_peers, gm) if gm is not None and len(g_peers) >= MIN_SECTOR_PEERS else None
-        np_ = _percentile(n_peers, nm) if nm is not None and len(n_peers) >= MIN_SECTOR_PEERS else None
-        if gp is None and np_ is None:
+    for row in rows:
+        cik, pe, fp, sic, gm, nm, om, roe, roa = row
+        vals = (gm, nm, om, roe, roa)
+        pcts = []
+        max_peers = 0
+        for tag, v in zip(cols, vals):
+            p_list = peers.get((sic, pe, tag), [])
+            if v is not None and len(p_list) >= MIN_SECTOR_PEERS:
+                pcts.append(_percentile(p_list, v))
+                if len(p_list) > max_peers:
+                    max_peers = len(p_list)
+            else:
+                pcts.append(None)
+        if not any(p is not None for p in pcts):
             continue
-        con.execute("UPDATE derived SET sector_gross_margin_pct=?, sector_net_margin_pct=?, "
-                    "sector_peers=? WHERE cik=? AND period_end=? AND fp=?",
-                    (gp, np_, max(len(g_peers), len(n_peers)), cik, pe, fp))
+        con.execute(
+            "UPDATE derived SET sector_gross_margin_pct=?, sector_net_margin_pct=?, "
+            "sector_operating_margin_pct=?, sector_roe_pct=?, sector_roa_pct=?, "
+            "sector_peers=? WHERE cik=? AND period_end=? AND fp=?",
+            (*pcts, max_peers, cik, pe, fp),
+        )
         n += 1
     con.commit()
     return n
+
+
+def build_latest_company_metrics(con) -> int:
+    """Materialize one summary row per company (latest quarter + TTM + latest filing)."""
+    con.execute("DELETE FROM latest_company_metrics")
+    filings_map = {
+        r[0]: (r[1], r[2], r[3])
+        for r in con.execute("""
+            WITH ranked AS (
+                SELECT cik, filing_date, form, report_period,
+                       row_number() OVER (PARTITION BY cik ORDER BY filing_date DESC, accession DESC) rn
+                FROM filings WHERE form IN ('10-K', '10-Q', '20-F', '40-F')
+            )
+            SELECT cik, filing_date, form, report_period FROM ranked WHERE rn = 1
+        """)
+    }
+    tickers_map = {
+        r[0]: r[1]
+        for r in con.execute("""
+            SELECT cik, ticker FROM (
+                SELECT cik, ticker, row_number() OVER (PARTITION BY cik ORDER BY is_primary DESC, ticker ASC) rn
+                FROM tickers
+            ) WHERE rn = 1
+        """)
+    }
+    # Compute TTM sums from the latest 4 discrete quarters per company.
+    ttm_map: dict[int, tuple[float | None, float | None, float | None]] = {}
+    q_rows = con.execute("""
+        WITH q AS (
+            SELECT cik, revenue, net_income, free_cash_flow,
+                   row_number() OVER (PARTITION BY cik ORDER BY period_end DESC) rn
+            FROM snapshots WHERE fp <> 'FY'
+        )
+        SELECT cik,
+               CASE WHEN count(revenue) = 4 THEN sum(revenue) END,
+               CASE WHEN count(net_income) = 4 THEN sum(net_income) END,
+               CASE WHEN count(free_cash_flow) = 4 THEN sum(free_cash_flow) END
+        FROM q WHERE rn <= 4
+        GROUP BY cik
+    """).fetchall()
+    for cik, t_rev, t_ni, t_fcf in q_rows:
+        ttm_map[cik] = (t_rev, t_ni, t_fcf)
+
+    latest_rows = con.execute("""
+        WITH ranked AS (
+            SELECT s.cik, s.period_end, s.fp, s.fy,
+                   s.revenue, s.operating_income, s.net_income, s.free_cash_flow,
+                   s.total_assets, s.total_liabilities, s.stockholders_equity,
+                   row_number() OVER (
+                       PARTITION BY s.cik
+                       ORDER BY (s.fp = 'FY') ASC, s.period_end DESC
+                   ) rn
+            FROM snapshots s
+        )
+        SELECT r.cik, c.name, c.ticker, c.sic, c.sic_description, c.exchange,
+               r.period_end, r.fp, r.fy,
+               r.revenue, d.revenue_yoy, r.operating_income, r.net_income, d.net_income_yoy,
+               r.free_cash_flow, d.gross_margin, d.operating_margin, d.net_margin, d.fcf_margin,
+               r.total_assets, r.total_liabilities, r.stockholders_equity,
+               d.return_on_equity, d.return_on_assets
+        FROM ranked r
+        JOIN companies c ON c.cik = r.cik
+        LEFT JOIN derived d ON d.cik = r.cik AND d.period_end = r.period_end AND d.fp = r.fp
+        WHERE r.rn = 1
+    """).fetchall()
+
+    batch = []
+    for row in latest_rows:
+        cik = row[0]
+        f_date, f_form, f_rep = filings_map.get(cik, (None, None, None))
+        t_rev, t_ni, t_fcf = ttm_map.get(cik, (None, None, None))
+        ticker = tickers_map.get(cik) or row[2]
+        batch.append((
+            cik, ticker, row[1], row[3], row[4], row[5], _classify_filer(row[3]),
+            f_date, f_form, f_rep,
+            row[6], row[7], row[8],
+            row[9], row[10], row[11], row[12], row[13], row[14],
+            row[15], row[16], row[17], row[18],
+            row[19], row[20], row[21], row[22], row[23],
+            t_rev, t_ni, t_fcf,
+        ))
+    con.executemany(
+        """
+        INSERT OR REPLACE INTO latest_company_metrics (
+            cik, ticker, name, sic, sic_description, exchange, filer_class,
+            latest_filing_date, latest_form, latest_report_period,
+            period_end, fp, fy,
+            revenue, revenue_yoy, operating_income, net_income, net_income_yoy,
+            free_cash_flow, gross_margin, operating_margin, net_margin, fcf_margin,
+            total_assets, total_liabilities, stockholders_equity,
+            return_on_equity, return_on_assets,
+            ttm_revenue, ttm_net_income, ttm_fcf
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        batch,
+    )
+    con.commit()
+    return len(batch)
 
 
 def rebuild_fts(con) -> int:
@@ -266,6 +421,7 @@ def main() -> int:
         con.execute("CREATE TEMP TABLE derived AS SELECT * FROM main.derived WHERE 0")
         con.execute("CREATE UNIQUE INDEX temp.by_period ON derived(cik, period_end, fp)")
         con.execute("CREATE TEMP TABLE sector_stats AS SELECT * FROM main.sector_stats WHERE 0")
+        con.execute("CREATE TEMP TABLE latest_company_metrics AS SELECT * FROM main.latest_company_metrics WHERE 0")
         for i, cik in enumerate(ciks, 1):
             rows = [dict(r) for r in con.execute(
                 "SELECT * FROM snapshots WHERE cik=? ORDER BY period_end DESC", (cik,))]
@@ -282,9 +438,10 @@ def main() -> int:
 
         log.info("sector stats: %d", build_sector_stats(con))
         log.info("sector positions: %d", attach_sector_position(con))
-        # Swap both contents in one transaction. Never commit inside rebuild_fts.
+        log.info("latest company metrics: %d", build_latest_company_metrics(con))
+        # Swap all derived tables in one transaction. Never commit inside rebuild_fts.
         con.execute("BEGIN IMMEDIATE")
-        for table in ("derived", "sector_stats"):
+        for table in ("derived", "sector_stats", "latest_company_metrics"):
             con.execute(f"DELETE FROM main.{table}")
             con.execute(f"INSERT INTO main.{table} SELECT * FROM temp.{table}")
         log.info("fts rows: %d", rebuild_fts(con))

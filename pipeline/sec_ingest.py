@@ -30,7 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pipeline.sec_normalize import build_snapshots  # noqa: E402
+from pipeline.sec_normalize import build_snapshots, build_snapshots_with_ledger  # noqa: E402
 from pipeline import sec_schema  # noqa: E402
 from pipeline.sec_context import filing_rows_from_submissions, safe_business_extract  # noqa: E402
 
@@ -47,7 +47,7 @@ SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 
 RATE_LIMIT_S = 0.12          # ~8 req/s, under SEC's 10/s ceiling
-PERIODS_KEPT = 24            # ~6 years of quarters
+PERIODS_KEPT = 60            # ~15 years of quarterly + annual history
 
 log = logging.getLogger("sec_ingest")
 
@@ -93,13 +93,15 @@ def load_ticker_map() -> dict[int, tuple[str, str]]:
 
 
 def _store(con, cik: int, facts: dict, tickers: dict, ts: str) -> int:
-    rows = build_snapshots(facts, limit=PERIODS_KEPT)
+    rows, ledger = build_snapshots_with_ledger(facts, limit=PERIODS_KEPT)
     if not rows:
         return 0
     ticker, name = tickers.get(cik, ("", facts.get("entityName", "")))
     sec_schema.upsert_company(con, cik, ticker or None,
                               name or facts.get("entityName"), ts)
-    return sec_schema.replace_snapshots(con, cik, rows)
+    n = sec_schema.replace_snapshots(con, cik, rows)
+    sec_schema.replace_fact_ledger(con, cik, ledger)
+    return n
 
 
 def backfill(con, tickers: dict, limit: int | None = None) -> tuple[int, int]:

@@ -87,6 +87,7 @@ def test_overview_and_research_render_masthead_kpis_chart_and_peers(tmp_path, mo
     assert "91st percentile" in res
     assert "14 peers" in res
     assert 'tabindex="0" role="region" aria-label="Historical filing periods"' in res
+    assert sec_analysis._filer_class("6221")["label"] == "broker or investment firm"
 
 
 def test_sec_news_pub_cache_hits_and_invalidates_on_generation_change(tmp_path, monkeypatch):

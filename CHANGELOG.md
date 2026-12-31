@@ -17,6 +17,13 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-31 — Fix SEC XBRL period deduplication, revenue/equity concept priority, and broker filer class (#35)
+
+**What** — Overhaul `pipeline/sec_normalize.py` following a live `sec.db` data-quality audit: (1) key `periods()` on `(end, is_annual)` and resolve true `(fp, fy)` from original non-comparative filings / fiscal-year-end month instead of comparative filing labels; (2) rank consolidated `Revenues` ahead of ASC 606 sub-line `RevenueFromContractWithCustomerExcludingAssessedTax` and total `StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest` ahead of parent-only `StockholdersEquity`; (3) prefer most recently `filed` facts on restatements/amendments; (4) require same-concept + single-quarter step in `_decumulate()`; (5) replace a CIK's snapshots on re-ingest (`replace_snapshots`) so stale mislabeled duplicates cannot linger; and (6) add `SIC 6200–6299` broker/investment firm framing in `dashboard/routes/sec_analysis.py`.
+**Why** — Live audit of `307,389` snapshots exposed `49,848` duplicate quarter rows across `6,434` filers, `11,544` impossible `fy` labels across `5,015` filers, `1,150` rows with `gross_profit > revenue` (e.g. `URI` reporting `$1.07B` sub-line instead of `$4.89B`, `ESP` FY `$6.79M` instead of `$46.12M`), and Up-C balance-sheet mismatches (`RMAX`, `MAX`). Meanwhile `97.6%` (`14,516/14,879`) of `liabilities > assets` rows were confirmed genuine negative-equity filers.
+**How it was verified** — `tests/test_sec_*.py` (62/62 including 4 new regression tests in `tests/test_sec_normalize.py`) plus live verification against SEC EDGAR `companyfacts` for `URI`, `ESP`, `MAX`, `UPXI`, and `RMAX` (all 5 achieved `dup_q=0`, `q_gt_fy=0`, `gp_gt_rev=0`, and exact `A = L + E` balance-sheet identity).
+**Files** — pipeline/sec_normalize.py, pipeline/sec_schema.py, pipeline/sec_ingest.py, dashboard/routes/sec_analysis.py, tests/test_sec_normalize.py, tests/test_sec_upgrade.py.
+
 ## 2026-12-30 — Brief retry window for catalog _prune() and lightweight _data_version() check
 
 **What** — Retry the exclusive reader advisory lock inside `pipeline/reader_publication.py::_prune()` for up to 1.0s (50ms intervals) before deferring pruning, and switch `dashboard/articles.py::_data_version()` to `reader_publication.generation(root)` instead of `current(root)`.

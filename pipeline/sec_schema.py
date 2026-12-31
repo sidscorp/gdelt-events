@@ -194,6 +194,14 @@ def upsert_snapshots(con: sqlite3.Connection, cik: int, rows: list[dict]) -> int
     return len(rows)
 
 
+def replace_snapshots(con: sqlite3.Connection, cik: int, rows: list[dict]) -> int:
+    """Atomically replace a company's stored snapshots so stale mislabeled periods cannot linger."""
+    if not rows:
+        return 0
+    con.execute("DELETE FROM snapshots WHERE cik = ?", (cik,))
+    return upsert_snapshots(con, cik, rows)
+
+
 def upsert_filings(con: sqlite3.Connection, rows: list[dict], ts: str) -> None:
     con.executemany(
         "INSERT INTO filings (cik,accession,form,filing_date,report_period,primary_document,filing_url,fetched_at) "

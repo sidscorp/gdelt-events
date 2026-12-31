@@ -157,6 +157,111 @@ def test_quarters_sum_to_the_year():
         f"Q1-Q3 revenue {three:,.0f} vs FY {fy['revenue']:,.0f}")
 
 
+# ── issue #35 data-quality tail regression guards ────────────────────────────
+
+def test_revenues_outranks_asc606_subline():
+    """Consolidated Revenues must beat RevenueFromContractWithCustomer... so
+    leasing/rental/defense filers (URI, SBAC, ESP) do not report a sub-line
+    smaller than their own gross profit."""
+    cf = {"facts": {"us-gaap": {
+        "Revenues": {"units": {"USD": [
+            {"start": "2026-07-01", "end": "2026-09-30", "val": 4_893_000_000,
+             "fy": 2026, "fp": "Q3", "form": "10-Q", "filed": "2026-10-21"},
+        ]}},
+        "RevenueFromContractWithCustomerExcludingAssessedTax": {"units": {"USD": [
+            {"start": "2026-07-01", "end": "2026-09-30", "val": 1_068_000_000,
+             "fy": 2026, "fp": "Q3", "form": "10-Q", "filed": "2026-10-21"},
+        ]}},
+        "GrossProfit": {"units": {"USD": [
+            {"start": "2026-07-01", "end": "2026-09-30", "val": 2_046_000_000,
+             "fy": 2026, "fp": "Q3", "form": "10-Q", "filed": "2026-10-21"},
+        ]}},
+    }}}
+    rows = build_snapshots(cf)
+    assert len(rows) == 1
+    assert rows[0]["revenue"] == 4_893_000_000
+    assert rows[0]["gross_profit"] < rows[0]["revenue"]
+
+
+def test_comparative_filings_never_duplicate_quarters_or_shift_fy():
+    """Later 10-Qs/10-Ks stamp comparative facts with the *later* filing's fp
+    and fy. Normalization must emit one row per quarter and keep true fy."""
+    cf = {"facts": {"us-gaap": {
+        "Revenues": {"units": {"USD": [
+            # Original FY2025 10-K + comparative copy inside FY2026 10-K
+            {"start": "2024-07-01", "end": "2025-06-30", "val": 15_000_000,
+             "fy": 2026, "fp": "FY", "form": "10-K", "filed": "2026-09-25"},
+            {"start": "2024-07-01", "end": "2025-06-30", "val": 15_000_000,
+             "fy": 2025, "fp": "FY", "form": "10-K", "filed": "2025-09-25"},
+            # Q1 FY2026 reported in Q1 10-Q AND referenced again in Q2 & Q3 10-Qs
+            {"start": "2025-07-01", "end": "2025-09-30", "val": 8_000_000,
+             "fy": 2026, "fp": "Q1", "form": "10-Q", "filed": "2025-11-10"},
+            {"start": "2025-07-01", "end": "2025-09-30", "val": 8_000_000,
+             "fy": 2026, "fp": "Q2", "form": "10-Q", "filed": "2026-02-10"},
+            {"start": "2025-07-01", "end": "2025-09-30", "val": 8_000_000,
+             "fy": 2026, "fp": "Q3", "form": "10-Q", "filed": "2026-05-10"},
+            # FY2026 10-K
+            {"start": "2025-07-01", "end": "2026-06-30", "val": 32_000_000,
+             "fy": 2026, "fp": "FY", "form": "10-K", "filed": "2026-09-25"},
+        ]}},
+    }}}
+    rows = build_snapshots(cf)
+    q_rows = [r for r in rows if r["fp"] != "FY"]
+    assert len(q_rows) == 1
+    assert q_rows[0]["period_end"] == "2025-09-30" and q_rows[0]["fp"] == "Q1" and q_rows[0]["fy"] == 2026
+    fy_by_end = {r["period_end"]: r["fy"] for r in rows if r["fp"] == "FY"}
+    assert fy_by_end == {"2025-06-30": 2025, "2026-06-30": 2026}
+
+
+def test_pick_prefers_latest_restated_filing_and_total_equity_including_nci():
+    """Restatements (later filed date) must beat initial filings, and total
+    equity including NCI must outrank parent-only equity for balance-sheet identity."""
+    cf = {"facts": {"us-gaap": {
+        "Revenues": {"units": {"USD": [
+            {"start": "2026-01-01", "end": "2026-03-31", "val": 100_000_000,
+             "fy": 2026, "fp": "Q1", "form": "10-Q", "filed": "2026-05-01"},
+            {"start": "2026-01-01", "end": "2026-03-31", "val": 105_000_000,
+             "fy": 2026, "fp": "Q1", "form": "10-Q/A", "filed": "2026-06-15"},
+        ]}},
+        "Assets": {"units": {"USD": [
+            {"end": "2026-03-31", "val": 572_300_000, "fy": 2026, "fp": "Q1", "form": "10-Q", "filed": "2026-05-01"},
+        ]}},
+        "Liabilities": {"units": {"USD": [
+            {"end": "2026-03-31", "val": 614_000_000, "fy": 2026, "fp": "Q1", "form": "10-Q", "filed": "2026-05-01"},
+        ]}},
+        "StockholdersEquity": {"units": {"USD": [
+            {"end": "2026-03-31", "val": 446_100_000, "fy": 2026, "fp": "Q1", "form": "10-Q", "filed": "2026-05-01"},
+        ]}},
+        "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest": {"units": {"USD": [
+            {"end": "2026-03-31", "val": -41_700_000, "fy": 2026, "fp": "Q1", "form": "10-Q", "filed": "2026-05-01"},
+        ]}},
+    }}}
+    rows = build_snapshots(cf)
+    assert rows[0]["revenue"] == 105_000_000
+    assert rows[0]["stockholders_equity"] == -41_700_000
+    assert rows[0]["total_liabilities"] + rows[0]["stockholders_equity"] == rows[0]["total_assets"]
+
+
+def test_decumulate_rejects_non_quarterly_gaps_and_mismatched_concepts():
+    """Never subtract a 9M fact from Q1 (180-day gap) or mix different concepts."""
+    cf = {"facts": {"us-gaap": {
+        "NetIncomeLoss": {"units": {"USD": [
+            {"start": "2026-07-01", "end": "2026-09-30", "val": 50,
+             "fy": 2026, "fp": "Q3", "form": "10-Q", "filed": "2026-11-01"},
+        ]}},
+        "Revenues": {"units": {"USD": [
+            # Q1 (90d) and 9M (273d) only — Q2 (181d) is missing, so Q3 cannot be decumulated
+            {"start": "2026-01-01", "end": "2026-03-31", "val": 100,
+             "fy": 2026, "fp": "Q1", "form": "10-Q", "filed": "2026-05-01"},
+            {"start": "2026-01-01", "end": "2026-09-30", "val": 350,
+             "fy": 2026, "fp": "Q3", "form": "10-Q", "filed": "2026-11-01"},
+        ]}},
+    }}}
+    rows = build_snapshots(cf)
+    q3 = _find(rows, "2026-09-30")
+    assert q3["revenue"] is None
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

@@ -121,6 +121,16 @@ FILER_CLASSES = {
         "metrics": ["net_income", "eps_basic", "return_on_equity", "return_on_assets",
                     "total_assets", "stockholders_equity"],
     },
+    "broker": {
+        "test": lambda sic: 6200 <= sic <= 6299,
+        "label": "broker or investment firm",
+        "leveraged_by_design": True,
+        "framing": ("Security and commodity brokers, dealers, and trusts earn trading, "
+                    "advisory, or fee income rather than product sales, so net income and "
+                    "balance-sheet scale describe them better than gross margin."),
+        "metrics": ["net_income", "eps_basic", "return_on_equity", "return_on_assets",
+                    "total_assets", "stockholders_equity"],
+    },
     "insurer": {
         "test": lambda sic: 6300 <= sic <= 6411,
         "label": "insurer",

@@ -41,10 +41,14 @@ from datetime import date
 # ── concept chains ───────────────────────────────────────────────────────────
 # Ordered fallbacks; filers change tags across years and across each other.
 CONCEPT_CHAINS: dict[str, list[str]] = {
+    # Revenues (consolidated top line) MUST outrank RevenueFromContractWithCustomer...
+    # Under ASC 606, leasing/rental/finance/tower companies (e.g. URI, SBAC, ESP)
+    # tag total revenue under Revenues and ONLY the non-lease contract sub-line
+    # under RevenueFromContractWithCustomerExcludingAssessedTax.
     "revenue": [
+        "Revenues",
         "RevenueFromContractWithCustomerExcludingAssessedTax",
         "RevenueFromContractWithCustomerIncludingAssessedTax",
-        "Revenues",
         "SalesRevenueNet",
         "SalesRevenueGoodsNet",
         "RevenueNet",
@@ -67,8 +71,8 @@ CONCEPT_CHAINS: dict[str, list[str]] = {
     "current_assets": ["AssetsCurrent"],
     "current_liabilities": ["LiabilitiesCurrent"],
     "stockholders_equity": [
-        "StockholdersEquity",
         "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+        "StockholdersEquity",
     ],
     "long_term_debt": ["LongTermDebt", "LongTermDebtNoncurrent"],
     "short_term_debt": ["ShortTermBorrowings", "DebtCurrent"],
@@ -117,6 +121,7 @@ class Fact:
     fy: int
     fp: str
     form: str
+    filed: date | None = None
 
     @property
     def duration_days(self) -> int | None:
@@ -166,7 +171,7 @@ def collect_facts(companyfacts: dict) -> dict[str, list[Fact]]:
                         metric=metric, concept=concept, concept_rank=rank,
                         value=float(val), end=end, start=_parse_date(e.get("start")),
                         fy=int(e.get("fy") or 0), fp=(e.get("fp") or ""),
-                        form=(e.get("form") or ""),
+                        form=(e.get("form") or ""), filed=_parse_date(e.get("filed")),
                     ))
         out[metric] = facts
     return out
@@ -181,12 +186,17 @@ def _duration_ok(days: int, fp: str) -> bool:
     return abs(days - _target_duration(fp)) <= tol
 
 
+def _filed_ord(f: Fact) -> int:
+    return f.filed.toordinal() if f.filed else 0
+
+
 def pick(facts: list[Fact], metric: str, end: date, fp: str) -> Fact | None:
     """The single best fact for one metric in one period.
 
     Instants match on end date alone. Flows must match the period's natural
     duration - this is what stops a 180-day year-to-date figure being served as a
-    quarter. Ties break on chain rank, then on the most recently filed value.
+    quarter. Ties break on chain rank, duration fit, then the most recently
+    filed value (so restatements and amendments win over stale initial filings).
     """
     candidates = [f for f in facts if f.end == end]
     if not candidates:
@@ -196,7 +206,7 @@ def pick(facts: list[Fact], metric: str, end: date, fp: str) -> Fact | None:
         inst = [f for f in candidates if f.is_instant]
         # shares_outstanding falls back to the weighted-average duration fact
         pool = inst or candidates
-        return sorted(pool, key=lambda f: (f.concept_rank, -f.fy))[0]
+        return sorted(pool, key=lambda f: (f.concept_rank, -_filed_ord(f), -f.fy))[0]
 
     sized = [f for f in candidates
              if f.duration_days is not None and _duration_ok(f.duration_days, fp)]
@@ -204,7 +214,12 @@ def pick(facts: list[Fact], metric: str, end: date, fp: str) -> Fact | None:
         return None
     return sorted(
         sized,
-        key=lambda f: (f.concept_rank, abs(f.duration_days - _target_duration(fp))),
+        key=lambda f: (
+            f.concept_rank,
+            abs(f.duration_days - _target_duration(fp)),
+            -_filed_ord(f),
+            -f.fy,
+        ),
     )[0]
 
 
@@ -212,7 +227,9 @@ def _decumulate(facts: list[Fact], metric: str, end: date, fp: str) -> float | N
     """Fallback for filers that report ONLY year-to-date in their 10-Qs.
 
     Qn = YTD(Qn) - YTD(Q(n-1)). Only ever called for flow metrics, and never for
-    per-share ratios, where the subtraction is not meaningful.
+    per-share ratios, where the subtraction is not meaningful. Requires both
+    operands to come from the same XBRL concept and span a single quarter
+    (91 +/- 20 days) so a missing prior quarter never yields a 6-month total.
     """
     if metric in INSTANT_METRICS or metric in RATIO_METRICS or fp == "FY":
         return None
@@ -220,36 +237,134 @@ def _decumulate(facts: list[Fact], metric: str, end: date, fp: str) -> float | N
            if f.end == end and f.duration_days and f.duration_days > QUARTER_DAYS + DURATION_TOLERANCE]
     if not ytd:
         return None
-    cur = sorted(ytd, key=lambda f: (f.concept_rank, -f.duration_days))[0]
-    if cur.start is None:
-        return None
-    # The prior stretch is the same fiscal-year start with an earlier end.
-    prior = [f for f in facts
-             if f.start == cur.start and f.end < cur.end and f.duration_days]
-    if not prior:
-        return None
-    prev = sorted(prior, key=lambda f: f.end, reverse=True)[0]
-    return cur.value - prev.value
+    for cur in sorted(ytd, key=lambda f: (f.concept_rank, -_filed_ord(f), -f.duration_days)):
+        if cur.start is None:
+            continue
+        # The prior stretch must share the exact concept and fiscal-year start,
+        # and end one quarter (~91 +/- 20 days) before cur.end.
+        prior = [
+            f for f in facts
+            if f.concept == cur.concept
+            and f.start == cur.start
+            and f.end < cur.end
+            and f.duration_days
+            and abs((cur.end - f.end).days - QUARTER_DAYS) <= DURATION_TOLERANCE
+        ]
+        if not prior:
+            continue
+        prev = sorted(prior, key=lambda f: (abs((cur.end - f.end).days - QUARTER_DAYS), -_filed_ord(f)))[0]
+        return cur.value - prev.value
+    return None
+
+
+def _infer_fye_month(fy_ends: list[date]) -> int:
+    """Infer the company's fiscal-year-end month from its annual period ends."""
+    if not fy_ends:
+        return 12
+    # Most recent annual period end defines the active fiscal calendar.
+    latest = max(fy_ends)
+    # 52/53-week calendars ending Jan 1..7 belong to the December fiscal year.
+    if latest.month == 1 and latest.day <= 7:
+        return 12
+    return latest.month
+
+
+def _infer_quarter_fp_fy(end: date, fye_month: int) -> tuple[str, int]:
+    """Compute canonical (Q1..Q4, fy) from period_end and fiscal-year-end month."""
+    eff_month = 12 if (end.month == 1 and end.day <= 7 and fye_month == 12) else end.month
+    eff_year = end.year - 1 if (end.month == 1 and end.day <= 7 and fye_month == 12) else end.year
+    months_after = (eff_month - fye_month - 1) % 12
+    q_num = (months_after // 3) + 1
+    fy = eff_year + (1 if eff_month > fye_month else 0)
+    return f"Q{q_num}", fy
+
+
+def _infer_fy_year(end: date, candidates: list[Fact]) -> int:
+    """Determine the true fiscal year for an annual fact ending at ``end``.
+
+    SEC comparative rows inside later 10-Ks carry the *later* filing's fy.
+    Trust a filing's fy only when it was filed shortly after ``end`` (original
+    filing, not a comparative column); otherwise derive from ``end.year``.
+    """
+    orig = [
+        f for f in candidates
+        if f.fy and f.filed and -15 <= (f.filed - end).days <= 160
+        and abs(f.fy - end.year) <= 1
+    ]
+    if orig:
+        best = sorted(orig, key=lambda f: (f.filed, f.fy))[0]
+        return best.fy
+    # 52/53-week calendars ending in the first week of January belong to end.year - 1.
+    if end.month == 1 and end.day <= 7:
+        return end.year - 1
+    # Fall back to the earliest plausible fy within 1 year of end.year, else end.year.
+    plausible = [f.fy for f in candidates if f.fy and abs(f.fy - end.year) <= 1]
+    if plausible:
+        return min(plausible)
+    return end.year
 
 
 def periods(all_facts: dict[str, list[Fact]], limit: int = 24) -> list[tuple[date, str, int, str]]:
     """Reporting periods worth building a snapshot for, newest first.
 
-    Driven by the income-statement flows: a period only exists if someone
-    reported activity over it. Balance-sheet instants then attach by end date.
+    Driven by income-statement flows and keyed by ``(end, is_annual)`` rather
+    than ``(end, filing_fp)`` so comparative columns from later 10-Qs/10-Ks can
+    never spawn duplicate rows for the same quarter or stamp a prior fiscal year
+    with a later filing's ``fy`` (#35).
     """
-    seen: dict[tuple[date, str], tuple[int, str]] = {}
+    buckets: dict[tuple[date, bool], list[Fact]] = {}
     for metric in ("revenue", "net_income", "operating_income"):
         for f in all_facts.get(metric, []):
-            if f.duration_days is None or not f.fp:
+            dur = f.duration_days
+            if dur is None:
                 continue
-            if not _duration_ok(f.duration_days, f.fp):
-                continue
-            key = (f.end, f.fp)
-            if key not in seen:
-                seen[key] = (f.fy, f.form)
-    ordered = sorted(seen.items(), key=lambda kv: kv[0][0], reverse=True)
-    return [(end, fp, fy, form) for (end, fp), (fy, form) in ordered[:limit]]
+            if _duration_ok(dur, "FY"):
+                buckets.setdefault((f.end, True), []).append(f)
+            elif _duration_ok(dur, "Q1"):
+                buckets.setdefault((f.end, False), []).append(f)
+
+    fy_ends = [end for (end, is_annual) in buckets if is_annual]
+    fye_month = _infer_fye_month(fy_ends)
+
+    resolved: list[tuple[date, str, int, str]] = []
+    for (end, is_annual), facts in buckets.items():
+        if is_annual:
+            fy = _infer_fy_year(end, facts)
+            forms = [f.form for f in facts if f.form]
+            form = "10-K" if any(fm.startswith("10-K") for fm in forms) else (forms[0] if forms else "10-K")
+            resolved.append((end, "FY", fy, form))
+        else:
+            # Prefer an original 10-Q filing for this quarter (filed within ~150d of end)
+            orig_q = [
+                f for f in facts
+                if f.fp in ("Q1", "Q2", "Q3")
+                and f.fy
+                and f.filed and -15 <= (f.filed - end).days <= 160
+                and abs(f.fy - end.year) <= 1
+            ]
+            if orig_q:
+                best = sorted(orig_q, key=lambda f: (f.filed, f.fy))[0]
+                fp, fy, form = best.fp, best.fy, best.form or "10-Q"
+            else:
+                # Comparative-only quarter or Q4 standalone 90-day fact from a 10-K
+                fp, fy = _infer_quarter_fp_fy(end, fye_month)
+                # If this quarter matches an FY end, adopt that FY's exact fiscal year
+                for fy_end in fy_ends:
+                    if abs((end - fy_end).days) <= 7:
+                        fp = "Q4"
+                        fy = _infer_fy_year(fy_end, buckets[(fy_end, True)])
+                        break
+                forms = [f.form for f in facts if f.form]
+                form = ("10-Q" if fp != "Q4" and any(fm.startswith("10-Q") for fm in forms)
+                        else (forms[0] if forms else ("10-K" if fp == "Q4" else "10-Q")))
+            resolved.append((end, fp, fy, form))
+
+    # Deduplicate any accidental (end, fp) collision and sort newest first (FY before Q4 on same end).
+    dedup: dict[tuple[date, str], tuple[date, str, int, str]] = {}
+    for item in resolved:
+        dedup.setdefault((item[0], item[1]), item)
+    ordered = sorted(dedup.values(), key=lambda t: (t[0], 1 if t[1] == "FY" else 0), reverse=True)
+    return ordered[:limit]
 
 
 def build_snapshots(companyfacts: dict, limit: int = 24) -> list[dict]:

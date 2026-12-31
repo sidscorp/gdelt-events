@@ -99,7 +99,7 @@ def _store(con, cik: int, facts: dict, tickers: dict, ts: str) -> int:
     ticker, name = tickers.get(cik, ("", facts.get("entityName", "")))
     sec_schema.upsert_company(con, cik, ticker or None,
                               name or facts.get("entityName"), ts)
-    return sec_schema.upsert_snapshots(con, cik, rows)
+    return sec_schema.replace_snapshots(con, cik, rows)
 
 
 def backfill(con, tickers: dict, limit: int | None = None) -> tuple[int, int]:

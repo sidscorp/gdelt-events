@@ -13,14 +13,18 @@ Three things do that, and all are computed rather than generated:
                     in the HTML a crawler sees
   * news          - recent keyword matches from the rolling GDELT feed.
 """
+import copy
 import logging
 import re
 import sqlite3
+import threading
+from collections import OrderedDict
 from datetime import date, timedelta
 
 from flask import Blueprint, render_template, request
 
 from _paths import DATA_DIR
+from pipeline import reader_publication
 from pipeline.sec_explain import bars_takeaway, line_takeaway, observations
 from sec_dates import format_date_context
 from sec_search import search as company_search
@@ -330,6 +334,32 @@ def _line_chart(periods: list[dict], key: str, width=560, height=118) -> dict | 
 
 NEWS_DAYS = 7  # Stays within the indexed gal_recent window.
 
+_NEWS_PUB_CACHE_MAX = 256
+_NEWS_PUB_CACHE: OrderedDict = OrderedDict()
+_NEWS_PUB_LOCK = threading.Lock()
+
+
+def clear_news_pub_cache():
+    with _NEWS_PUB_LOCK:
+        _NEWS_PUB_CACHE.clear()
+
+
+def _news_pub_get(key):
+    with _NEWS_PUB_LOCK:
+        hit = _NEWS_PUB_CACHE.get(key)
+        if hit is None:
+            return None
+        _NEWS_PUB_CACHE.move_to_end(key)
+        return copy.deepcopy(hit)
+
+
+def _news_pub_put(key, value):
+    with _NEWS_PUB_LOCK:
+        _NEWS_PUB_CACHE[key] = copy.deepcopy(value)
+        _NEWS_PUB_CACHE.move_to_end(key)
+        while len(_NEWS_PUB_CACHE) > _NEWS_PUB_CACHE_MAX:
+            _NEWS_PUB_CACHE.popitem(last=False)
+
 
 def _news_for(company_name: str) -> list[dict] | None:
     """Search the resolved SEC name. None means the local feed was unavailable."""
@@ -347,6 +377,15 @@ def _news_for(company_name: str) -> list[dict] | None:
         query = name
     if not query or "%" in query or "_" in query:
         return []
+
+    pub_root = reader_publication.configured_root()
+    pub_gen = reader_publication.generation(pub_root) if pub_root else None
+    cache_key = (str(pub_root.resolve()), pub_gen, query.casefold()) if (pub_root and pub_gen) else None
+    if cache_key:
+        cached = _news_pub_get(cache_key)
+        if cached is not None:
+            return cached
+
     params = dict(q=query, hours=NEWS_DAYS * 24, order="date", rollup=0,
                   per_page=NEWS_LIMIT, linked_headlines=1)
     with current_app.test_request_context("/api/articles", query_string=params):
@@ -358,7 +397,89 @@ def _news_for(company_name: str) -> list[dict] | None:
             return None
         if response.status_code != 200:
             return None
-        return response.get_json()["articles"]
+        articles = response.get_json()["articles"]
+        if cache_key:
+            _news_pub_put(cache_key, articles)
+        return articles
+
+
+def _peer_benchmarks(con, company: dict, latest: dict) -> list[dict]:
+    """Build deterministic inline-SVG interquartile range bars from sector_stats."""
+    sic = (company.get("sic") or "").strip()
+    if not sic:
+        return []
+    specs = [
+        ("gross_margin", "Gross margin", "sector_gross_margin_pct"),
+        ("net_margin", "Net margin", "sector_net_margin_pct"),
+    ]
+    out: list[dict] = []
+    try:
+        for metric_key, label, pct_col in specs:
+            val = latest.get(metric_key)
+            if val is None:
+                continue
+            row = con.execute(
+                """
+                SELECT p25, p50, p75, n, period_end
+                FROM sector_stats
+                WHERE sic = ? AND metric = ? AND n >= 5
+                  AND p25 IS NOT NULL AND p50 IS NOT NULL AND p75 IS NOT NULL
+                ORDER BY (period_end = ?) DESC, period_end DESC
+                LIMIT 1
+                """,
+                (sic, metric_key, latest.get("period_end") or ""),
+            ).fetchone()
+            if not row:
+                continue
+            p25, p50, p75, n_peers = float(row["p25"]), float(row["p50"]), float(row["p75"]), int(row["n"])
+            if p75 < p25:
+                continue
+            lo = min(p25, val) - max(0.03, (p75 - p25) * 0.25)
+            hi = max(p75, val) + max(0.03, (p75 - p25) * 0.25)
+            span = (hi - lo) or 0.1
+            pad_l, pad_r, width = 18.0, 18.0, 560.0
+            usable = width - pad_l - pad_r
+
+            def x_of(v: float) -> float:
+                return round(pad_l + max(0.0, min(1.0, (v - lo) / span)) * usable, 1)
+
+            x25, x50, x75, xco = x_of(p25), x_of(p50), x_of(p75), x_of(val)
+            pct = latest.get(pct_col)
+            pct_label = None
+            if pct is not None:
+                p_int = max(1, min(99, int(round(float(pct) * 100))))
+                suffix = "th" if 11 <= p_int <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(p_int % 10, "th")
+                pct_label = f"{p_int}{suffix} percentile"
+            out.append({
+                "label": label,
+                "value_fmt": _fmt_pct(val),
+                "p25_fmt": _fmt_pct(p25),
+                "p50_fmt": _fmt_pct(p50),
+                "p75_fmt": _fmt_pct(p75),
+                "peers_n": n_peers,
+                "percentile": pct_label,
+                "x25": x25,
+                "x50": x50,
+                "x75": x75,
+                "band_w": round(max(4.0, x75 - x25), 1),
+                "xco": xco,
+                "width": int(width),
+            })
+    except sqlite3.Error:
+        return []
+    return out
+
+
+def _landing_stats(con) -> dict:
+    """Compact deterministic counts for the landing masthead."""
+    try:
+        tracked = con.execute("SELECT count(DISTINCT cik) FROM snapshots").fetchone()[0]
+        latest_filed = con.execute(
+            "SELECT max(filing_date) FROM filings WHERE form IN ('10-K', '10-Q')"
+        ).fetchone()[0]
+        return {"tracked_companies": tracked, "latest_filed": latest_filed}
+    except sqlite3.Error:
+        return {"tracked_companies": 0, "latest_filed": None}
 
 
 def _derive_rows(con, cik: int) -> dict:
@@ -398,6 +519,10 @@ def _add_card_metrics(con, cards: list[dict], *, collect_changes: bool = False) 
         card["metric"] = (_fmt_usd(rows[0].get("revenue")) if rows[0].get("revenue") is not None
                           else _fmt_usd(rows[0].get("net_income")))
         card["metric_label"] = "Revenue" if rows[0].get("revenue") is not None else "Net income"
+        yoy = rows[0].get("revenue_yoy") if rows[0].get("revenue") is not None else rows[0].get("net_income_yoy")
+        if yoy is not None:
+            card["metric_delta"] = _fmt_signed_pct(yoy) + " YoY"
+            card["metric_dir"] = "up" if yoy >= 0 else "down"
         if collect_changes and len(rows) > 1:
             change = _notable_change(rows[0], rows[1])
             if change:
@@ -475,6 +600,8 @@ def sec_analysis():
         "latest": None, "error": None, "as_of": None, "alternatives": [],
         "observations": [], "matched_by": None, "news": [], "news_days": NEWS_DAYS,
         "rev_chart": None, "ni_chart": None, "margin_chart": None,
+        "overview_chart": None, "overview_chart_title": None, "overview_chart_cls": None,
+        "peer_benchmarks": [], "landing_stats": {"tracked_companies": 0, "latest_filed": None},
         "metric_rows": [], "missing_metrics": [], "filer_label": None,
         "filer_framing": None, "bs": None,
         "recent_filings": [], "top_updates": [], "mode": mode, "context": None,
@@ -498,6 +625,7 @@ def sec_analysis():
         row = con.execute("SELECT val FROM meta WHERE key='data_version'").fetchone()
         ctx["as_of"] = row["val"] if row else None
         if not term:
+            ctx["landing_stats"] = _landing_stats(con)
             if metric_view:
                 offset = (browse_page - 1) * LANDING_PAGE_SIZE
                 rows, total = _metric_table_rows(con, sort=metric_sort, limit=LANDING_PAGE_SIZE, offset=offset)
@@ -525,7 +653,14 @@ def sec_analysis():
                             f"name (Apple), or part of one.")
             return render_template("sec_analysis.html", **ctx)
 
-        best = hits[0]
+        best = dict(hits[0])
+        if not best.get("exchange"):
+            try:
+                ex_row = con.execute("SELECT exchange FROM companies WHERE cik = ?", (best["cik"],)).fetchone()
+                if ex_row and ex_row["exchange"]:
+                    best["exchange"] = ex_row["exchange"]
+            except sqlite3.Error:
+                pass
         ctx["company"] = best
         ctx["alternatives"] = hits[1:]
         ctx["matched_by"] = best.get("match")
@@ -571,7 +706,20 @@ def sec_analysis():
         spec = _filer_class(best.get("sic"))
         ctx["filer_label"] = spec["label"]
         ctx["filer_framing"] = spec.get("framing")
+        if "revenue" in spec["metrics"] and ctx["rev_chart"]:
+            ctx["overview_chart"] = ctx["rev_chart"]
+            ctx["overview_chart_title"] = "Revenue trend"
+            ctx["overview_chart_cls"] = "rev"
+        elif ctx["ni_chart"]:
+            ctx["overview_chart"] = ctx["ni_chart"]
+            ctx["overview_chart_title"] = "Net income trend"
+            ctx["overview_chart_cls"] = "ni"
+        elif ctx["rev_chart"]:
+            ctx["overview_chart"] = ctx["rev_chart"]
+            ctx["overview_chart_title"] = "Revenue trend"
+            ctx["overview_chart_cls"] = "rev"
         ctx["metric_rows"], ctx["missing_metrics"] = _metric_rows(periods[0], spec)
+        ctx["peer_benchmarks"] = _peer_benchmarks(con, best, periods[0])
         # A metric missing from the latest filing may exist in an earlier period.
         ctx["history_metrics"] = [(key, METRIC_INFO[key][0]) for key in spec["metrics"]]
         ctx["fmt_metric"] = _fmt_metric

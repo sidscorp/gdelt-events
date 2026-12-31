@@ -1,22 +1,80 @@
 {% extends "base.html" %}
 {% block title %}{% if company %}{{ company.name }} financials{% else %}Company Financials{% endif %} — GDELT Monitor{% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/sec.css?v=7">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/sec.css?v=8">{% endblock %}
 {% block content %}
+<main class="sec-wrap">
+  <nav class="sec-topbar" aria-label="Breadcrumb">
+    <div class="sec-topbar-left">
+      {% if company or ticker %}
+        <a class="sec-back" href="/sec-analysis">&larr; All Financials</a>
+        <span class="sec-topbar-sep" aria-hidden="true">/</span>
+        <a class="sec-topbar-link" href="/">Dashboard</a>
+      {% else %}
+        <a class="sec-back" href="/">&larr; Back to Dashboard</a>
+      {% endif %}
+    </div>
+    <div class="sec-topbar-right">
+      <a class="sec-topbar-link" href="/sec-analysis?view=metrics&metric_sort=revenue_desc">Metrics</a>
+      <a class="sec-brand" href="/">GDELT Monitor</a>
+    </div>
+  </nav>
 
-<h1>Company Financials</h1>
-<p class="subtitle">Filing-derived fundamentals and company disclosures from SEC EDGAR. No market prices, valuation, estimates, recommendations, or live lookup.</p>
+  {% macro barchart(c, title, help, cls) %}
+  {% if c %}
+  <figure class="sec-fig">
+    <figcaption>{{ title }} <span class="cap-basis">{{ c.basis }}</span>{% if help %}<span class="cap-help">{{ help }}</span>{% endif %}</figcaption>
+    <svg viewBox="0 0 {{ c.width }} {{ c.height }}" class="sec-chart {{ cls }}" role="img" aria-label="{{ title }}">
+      <line x1="0" y1="{{ c.zero_y }}" x2="{{ c.width }}" y2="{{ c.zero_y }}" class="axis"/>
+      {% if c.hi_label %}
+      <line x1="0" y1="{{ c.hi_y }}" x2="{{ c.width }}" y2="{{ c.hi_y }}" class="guide"/>
+      <text x="0" y="{{ c.hi_y - 3 }}" class="glab">{{ c.hi_label }}</text>
+      {% endif %}
+      {% for b in c.bars %}
+        <rect x="{{ b.x }}" y="{{ b.y }}" width="{{ b.w }}" height="{{ b.h }}"
+              class="bar{% if b.neg %} neg{% endif %}{% if b.latest %} latest{% endif %}"><title>{{ b.label }}: {{ b.value }}</title></rect>
+        <text x="{{ b.cx }}" y="{{ b.vy }}" class="vlab{% if b.latest %} latest{% endif %}">{{ b.value }}</text>
+        <text x="{{ b.cx }}" y="{{ c.height - 4 }}" class="tick">{{ b.label }}</text>
+      {% endfor %}
+    </svg>
+    {% if c.take %}<p class="cap-take">{{ c.take }}</p>{% endif %}
+  </figure>
+  {% endif %}
+  {% endmacro %}
 
-<form class="sec-form" method="get" action="/sec-analysis" autocomplete="off">
-  <input type="text" name="ticker" value="{{ ticker }}" maxlength="60"
-         placeholder="Ticker or company name — AAPL, Microsoft, jp morgan" aria-label="Ticker or company name">
-  <input type="hidden" name="mode" value="{{ mode }}"><button type="submit">Look up</button>
-</form>
+  <header class="sec-masthead{% if company and latest %} sec-masthead-compact{% endif %}">
+    <div class="sec-masthead-row">
+      <div>
+        <div class="sec-eyebrow">
+          <span class="sec-pill sec-pill-brand">SEC EDGAR</span>
+          <span class="sec-pill">Filing-derived fundamentals</span>
+          {% if not ticker and landing_stats and landing_stats.tracked_companies %}
+            <span class="sec-pill">{{ "{:,}".format(landing_stats.tracked_companies) }} filer{{ '' if landing_stats.tracked_companies == 1 else 's' }}</span>
+          {% endif %}
+        </div>
+        <h1>Company Financials</h1>
+        <p class="subtitle">Filing-derived fundamentals and company disclosures from SEC EDGAR. No market prices, valuation, estimates, recommendations, or live lookup.</p>
+      </div>
+    </div>
+
+    <form class="sec-form" method="get" action="/sec-analysis" autocomplete="off" role="search">
+      <input type="text" name="ticker" value="{{ ticker }}" maxlength="60"
+             placeholder="Ticker or company name — AAPL, Microsoft, jp morgan" aria-label="Ticker or company name">
+      <input type="hidden" name="mode" value="{{ mode }}"><button type="submit">Look up</button>
+    </form>
+
+    {% if not ticker and not error %}
+    <div class="sec-hint-row" aria-label="Suggested companies">
+      <span class="sec-hint-label">Try</span>
+      <div class="sec-chip-list">
+        {% for t, n in suggested %}
+          <a class="sec-chip" href="/sec-analysis?ticker={{ t }}"><span>{{ n }}</span><em>{{ t }}</em></a>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </header>
 
 {% if not ticker and not error %}
-<p class="sec-hint">Try
-  {% for t, n in suggested %}<a href="/sec-analysis?ticker={{ t }}">{{ n }}</a>{% if not loop.last %} · {% endif %}{% endfor %}
-</p>
-
 <nav class="sec-landing-tabs" aria-label="Company list view">
   <a class="{{ 'active' if not browse and not metric_view else '' }}" href="/sec-analysis">Recently filed</a>
   <a class="{{ 'active' if browse else '' }}" href="/sec-analysis?browse=all&sort=filed_desc">Browse cards</a>
@@ -38,7 +96,7 @@
     </select>
     <button type="submit">Apply</button>
   </form>
-  <div class="sec-scroll sec-metric-table-wrap">
+  <div class="sec-scroll sec-metric-table-wrap" tabindex="0" role="region" aria-labelledby="metrics-table-title">
     <table class="sec-table sec-metric-table">
       <thead><tr>
         <th scope="col"><a href="/sec-analysis?view=metrics&metric_sort=name_asc">Company</a></th>
@@ -72,9 +130,9 @@
   </div>
   <p class="sec-note">Revenue and income figures cover the listed quarter. They are not valuations, forecasts, or recommendations.</p>
   <nav class="sec-pagination" aria-label="Metrics table pages">
-    {% if browse_page > 1 %}<a href="/sec-analysis?view=metrics&metric_sort={{ metric_sort }}&page={{ browse_page - 1 }}#metrics-table">Previous page</a>{% endif %}
+    {% if browse_page > 1 %}<a class="sec-page-btn" href="/sec-analysis?view=metrics&metric_sort={{ metric_sort }}&page={{ browse_page - 1 }}#metrics-table">&larr; Previous page</a>{% else %}<span></span>{% endif %}
     <span>Showing {{ ((browse_page - 1) * 48) + 1 }}–{{ [browse_page * 48, metric_total]|min }} of {{ metric_total }}</span>
-    {% if browse_page * 48 < metric_total %}<a href="/sec-analysis?view=metrics&metric_sort={{ metric_sort }}&page={{ browse_page + 1 }}#metrics-table">Next page</a>{% endif %}
+    {% if browse_page * 48 < metric_total %}<a class="sec-page-btn" href="/sec-analysis?view=metrics&metric_sort={{ metric_sort }}&page={{ browse_page + 1 }}#metrics-table">Next page &rarr;</a>{% else %}<span></span>{% endif %}
   </nav>
 </section>
 {% elif browse %}
@@ -95,16 +153,22 @@
   <div class="sec-card-grid sec-browse-grid">
   {% for c in browse_cards %}
     <a class="sec-company-card" href="/sec-analysis?ticker={{ c.ticker or c.name }}&mode=overview">
-      <span class="sec-card-company">{{ c.name }}</span><span class="sec-card-ticker">{{ c.ticker }}</span>
+      <div class="sec-card-top">
+        <span class="sec-card-company">{{ c.name }}</span>
+        <span class="sec-card-badges">
+          {% if c.form %}<span class="sec-form-badge">{{ c.form }}</span>{% endif %}
+          {% if c.ticker %}<span class="sec-card-ticker">{{ c.ticker }}</span>{% endif %}
+        </span>
+      </div>
       <span class="sec-card-dates"><span><strong>Filed</strong> {{ fmt_date_context(c.filing_date) }}</span><span><strong>Period ended</strong> {{ fmt_date_context(c.report_period) }}</span></span>
-      <span class="sec-card-metrics">{{ c.metric_label }} <strong>{{ c.metric }}</strong></span>
+      <span class="sec-card-metrics">{{ c.metric_label }} <strong>{{ c.metric }}</strong>{% if c.metric_delta %}<em class="sec-card-delta {{ c.metric_dir }}">{{ c.metric_delta }}</em>{% endif %}</span>
     </a>
   {% endfor %}
   </div>
   <nav class="sec-pagination" aria-label="Company list pages">
-    {% if browse_page > 1 %}<a href="/sec-analysis?browse=all&sort={{ browse_sort }}&page={{ browse_page - 1 }}#all-companies">Newer page</a>{% endif %}
+    {% if browse_page > 1 %}<a class="sec-page-btn" href="/sec-analysis?browse=all&sort={{ browse_sort }}&page={{ browse_page - 1 }}#all-companies">&larr; Newer page</a>{% else %}<span></span>{% endif %}
     <span>Showing {{ ((browse_page - 1) * 48) + 1 }}–{{ [browse_page * 48, browse_total]|min }} of {{ browse_total }}</span>
-    {% if browse_page * 48 < browse_total %}<a href="/sec-analysis?browse=all&sort={{ browse_sort }}&page={{ browse_page + 1 }}#all-companies">Next page</a>{% endif %}
+    {% if browse_page * 48 < browse_total %}<a class="sec-page-btn" href="/sec-analysis?browse=all&sort={{ browse_sort }}&page={{ browse_page + 1 }}#all-companies">Next page &rarr;</a>{% else %}<span></span>{% endif %}
   </nav>
 </section>
 {% else %}
@@ -119,9 +183,15 @@
   <div class="sec-card-grid">
   {% for c in recent_filings %}
     <a class="sec-company-card" href="/sec-analysis?ticker={{ c.ticker or c.name }}&mode=overview">
-      <span class="sec-card-company">{{ c.name }}</span><span class="sec-card-ticker">{{ c.ticker }}</span>
+      <div class="sec-card-top">
+        <span class="sec-card-company">{{ c.name }}</span>
+        <span class="sec-card-badges">
+          {% if c.form %}<span class="sec-form-badge">{{ c.form }}</span>{% endif %}
+          {% if c.ticker %}<span class="sec-card-ticker">{{ c.ticker }}</span>{% endif %}
+        </span>
+      </div>
       <span class="sec-card-dates"><span><strong>Filed</strong> {{ fmt_date_context(c.filing_date) }}</span><span><strong>Period ended</strong> {{ fmt_date_context(c.report_period) }}</span></span>
-      <span class="sec-card-metrics">{{ c.metric_label }} <strong>{{ c.metric }}</strong></span>
+      <span class="sec-card-metrics">{{ c.metric_label }} <strong>{{ c.metric }}</strong>{% if c.metric_delta %}<em class="sec-card-delta {{ c.metric_dir }}">{{ c.metric_delta }}</em>{% endif %}</span>
     </a>
   {% endfor %}
   </div>
@@ -136,8 +206,14 @@
   </div>
   <div class="sec-card-grid sec-update-grid">
   {% for c in top_updates %}
-    <a class="sec-company-card" href="/sec-analysis?ticker={{ c.ticker or c.name }}&mode=overview">
-      <span class="sec-card-company">{{ c.name }}</span><span class="sec-card-ticker">{{ c.ticker }}</span>
+    <a class="sec-company-card sec-company-card-update" href="/sec-analysis?ticker={{ c.ticker or c.name }}&mode=overview">
+      <div class="sec-card-top">
+        <span class="sec-card-company">{{ c.name }}</span>
+        <span class="sec-card-badges">
+          {% if c.form %}<span class="sec-form-badge">{{ c.form }}</span>{% endif %}
+          {% if c.ticker %}<span class="sec-card-ticker">{{ c.ticker }}</span>{% endif %}
+        </span>
+      </div>
       <span class="sec-card-dates"><span><strong>Filed</strong> {{ fmt_date_context(c.filing_date) }}</span><span><strong>Period ended</strong> {{ fmt_date_context(c.report_period) }}</span></span>
       <span class="sec-card-move">{{ c.change }}</span>
     </a>
@@ -148,24 +224,88 @@
 {% endif %}
 {% endif %}
 
-{% if error %}<p class="sec-error">{{ error }}</p>{% endif %}
+{% if error %}<p class="sec-error" role="alert">{{ error }}</p>{% endif %}
 
 {% if company and latest %}
-<h2>{{ company.name }}{% if company.ticker %} <span class="sec-tick">{{ company.ticker }}</span>{% endif %}</h2>
-<p class="sec-meta">
-  {% if company.sic_description %}{{ company.sic_description }}{% endif %}
-  {% if matched_by and matched_by != 'ticker' %}<br><span class="sec-matchnote">Matched on {{ matched_by.replace('-', ' ') }} — you typed “{{ ticker }}”.</span>{% endif %}
-</p>
+<section class="sec-co-head" aria-label="Company summary">
+  <div class="sec-eyebrow">
+    {% if company.ticker %}<span class="sec-pill sec-pill-brand">{{ company.ticker }}</span>{% endif %}
+    {% if company.exchange %}<span class="sec-pill">{{ company.exchange }}</span>{% endif %}
+    {% if filer_label %}<span class="sec-pill">{{ filer_label }}</span>{% endif %}
+    <span class="sec-pill">{{ latest.short }} · {{ latest.form }}</span>
+  </div>
+  <h2 class="sec-co-title">{{ company.name }}{% if company.ticker %} <span class="sec-tick">{{ company.ticker }}</span>{% endif %}</h2>
+  <p class="sec-meta">
+    {% if company.sic_description %}{{ company.sic_description }}{% endif %}
+    {% if matched_by and matched_by != 'ticker' %}<br><span class="sec-matchnote">Matched on {{ matched_by.replace('-', ' ') }} — you typed “{{ ticker }}”.</span>{% endif %}
+  </p>
+
+  {% if metric_rows %}
+  <div class="sec-kpi-strip" aria-label="Key filed figures">
+    {% for m in metric_rows[:4] %}
+    <div class="sec-kpi-cell">
+      <span class="sec-kpi-label">{{ m.name }}</span>
+      <span class="sec-kpi-val">{{ m.value }}</span>
+      {% if m.delta %}
+        <span class="sec-kpi-sub {{ m.dir }}">{{ m.delta }}</span>
+      {% elif m.sub %}
+        <span class="sec-kpi-sub">{{ m.sub }}</span>
+      {% else %}
+        <span class="sec-kpi-sub">{{ latest.short }}</span>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
 
 <nav class="sec-modes" aria-label="Financials view"><a class="{{ 'active' if mode == 'overview' else '' }}" href="/sec-analysis?ticker={{ company.ticker or ticker }}&mode=overview">Overview</a><a class="{{ 'active' if mode == 'research' else '' }}" href="/sec-analysis?ticker={{ company.ticker or ticker }}&mode=research">Research</a></nav>
 
 {% if mode == 'overview' %}
 <section class="sec-overview">
-  {% if latest_filing %}<p class="sec-basis"><strong>Latest filing: {{ latest_filing.form }}</strong><br>{{ latest_filing.filing_context }}<br>{{ latest_filing.report_context }} · <a href="{{ latest_filing.filing_url }}" target="_blank" rel="noopener">Open filing at SEC EDGAR</a></p>{% endif %}
-  {% if context and context.business_extract %}<h2>What this company says it does</h2><p class="sec-business">{{ context.business_extract }}</p><p class="sec-note">Short extract from Item 1, Business — <a href="{{ context.business_url }}" target="_blank" rel="noopener">source filing</a>.</p>{% elif company.sic_description %}<p class="sec-note">Industry classification: {{ company.sic_description }}.</p>{% endif %}
-  {% if observations %}<h2>What changed in the latest reported period</h2><ul class="sec-obs">{% for o in observations %}<li class="sec-obs-{{ o.kind }}">{{ o.text }} <span class="sec-claim-context">Source: latest SEC filing; basis: {{ latest.reporting_period_context }}.</span></li>{% endfor %}</ul><p class="sec-note">Computed from filed figures; each statement identifies its filing source and reporting-period basis.</p>{% endif %}
-  <h2>Latest figures</h2><ul class="sec-metrics sec-scorecard">{% for m in metric_rows[:4] %}<li><span class="m-name">{{ m.name }}</span><span class="m-value">{{ m.value }}{% if m.delta %}<em class="m-delta {{ m.dir }}">{{ m.delta }}</em>{% endif %}</span></li>{% endfor %}</ul>
-  {% if filings %}<h2>Recent SEC filings</h2><ul class="sec-filings">{% for f in filings %}<li><strong>{{ f.form }}</strong> · {{ f.filing_context }} · {{ f.report_context }} · <a href="{{ f.filing_url }}" target="_blank" rel="noopener">SEC source</a></li>{% endfor %}</ul>{% endif %}
+  {% if latest_filing %}
+  <div class="sec-card sec-card-filing">
+    <p class="sec-basis sec-basis-inline"><strong>Latest filing: {{ latest_filing.form }}</strong><br>{{ latest_filing.filing_context }}<br>{{ latest_filing.report_context }} · <a href="{{ latest_filing.filing_url }}" target="_blank" rel="noopener">Open filing at SEC EDGAR</a></p>
+  </div>
+  {% endif %}
+
+  {% if context and context.business_extract %}
+  <div class="sec-card">
+    <h2 class="sec-card-title">What this company says it does</h2>
+    <p class="sec-business">{{ context.business_extract }}</p>
+    <p class="sec-note">Short extract from Item 1, Business — <a href="{{ context.business_url }}" target="_blank" rel="noopener">source filing</a>.</p>
+  </div>
+  {% elif company.sic_description %}
+  <p class="sec-note">Industry classification: {{ company.sic_description }}.</p>
+  {% endif %}
+
+  {% if observations %}
+  <div class="sec-card sec-card-obs">
+    <h2 class="sec-card-title">What changed in the latest reported period</h2>
+    <ul class="sec-obs">{% for o in observations %}<li class="sec-obs-{{ o.kind }}">{{ o.text }} <span class="sec-claim-context">Source: latest SEC filing; basis: {{ latest.reporting_period_context }}.</span></li>{% endfor %}</ul>
+    <p class="sec-note">Computed from filed figures; each statement identifies its filing source and reporting-period basis.</p>
+  </div>
+  {% endif %}
+
+  <div class="sec-overview-grid">
+    <div class="sec-card">
+      <h2 class="sec-card-title">Latest figures</h2>
+      <ul class="sec-metrics sec-scorecard">{% for m in metric_rows[:4] %}<li><span class="m-name">{{ m.name }}</span><span class="m-value">{{ m.value }}{% if m.delta %}<em class="m-delta {{ m.dir }}">{{ m.delta }}</em>{% endif %}</span></li>{% endfor %}</ul>
+      <p class="sec-overview-cta"><a class="sec-cta-link" href="/sec-analysis?ticker={{ company.ticker or ticker }}&mode=research">Open full Research breakdown &rarr;</a></p>
+    </div>
+    {% if overview_chart %}
+    <div class="sec-card">
+      {{ barchart(overview_chart, overview_chart_title, '', overview_chart_cls) }}
+    </div>
+    {% endif %}
+  </div>
+
+  {% if filings %}
+  <div class="sec-card">
+    <h2 class="sec-card-title">Recent SEC filings</h2>
+    <ul class="sec-filings">{% for f in filings %}<li><span class="sec-form-badge">{{ f.form }}</span> <strong>{{ f.form }}</strong> · {{ f.filing_context }} · {{ f.report_context }} · <a href="{{ f.filing_url }}" target="_blank" rel="noopener">SEC source</a></li>{% endfor %}</ul>
+  </div>
+  {% endif %}
 </section>
 {% else %}
 
@@ -179,11 +319,13 @@
   {{ latest.reporting_period_context }}. From the {{ latest.form }} filing. Quarterly figures cover the quarter alone, not the year so far.</p>
 
 {% if observations %}
-<h2>What stands out</h2>
-<ul class="sec-obs">
-  {% for o in observations %}<li class="sec-obs-{{ o.kind }}">{{ o.text }} <span class="sec-claim-context">Source: latest SEC filing; basis: {{ latest.reporting_period_context }}.</span></li>{% endfor %}
-</ul>
-<p class="sec-note">Computed from the filed figures — no model writes these, so none can state a number that was not filed.</p>
+<div class="sec-card sec-card-obs">
+  <h2 class="sec-card-title">What stands out</h2>
+  <ul class="sec-obs">
+    {% for o in observations %}<li class="sec-obs-{{ o.kind }}">{{ o.text }} <span class="sec-claim-context">Source: latest SEC filing; basis: {{ latest.reporting_period_context }}.</span></li>{% endfor %}
+  </ul>
+  <p class="sec-note">Computed from the filed figures — no model writes these, so none can state a number that was not filed.</p>
+</div>
 {% endif %}
 
 {% if filer_framing %}
@@ -217,6 +359,30 @@
     </svg>
     <p class="sec-note">Total assets {{ bs.assets }}.{% if bs.negative_equity %} Equity is negative — liabilities exceed everything owned.{% endif %}</p>
     {% endif %}
+
+    {% if peer_benchmarks %}
+    <h2>Industry peer range</h2>
+    <p class="sec-note">Shaded band spans the 25th to 75th percentile of stored SEC filers in the same SIC industry. The vertical mark is the median.</p>
+    <div class="sec-peers">
+      {% for pb in peer_benchmarks %}
+      <figure class="sec-peer-fig">
+        <figcaption>
+          <span>{{ pb.label }} <strong>{{ pb.value_fmt }}</strong></span>
+          <span class="sec-peer-meta">{% if pb.percentile %}{{ pb.percentile }} · {% endif %}{{ pb.peers_n }} peers</span>
+        </figcaption>
+        <svg viewBox="0 0 {{ pb.width }} 42" class="sec-peer-svg" role="img" aria-label="{{ pb.label }} compared to {{ pb.peers_n }} peers">
+          <line x1="18" y1="16" x2="{{ pb.width - 18 }}" y2="16" class="peer-track"/>
+          <rect x="{{ pb.x25 }}" y="10" width="{{ pb.band_w }}" height="12" rx="3" class="peer-iqr"/>
+          <line x1="{{ pb.x50 }}" y1="7" x2="{{ pb.x50 }}" y2="25" class="peer-med"/>
+          <circle cx="{{ pb.xco }}" cy="16" r="5" class="peer-dot"><title>{{ company.name }}: {{ pb.value_fmt }}</title></circle>
+          <text x="{{ pb.x25 }}" y="36" class="peer-lab" text-anchor="middle">P25 {{ pb.p25_fmt }}</text>
+          <text x="{{ pb.x50 }}" y="36" class="peer-lab" text-anchor="middle">Med {{ pb.p50_fmt }}</text>
+          <text x="{{ pb.x75 }}" y="36" class="peer-lab" text-anchor="middle">P75 {{ pb.p75_fmt }}</text>
+        </svg>
+      </figure>
+      {% endfor %}
+    </div>
+    {% endif %}
   </div>
 
   <div>
@@ -224,27 +390,6 @@
     <p class="cap-trend-intro">Two numbers over the past ten reporting periods. Every bar
       carries its own value and every bar is labelled, so nothing depends on hovering.
       The dotted line marks the highest point in the window, for scale.</p>
-    {% macro barchart(c, title, help, cls) %}
-    {% if c %}
-    <figure class="sec-fig">
-      <figcaption>{{ title }} <span class="cap-basis">{{ c.basis }}</span><span class="cap-help">{{ help }}</span></figcaption>
-      <svg viewBox="0 0 {{ c.width }} {{ c.height }}" class="sec-chart {{ cls }}" role="img" aria-label="{{ title }}">
-        <line x1="0" y1="{{ c.zero_y }}" x2="{{ c.width }}" y2="{{ c.zero_y }}" class="axis"/>
-        {% if c.hi_label %}
-        <line x1="0" y1="{{ c.hi_y }}" x2="{{ c.width }}" y2="{{ c.hi_y }}" class="guide"/>
-        <text x="0" y="{{ c.hi_y - 3 }}" class="glab">{{ c.hi_label }}</text>
-        {% endif %}
-        {% for b in c.bars %}
-          <rect x="{{ b.x }}" y="{{ b.y }}" width="{{ b.w }}" height="{{ b.h }}"
-                class="bar{% if b.neg %} neg{% endif %}{% if b.latest %} latest{% endif %}"><title>{{ b.label }}: {{ b.value }}</title></rect>
-          <text x="{{ b.cx }}" y="{{ b.vy }}" class="vlab{% if b.latest %} latest{% endif %}">{{ b.value }}</text>
-          <text x="{{ b.cx }}" y="{{ c.height - 4 }}" class="tick">{{ b.label }}</text>
-        {% endfor %}
-      </svg>
-      {% if c.take %}<p class="cap-take">{{ c.take }}</p>{% endif %}
-    </figure>
-    {% endif %}
-    {% endmacro %}
 
     {{ barchart(rev_chart, 'Revenue', 'Each bar is one quarter of sales — all money taken in, before costs. Taller means more business was done.', 'rev') }}
     {{ barchart(ni_chart, 'Net income', 'What is left after every cost, including tax. Bars hanging below the solid line are quarters at a loss.', 'ni') }}
@@ -274,7 +419,7 @@
 
 {% if periods|length > 1 %}
 <h2>History</h2>
-<div class="sec-scroll">
+<div class="sec-scroll sec-history-wrap" tabindex="0" role="region" aria-label="Historical filing periods">
 <table class="sec-table">
   <thead><tr>
     <th scope="col">Period</th>
@@ -317,28 +462,33 @@
 {% endif %}
 {% endif %}
 
-<section aria-labelledby="recent-news">
-  <h2 id="recent-news">Recent news</h2>
+<section class="sec-card sec-news-card" aria-labelledby="recent-news">
+  <h2 id="recent-news" class="sec-card-title">Recent news</h2>
   <p class="sec-note">Rolling coverage from the last {{ news_days }} days. Articles match the company name and may cover events outside the filing period.</p>
   {% if news is none %}
-  <p>Recent coverage is temporarily unavailable.</p>
+  <p class="sec-news-empty">Recent coverage is temporarily unavailable.</p>
   {% elif news %}
-  <ul class="sec-filings">
+  <ul class="sec-news-list">
     {% for article in news %}
-    <li><a href="{{ article.url }}" target="_blank" rel="noopener">{{ article.title }}</a>
-      · {{ article.source }}{% if article.timestamp %} · {{ article.timestamp[:10] }}{% endif %}</li>
+    <li class="sec-news-item">
+      <div class="sec-news-meta">
+        <span class="sec-news-source">{{ article.source }}</span>
+        {% if article.timestamp %}<span class="sec-news-date">{{ article.timestamp[:10] }}</span>{% endif %}
+        {% if article.event_url %}<a class="sec-news-event" href="{{ article.event_url }}">Event timeline{% if article.n_sources and article.n_sources > 1 %} ({{ article.n_sources }}){% endif %} &rarr;</a>{% endif %}
+      </div>
+      <a class="sec-news-title" href="{{ article.url }}" target="_blank" rel="noopener">{{ article.title }}</a>
+    </li>
     {% endfor %}
   </ul>
   {% else %}
-  <p>No recent articles matched this company.</p>
+  <p class="sec-news-empty">No recent articles matched this company.</p>
   {% endif %}
 </section>
 {% endif %}
 
-<footer>
-  <a href="/">Back to dashboard</a> · Data from
-  <a href="https://www.sec.gov/edgar" target="_blank" rel="noopener">SEC EDGAR</a>
-  {% if as_of %} · {{ fmt_date_context(as_of, label='Dataset refreshed locally') }}{% endif %}
+<footer class="sec-footer">
+  <span><a href="/">Back to dashboard</a> · Data from <a href="https://www.sec.gov/edgar" target="_blank" rel="noopener">SEC EDGAR</a></span>
+  {% if as_of %}<span>{{ fmt_date_context(as_of, label='Dataset refreshed locally') }}</span>{% endif %}
 </footer>
-
+</main>
 {% endblock %}

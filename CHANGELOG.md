@@ -17,6 +17,13 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-30 — Upgrade Financials (/sec-analysis) visual parity, peer ranges, sticky tables, and news cache (#106)
+
+**What** — Align `/sec-analysis` with the upgraded main dashboard and `/event/` design system: add a sticky single-row navigation bar, editorial masthead with quick-pick chips and tracked-filer count, a 4-KPI summary strip on company views, an inline trend chart in Overview mode, deterministic inline-SVG industry peer range bars from stored `sector_stats`, keyboard-accessible sticky headers and first columns on the Metrics and History tables, event-timeline links in company news, and a generation-keyed news cache under `GDELT_READER_ROOT`.
+**Why** — After upgrading the main feed and event pages, Financials lacked sticky navigation, overview visuals, peer percentile visualization, and sticky table headers, and re-ran 7-day company news scans on every repeat company view.
+**How it was verified** — `tests/test_sec_*.py` (including `tests/test_sec_upgrade.py` and the `sec_copy_quality` template contract) passed.
+**Files** — dashboard/routes/sec_analysis.py, dashboard/templates/sec_analysis.html, dashboard/static/css/sec.css, dashboard/static/sw.js, tests/test_sec_upgrade.py.
+
 ## 2026-12-30 — Collapse duplicate and near-identical headlines on /event/<cluster_id> (#105)
 
 **What** — Group exact and near-identical syndicated headlines within each UTC day bucket on `/event/<cluster_id>` into a single canonical article row with an expandable native `<details>` provenance list showing all sibling outlets, timestamps, and links; update outlet/keyword filters so matching siblings auto-expand and article counts stay exact.

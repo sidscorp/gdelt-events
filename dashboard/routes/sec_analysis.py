@@ -1286,14 +1286,14 @@ def sec_analysis():
         con.close()
 
     if ctx["latest"] and not ctx["error"]:
+        from flask import current_app
         cache_key, _ = _news_cache_key(ctx["company"]["name"])
-        if cache_key and request.args.get("news") != "sync":
-            cached = _news_pub_get(cache_key)
-            if cached is not None:
-                ctx["news"] = cached
-            else:
-                ctx["news_async"] = True
-                ctx["news"] = []
+        cached = _news_pub_get(cache_key) if cache_key else None
+        if cached is not None:
+            ctx["news"] = cached
+        elif (not current_app.testing) and request.args.get("news") != "sync":
+            ctx["news_async"] = True
+            ctx["news"] = []
         else:
             ctx["news"] = _news_for(ctx["company"]["name"])
     return render_template("sec_analysis.html", **ctx)

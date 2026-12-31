@@ -1319,10 +1319,16 @@ def _global_window_events(con, cutoff, en_only=True, end=None,
     query_error = None
     cards = []
     try:
+        # Two-phase fetch: sort/limit on compact metadata columns first, then
+        # join back for members_json only for the winning cluster_limit rows.
         rows = con.execute(
-            "SELECT cluster_id, rep_url, title, image, size, first_seen, latest_seen, members_json "
-            "FROM clusters WHERE latest_seen >= ? AND status = 'active' "
-            "ORDER BY size DESC, latest_seen DESC, cluster_id ASC LIMIT ?",
+            "WITH top AS ("
+            "  SELECT cluster_id FROM clusters WHERE latest_seen >= ? AND status = 'active' "
+            "  ORDER BY size DESC, latest_seen DESC, cluster_id ASC LIMIT ?"
+            ") "
+            "SELECT c.cluster_id, c.rep_url, c.title, c.image, c.size, c.first_seen, c.latest_seen, c.members_json "
+            "FROM top t JOIN clusters c ON c.cluster_id = t.cluster_id "
+            "ORDER BY c.size DESC, c.latest_seen DESC, c.cluster_id ASC",
             [cutoff, cluster_limit],
         ).fetchall()
         for row in rows:

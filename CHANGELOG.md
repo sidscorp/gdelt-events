@@ -17,6 +17,13 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-30 — Cut cold global homepage latency via two-phase cluster query and indexed wire fingerprinting (#20)
+
+**What** — Precompute `title_set` and use O(1) length-ratio bounds plus a pigeonhole title-token index in `dashboard/wire_fingerprint.py::count_reports`, and fetch top clusters in two phases (`WITH top AS (...) JOIN clusters`) in `dashboard/articles.py::_global_window_events` so DuckDB filters without scanning `members_json` blobs.
+**Why** — Live golden-query test `importance_global_24h` failed at `5.27s > 3.0s`; profiling on `rainbow-boi` showed `py_cards` (`wire_fingerprint.count_reports`) burning `2,436 ms` on 40 clusters and `clusters_sql` burning `891 ms` (dropping to `28.7 ms` with the two-phase query).
+**How it was verified** — `tests/test_wire_fingerprint.py` (including brute-force equivalence and 300-member scaling check) and `tests/test_reader_publication.py` passed.
+**Files** — dashboard/wire_fingerprint.py, dashboard/articles.py, tests/test_wire_fingerprint.py.
+
 ## 2026-12-30 — Upgrade Financials (/sec-analysis) visual parity, peer ranges, sticky tables, and news cache (#106)
 
 **What** — Align `/sec-analysis` with the upgraded main dashboard and `/event/` design system: add a sticky single-row navigation bar, editorial masthead with quick-pick chips and tracked-filer count, a 4-KPI summary strip on company views, an inline trend chart in Overview mode, deterministic inline-SVG industry peer range bars from stored `sector_stats`, keyboard-accessible sticky headers and first columns on the Metrics and History tables, event-timeline links in company news, and a generation-keyed news cache under `GDELT_READER_ROOT`.

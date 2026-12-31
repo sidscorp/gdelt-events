@@ -97,3 +97,46 @@ def test_inconsistent_matches_fall_back_regardless_of_url_order(titles):
     event = card([member(i, title) for i, title in enumerate(titles)])
     assert event.get("original_reports") is None
     assert articles.compute_importance([event])[0]["importance"]["source_count"] == 3
+
+
+def test_indexed_count_reports_matches_brute_force_and_scales():
+    import time
+    import wire_fingerprint as wf
+
+    def brute_force(by_url, domain_for):
+        reports = []
+        for url in sorted(by_url):
+            fp = wf._fingerprint(domain_for(by_url[url]), by_url[url])
+            if fp is None:
+                return None
+            match = None
+            for grp in reports:
+                agreements = [wf._same_report(fp, o) for o in grp]
+                if not any(agreements):
+                    continue
+                if not all(agreements) or match is not None:
+                    return None
+                match = grp
+            if match is None:
+                reports.append({fp})
+            else:
+                match.add(fp)
+        return len(reports)
+
+    # 300 members spanning 40 distinct wire groups + near-duplicates
+    by_url = {}
+    for i in range(300):
+        g = i % 40
+        suffix = " today" if (i % 7 == 0 and g % 2 == 0) else ""
+        t = f"Regional authority group {g} approves transport budget package{suffix}"
+        d = f"Officials in district {g} approved the transport budget plan to expand commuter rail service across northern and eastern corridors for regional riders."
+        url = f"https://outlet{i % 25}.test/story/{i}"
+        by_url[url] = dict(url=url, title=t, desc=d, crawled_at=20261223110000 + i)
+
+    dom = lambda m: m["url"].split("/")[2]
+    expected = brute_force(by_url, dom)
+    t0 = time.perf_counter()
+    actual = wf.count_reports(by_url, dom)
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    assert actual == expected == 40
+    assert elapsed_ms < 250, f"count_reports took {elapsed_ms:.1f}ms for 300 members"

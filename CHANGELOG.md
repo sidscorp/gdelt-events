@@ -17,6 +17,17 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-31 — Financials (/sec-analysis) front-end upheaval: materialized speed, async news, typeahead, cash flow/peers, screener, compare (#109)
+
+**What** — Overhaul `/sec-analysis` UI and query layer atop the `#108` SEC schema:
+- **P0 Latency:** Route Landing, Browse, Notable Changes, and Metrics Screener queries through materialized `latest_company_metrics` (with legacy CTE fallback), eliminating N+1 and double window scans; add `/api/sec/news` for non-blocking async news hydration under `GDELT_READER_ROOT` (warm cache hits still SSR inline; cold misses render an accessible `aria-busy="true"` semantic skeleton).
+- **P0 Navigation & Layout:** Add FTS5 `/api/sec/suggest` live typeahead combobox and `localStorage` recent-ticker chips; promote the company name to `<h1>` on company views with compact search embedded inside the sticky topbar; add a 30-day filing-activity pulse sparkline on Landing; replace the redundant Overview scorecard with margin waterfall bars and cash-flow/TTM figures.
+- **P1 Analytical Depth & Screener:** Surface Operating Cash Flow, CapEx, Free Cash Flow, TTM Revenue/FCF, EBITDA, Cash vs Debt, and bank NII/deposits/loans; add bank/broker/insurer/REIT `ROE`/`ROA` Industry Peer Range SVG bars; link SIC badges into the filtered Screener and show a "Top peers in SIC" strip with one-click Compare links; add `Combined | Quarterly | Annual` period toggle and collapsible `fact_ledger` XBRL provenance disclosure; upgrade Metrics table into a filterable Screener (`filer_class`, `sic`, keyword `q`, presets, and asc/desc `aria-sort` column sorting).
+- **P2 Head-to-Head Compare:** Add `/sec-analysis?compare=AAPL,MSFT` side-by-side comparison table and mini trend charts plus `/v1/sec/openapi.json` API links.
+**Why** — Live audit measured `1.4–3.8s` TTFB on Landing/Browse/Metrics and cold company views, duplicate KPI repetition in Overview, missing bank peer ranges, and static tables without filtering or typeahead.
+**How it was verified** — `tests/test_sec_*.py` (`72 passed`, including `sec_copy_quality` template contract and new end-to-end `#109` coverage) and `node --check dashboard/static/js/sec.js`.
+**Files** — dashboard/routes/sec_analysis.py, dashboard/templates/sec_analysis.html, dashboard/static/css/sec.css, dashboard/static/js/sec.js, dashboard/static/sw.js, tests/test_sec_upgrade.py.
+
 ## 2026-12-31 — Add SEC Data API v1 (/v1/sec/*), 37-metric + IFRS schema, fact_ledger, and materialized screener (#108)
 
 **What** — Expand the SEC fundamentals pipeline and expose a versioned, read-only JSON API under `/v1/sec/*`:

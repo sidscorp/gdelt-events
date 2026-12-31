@@ -1,7 +1,7 @@
 ﻿// GDELT Monitor service worker — instant app-shell open via stale-while-revalidate.
 // Root HTML is network-first. Static assets refresh in the background.
 // API/data requests always go to the network.
-const CACHE = 'gdelt-shell-v89';
+const CACHE = 'gdelt-shell-v90';
 // Use the exact URLs requested by the dashboard. Cache matching includes the query.
 const SHELL = [
   '/',

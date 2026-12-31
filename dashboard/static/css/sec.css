@@ -534,3 +534,458 @@ body.dark .sec-form button { color: #1a1714; }
 }
 .sec-footer a { color: var(--text-secondary); }
 .sec-footer a:hover { color: var(--accent-brand); }
+
+/* ── #109 Financials front-end upheaval additions ──────────────────────── */
+.sec-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.sec-topbar-link.active {
+  color: var(--accent-brand);
+  font-weight: 700;
+}
+
+/* Compact inline search inside sticky topbar on company/compare views */
+.sec-topbar-search {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+  flex: 1 1 14rem;
+  max-width: 24rem;
+}
+.sec-topbar-search input[type="text"] {
+  width: 100%;
+  font-family: inherit;
+  font-size: .82rem;
+  padding: .34rem .65rem;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.sec-topbar-search input[type="text"]:focus {
+  outline: none;
+  border-color: var(--accent-brand);
+}
+.sec-topbar-search button {
+  font-family: inherit;
+  font-size: .78rem;
+  font-weight: 600;
+  padding: .34rem .7rem;
+  cursor: pointer;
+  border: 1px solid var(--accent-brand);
+  background: var(--accent-brand);
+  color: #fff;
+  border-radius: var(--radius-sm);
+}
+body.dark .sec-topbar-search button { color: #1a1714; }
+
+/* Live FTS5 typeahead combobox */
+.sec-combo { position: relative; flex: 1 1 auto; }
+.sec-combo-main { max-width: 27rem; }
+.sec-combo-main input[type="text"] { width: 100%; }
+.sec-suggest-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  list-style: none;
+  margin: 0;
+  padding: .25rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-hover);
+  max-height: 20rem;
+  overflow-y: auto;
+}
+.sec-suggest-opt {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .6rem;
+  padding: .42rem .6rem;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: .83rem;
+}
+.sec-suggest-opt:hover,
+.sec-suggest-opt[aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-brand);
+}
+.sec-suggest-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.sec-suggest-meta {
+  display: inline-flex;
+  align-items: baseline;
+  gap: .4rem;
+  flex-shrink: 0;
+  font-size: .72rem;
+  color: var(--text-tertiary);
+}
+.sec-suggest-meta strong { color: var(--accent-brand); letter-spacing: .03em; }
+
+/* 30-day filing pulse sparkline on Landing masthead */
+.sec-masthead-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: .75rem 1.5rem;
+}
+.sec-pulse {
+  margin: 0;
+  padding: .55rem .75rem;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  min-width: 14rem;
+}
+.sec-pulse figcaption {
+  font-size: .7rem;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+  margin-bottom: .3rem;
+}
+.sec-pulse-svg { width: 100%; height: 34px; display: block; }
+.pulse-bar { fill: var(--accent-brand); opacity: .78; }
+.pulse-bar:hover { opacity: 1; }
+
+/* Company header actions & clickable SIC link */
+.sec-co-head-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: .6rem 1rem;
+}
+.sec-co-actions {
+  display: flex;
+  gap: .4rem;
+  flex-shrink: 0;
+}
+.sec-action-btn {
+  display: inline-block;
+  font-size: .78rem;
+  font-weight: 600;
+  padding: .3rem .68rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+.sec-action-btn:hover {
+  border-color: var(--accent-brand);
+  color: var(--accent-brand);
+  background: var(--accent-soft);
+}
+.sec-sic-link {
+  color: var(--text-secondary);
+  text-decoration: underline;
+  text-decoration-color: var(--border);
+  text-underline-offset: .18rem;
+}
+.sec-sic-link:hover { color: var(--accent-brand); text-decoration-color: var(--accent-brand); }
+
+/* Overview margin waterfall bars & compact key-value cash strip */
+.sec-margin-bars {
+  display: flex;
+  flex-direction: column;
+  gap: .52rem;
+  margin-bottom: .9rem;
+}
+.sec-mbar-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: .78rem;
+  color: var(--text-secondary);
+  margin-bottom: .18rem;
+}
+.sec-mbar-head strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.sec-mbar-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+.sec-mbar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-brand);
+}
+.sec-mbar-fill.neg { background: var(--neg); }
+
+.sec-mini-kv {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .55rem .9rem;
+  margin: .6rem 0 0;
+  padding-top: .7rem;
+  border-top: 1px solid var(--border);
+}
+.sec-mini-kv dt {
+  font-size: .7rem;
+  text-transform: uppercase;
+  letter-spacing: .045em;
+  color: var(--text-tertiary);
+}
+.sec-mini-kv dd {
+  margin: .1rem 0 0;
+  font-size: .92rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+/* Research period toggle & cash flow detail grid */
+.sec-research-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .7rem 1rem;
+  margin: .6rem 0 1.2rem;
+}
+.sec-period-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface);
+  flex-shrink: 0;
+}
+.sec-period-toggle a {
+  padding: .32rem .72rem;
+  font-size: .78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-decoration: none;
+  border-right: 1px solid var(--border);
+}
+.sec-period-toggle a:last-child { border-right: 0; }
+.sec-period-toggle a:hover { color: var(--text); background: var(--bg-hover); }
+.sec-period-toggle a.active {
+  background: var(--accent-brand);
+  color: #fff;
+}
+body.dark .sec-period-toggle a.active { color: #1a1714; }
+
+.sec-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .65rem;
+  margin: .4rem 0 1.3rem;
+}
+@media (max-width: 520px) { .sec-detail-grid { grid-template-columns: 1fr; } }
+.sec-detail-cell {
+  padding: .6rem .75rem;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.sec-detail-cell dt {
+  font-size: .71rem;
+  text-transform: uppercase;
+  letter-spacing: .045em;
+  color: var(--text-tertiary);
+}
+.sec-detail-cell dd {
+  margin: .14rem 0 0;
+  font-size: .95rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.sec-detail-cell dd span {
+  display: block;
+  font-size: .71rem;
+  font-weight: 400;
+  color: var(--text-tertiary);
+  margin-top: .08rem;
+}
+
+/* Screener presets, inline filter, and aria-sort column indicators */
+.sec-screener-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .38rem;
+  margin: .8rem 0 .2rem;
+}
+.sec-chip.active {
+  border-color: var(--accent-brand);
+  background: var(--accent-brand);
+  color: #fff;
+}
+body.dark .sec-chip.active { color: #1a1714; }
+.sec-chip-clear { border-style: dashed; color: var(--neg); }
+.sec-inline-filter {
+  font-family: inherit;
+  font-size: .82rem;
+  padding: .34rem .6rem;
+  width: 13rem;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+}
+.sec-clear-link {
+  font-size: .8rem;
+  color: var(--accent-brand);
+  text-decoration: none;
+  margin-left: .25rem;
+}
+.sec-clear-link:hover { text-decoration: underline; }
+
+.sec-metric-table { min-width: 1180px; }
+.sec-metric-table th[aria-sort] { color: var(--accent-brand); }
+.sec-metric-table th .sort-ind::after { content: ""; margin-left: .25rem; }
+.sec-metric-table th[aria-sort="descending"] .sort-ind::after { content: "↓"; }
+.sec-metric-table th[aria-sort="ascending"] .sort-ind::after { content: "↑"; }
+
+/* Industry peer cards strip */
+.sec-peers-strip { margin: 1.8rem 0 1.2rem; }
+.sec-peer-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .65rem;
+  margin-top: .7rem;
+}
+@media (max-width: 760px) { .sec-peer-cards { grid-template-columns: 1fr; } }
+.sec-peer-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: .7rem .85rem;
+}
+.sec-peer-card-main { text-decoration: none; color: inherit; display: block; }
+.sec-peer-card-main:hover .sec-card-company { color: var(--accent-brand); }
+.sec-peer-card-stat {
+  display: block;
+  margin-top: .35rem;
+  font-size: .76rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.sec-peer-card-stat strong { color: var(--text); }
+.sec-peer-compare {
+  display: inline-block;
+  margin-top: .45rem;
+  padding-top: .35rem;
+  border-top: 1px solid var(--border);
+  font-size: .72rem;
+  font-weight: 600;
+  color: var(--accent-brand);
+  text-decoration: none;
+}
+.sec-peer-compare:hover { text-decoration: underline; }
+
+/* Collapsible disclosures (XBRL provenance & glossary) */
+.sec-details {
+  margin-top: 1.2rem;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: .65rem .95rem;
+}
+.sec-details summary {
+  cursor: pointer;
+  font-size: .86rem;
+  font-weight: 600;
+  color: var(--text);
+}
+.sec-details[open] summary { margin-bottom: .7rem; }
+.sec-prov-table { min-width: 640px; }
+.sec-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .76rem; }
+
+/* Side-by-side Compare mode */
+.sec-compare { margin-top: 1.4rem; }
+.sec-compare-form { display: flex; gap: .4rem; align-items: center; }
+.sec-compare-form input {
+  font-family: inherit;
+  font-size: .84rem;
+  padding: .36rem .65rem;
+  width: 13rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+}
+.sec-compare-form button {
+  font-family: inherit;
+  font-size: .82rem;
+  font-weight: 600;
+  padding: .36rem .8rem;
+  border: 1px solid var(--accent-brand);
+  background: var(--accent-brand);
+  color: #fff;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+body.dark .sec-compare-form button { color: #1a1714; }
+.sec-compare-table-wrap { margin-top: .85rem; }
+.sec-compare-table { min-width: 580px; }
+.sec-compare-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  gap: 1rem;
+  margin-top: 1.2rem;
+}
+
+/* Semantic skeleton loading (Modern Web Guidance skeleton pattern) */
+.skeleton[aria-busy="true"] {
+  --skeleton-tone: color-mix(in oklab, var(--surface) 84%, var(--text));
+  --skeleton-highlight: color-mix(in oklab, var(--surface) 94%, var(--text));
+}
+.skeleton[aria-busy="true"] :is(.sec-news-source, .sec-news-date, .sec-news-title) {
+  color: transparent;
+  user-select: none;
+  text-decoration: none;
+  background-color: var(--skeleton-tone);
+  border-radius: 4px;
+}
+.skeleton[aria-busy="true"] .sec-news-title {
+  display: inline-block;
+  width: min(92%, 34rem);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .skeleton[aria-busy="true"] :is(.sec-news-source, .sec-news-date, .sec-news-title) {
+    background-image: linear-gradient(110deg, transparent 25%, var(--skeleton-highlight) 50%, transparent 75%);
+    background-size: 200% 100%;
+    background-attachment: fixed;
+    animation: sec-shimmer 1.6s linear infinite;
+  }
+}
+@keyframes sec-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+@media (forced-colors: active) {
+  .skeleton[aria-busy="true"] {
+    --skeleton-tone: GrayText;
+    --skeleton-highlight: GrayText;
+  }
+  .skeleton[aria-busy="true"] :is(.sec-news-source, .sec-news-date, .sec-news-title) {
+    forced-color-adjust: none;
+  }
+}

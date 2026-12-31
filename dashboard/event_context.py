@@ -184,26 +184,61 @@ def enrich_members_and_topics(
     con, cluster_id: str, members: list[dict]
 ) -> tuple[list[dict], list[dict]]:
     """Attach gal_recent descriptions and article_tags topics using an open DuckDB con."""
+    # 1. Normalize descriptions already carried in members_json ("desc" or "description")
+    # so we skip scanning daily gal_recent Parquet files when descriptions are present.
+    missing_urls: list[str] = []
+    seen_missing: set[str] = set()
+    missing_times: list[int] = []
+    all_have_ts = True
+    for m in members:
+        if not isinstance(m, dict):
+            continue
+        existing = m.get("description") or m.get("desc")
+        if existing:
+            m["description"] = " ".join(str(existing).split())[:260]
+            continue
+        u = m.get("url")
+        if u and u not in seen_missing and len(missing_urls) < 150:
+            seen_missing.add(u)
+            missing_urls.append(u)
+            raw_ts = m.get("crawled_at")
+            try:
+                ts_int = int(raw_ts) if raw_ts is not None else 0
+            except (TypeError, ValueError):
+                ts_int = 0
+            if ts_int >= 19000000000000:
+                missing_times.append(ts_int)
+            else:
+                all_have_ts = False
+
     if con is None:
         return members, []
 
-    # 1. Enrich descriptions from gal_recent (best effort; aged-out rows simply stay empty)
-    urls = list(dict.fromkeys(m.get("url") for m in members if m.get("url")))[:150]
     desc_by_url: dict[str, str] = {}
-    if urls:
+    if missing_urls:
         try:
-            ph = ",".join("?" for _ in urls)
-            rows = con.execute(
-                f"SELECT url, description FROM gal_recent WHERE url IN ({ph}) AND description IS NOT NULL",
-                urls,
-            ).fetchall()
+            ph = ",".join("?" for _ in missing_urls)
+            if all_have_ts and missing_times:
+                # Day-aligned bounds let DuckDB prune unrelated daily gal_recent Parquet partitions.
+                lo = (min(missing_times) // 1000000) * 1000000
+                hi = (max(missing_times) // 1000000) * 1000000 + 235959
+                rows = con.execute(
+                    f"SELECT url, description FROM gal_recent "
+                    f"WHERE crawled_at >= ? AND crawled_at <= ? AND url IN ({ph}) AND description IS NOT NULL",
+                    [lo, hi, *missing_urls],
+                ).fetchall()
+            else:
+                rows = con.execute(
+                    f"SELECT url, description FROM gal_recent WHERE url IN ({ph}) AND description IS NOT NULL",
+                    missing_urls,
+                ).fetchall()
             for u, d in rows:
                 if u and d and u not in desc_by_url:
                     desc_by_url[u] = " ".join(str(d).split())[:260]
         except Exception:
             pass
     for m in members:
-        if not m.get("description") and m.get("url") in desc_by_url:
+        if isinstance(m, dict) and not m.get("description") and m.get("url") in desc_by_url:
             m["description"] = desc_by_url[m["url"]]
 
     # 2. Topic pills from article_tags
@@ -252,7 +287,7 @@ def build_timeline_analytics(
         deduped.append({
             "url": url,
             "title": (raw.get("title") or url).strip(),
-            "description": (raw.get("description") or "").strip(),
+            "description": (raw.get("description") or raw.get("desc") or "").strip(),
             "outlet": outlet,
             "domain": dom,
             "crawled_at": raw.get("crawled_at") or 0,

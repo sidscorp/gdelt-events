@@ -17,6 +17,13 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-30 — Speed up /event/<cluster_id> under isolated reader (#104)
+
+**What** — Hydrate member descriptions from `members_json["desc"]` before touching `gal_recent` (and add day-aligned `crawled_at` partition bounds when fallback lookups are needed), add `cluster_members(cluster_id)` and `article_tags(article_id)` indexes to published reader catalogs, and cache enriched event rows in-process keyed by immutable publication `generation`.
+**Why** — Live `/event/<cluster_id>` requests averaged 1.1–1.4s because `enrich_members_and_topics` scanned all 8 daily `gal_recent` Parquet files (~680ms) even when 100% of members already carried `"desc"` in `members_json`, `article_tags`/`cluster_members` topic joins ran unindexed (~100ms), and repeat event opens had no cache under `GDELT_READER_ROOT`.
+**How it was verified** — `tests/test_event_detail_perf.py`, `tests/test_reader_publication.py`, and `tests/test_reader_store.py` passed.
+**Files** — dashboard/event_context.py, dashboard/routes/pages.py, pipeline/reader_publication.py, tests/test_event_detail_perf.py, tests/test_reader_publication.py.
+
 ## 2026-12-30 — Give --briefing-worker 4 Waitress threads (#107)
 
 **What** — Run `dashboard/serve.py` with `threads=4` for both `--public-reader` and `--briefing-worker` (was `threads=2` on the worker).

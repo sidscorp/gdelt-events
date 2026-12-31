@@ -41,7 +41,12 @@ DAILY = tuple(DAILY_SPEC)
 WHOLE = ("article_tags", "fda_match_cache", "clusters", "cluster_members",
          "fda_companies", "fda_regulatory_events")
 TABLES = DAILY + WHOLE
-INDEXES = (("clusters", "cluster_id"), ("cluster_members", "article_url"))
+INDEXES = (
+    ("clusters", "cluster_id"),
+    ("cluster_members", "article_url"),
+    ("cluster_members", "cluster_id"),
+    ("article_tags", "article_id"),
+)
 ROWS_PER_DAY = 1_000_000_000    # row identifiers are day * this + position in the day's file
 MANIFEST = "current.json"
 LOCK = "publish.lock"
@@ -118,6 +123,16 @@ def _referenced(manifest: dict) -> dict[str, int | None]:
     for table in DAILY:
         names.update((part["file"], part["size"]) for part in manifest["parts"][table]["days"].values())
     return names
+
+
+def generation(root: Path) -> str | None:
+    """Active generation hex from current.json without stat'ing every part."""
+    try:
+        data = json.loads((Path(root) / MANIFEST).read_text(encoding="utf-8"))
+        gen = data.get("generation")
+        return gen if isinstance(gen, str) and _HEX.fullmatch(gen) else None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
 
 
 def current(root: Path) -> dict:

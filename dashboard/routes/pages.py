@@ -1,11 +1,14 @@
 """HTML page routes: index (SSR first paint), sitemap/robots, service worker,
 search, event detail, about."""
 
+import copy
 import html
 import json
 import re
+import threading
 import time
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -31,6 +34,34 @@ SITE_DESC = (
 _VALID_HOURS = {"3", "6", "24", "72", "168", "720"}
 # A saved event this recent is served without opening DuckDB.
 HOT_EVENT_S = 120
+
+# Generation-keyed in-process LRU cache for isolated-reader /event/<cluster_id>.
+# Auto-invalidates the moment current.json switches to a new publication generation.
+_EVENT_PUB_CACHE_MAX = 256
+_EVENT_PUB_CACHE: OrderedDict = OrderedDict()
+_EVENT_PUB_LOCK = threading.Lock()
+
+
+def clear_event_pub_cache():
+    with _EVENT_PUB_LOCK:
+        _EVENT_PUB_CACHE.clear()
+
+
+def _event_pub_get(key):
+    with _EVENT_PUB_LOCK:
+        hit = _EVENT_PUB_CACHE.get(key)
+        if hit is None:
+            return None
+        _EVENT_PUB_CACHE.move_to_end(key)
+        return copy.deepcopy(hit)
+
+
+def _event_pub_put(key, value):
+    with _EVENT_PUB_LOCK:
+        _EVENT_PUB_CACHE[key] = copy.deepcopy(value)
+        _EVENT_PUB_CACHE.move_to_end(key)
+        while len(_EVENT_PUB_CACHE) > _EVENT_PUB_CACHE_MAX:
+            _EVENT_PUB_CACHE.popitem(last=False)
 
 
 def _resolve_view_hours():
@@ -775,40 +806,49 @@ def event_detail(cluster_id):
     related_events = []
     from_view_arg = (request.args.get("from") or "").strip()
     saved = reader_store.load("event", cluster_id)
-    # A published copy can change at any moment and is cheap to open, so it is always asked.
-    hot = (bool(saved) and saved[1] < HOT_EVENT_S and not saved[0].get("prefetched")
-           and not reader_publication.configured_root())
-    try:
-        if not hot:
-            # With a saved copy to fall back on, do not wait for a busy library.
-            con = get_db(max_retries=1) if saved else get_db()
-            library_unavailable = con is None
-        if con is not None:
-            cancel = _arm_statement_timeout(con, 6)
-            row = con.execute(
-                "SELECT cluster_id, rep_url, title, image, size, first_seen, latest_seen, members_json "
-                "FROM clusters WHERE cluster_id = ?",
-                [cluster_id],
-            ).fetchone()
-            missing = not row
-            if row:
-                cid, rep_url, title, image, size, first_seen, latest_seen, mjson = row
-                members = json.loads(mjson) if mjson else []
-                members, enriched_topics = ec.enrich_members_and_topics(con, cid, members)
-            related_events = ec.load_related_events(
-                DATA_DIR, cluster_id, duckdb_con=con, from_view=from_view_arg
-            )
-    except duckdb.Error:
-        current_app.logger.warning("Event lookup failed for %s", cluster_id, exc_info=True)
-        library_unavailable = True
-    finally:
-        if cancel is not None:
-            cancel()
-        if con is not None:
-            con.close()
+    pub_root = reader_publication.configured_root()
+    pub_gen = reader_publication.generation(pub_root) if pub_root else None
+    pub_cache_key = (str(pub_root.resolve()), pub_gen, cluster_id, from_view_arg) if (pub_root and pub_gen) else None
+    pub_cached = _event_pub_get(pub_cache_key) if pub_cache_key else None
+
+    # A published copy can change at any moment and is cheap to open, so saved snapshots
+    # never bypass it; repeat hits within the same immutable generation use _EVENT_PUB_CACHE.
+    hot = bool(saved) and saved[1] < HOT_EVENT_S and not saved[0].get("prefetched") and not pub_root
+    if pub_cached is not None:
+        row, members, enriched_topics, related_events = pub_cached
+        cid, rep_url, title, image, size, first_seen, latest_seen, mjson = row
+    else:
+        try:
+            if not hot:
+                # With a saved copy to fall back on, do not wait for a busy library.
+                con = get_db(max_retries=1) if saved else get_db()
+                library_unavailable = con is None
+            if con is not None:
+                cancel = _arm_statement_timeout(con, 6)
+                row = con.execute(
+                    "SELECT cluster_id, rep_url, title, image, size, first_seen, latest_seen, members_json "
+                    "FROM clusters WHERE cluster_id = ?",
+                    [cluster_id],
+                ).fetchone()
+                missing = not row
+                if row:
+                    cid, rep_url, title, image, size, first_seen, latest_seen, mjson = row
+                    members = json.loads(mjson) if mjson else []
+                    members, enriched_topics = ec.enrich_members_and_topics(con, cid, members)
+                related_events = ec.load_related_events(
+                    DATA_DIR, cluster_id, duckdb_con=con, from_view=from_view_arg
+                )
+        except duckdb.Error:
+            current_app.logger.warning("Event lookup failed for %s", cluster_id, exc_info=True)
+            library_unavailable = True
+        finally:
+            if cancel is not None:
+                cancel()
+            if con is not None:
+                con.close()
 
     # A saved row stands in when it is fresh or the library cannot answer; never for a live "not found".
-    use_saved = bool(saved) and (hot or library_unavailable and not row and not missing)
+    use_saved = pub_cached is None and bool(saved) and (hot or library_unavailable and not row and not missing)
     if use_saved:
         cid, rep_url, title, image, size, first_seen, latest_seen, mjson = saved[0]["row"]
         row = saved[0]["row"]
@@ -816,7 +856,9 @@ def event_detail(cluster_id):
         enriched_topics = list(saved[0].get("topics") or [])
         if not hot:
             snapshot_age = saved[1]
-    elif row and not library_unavailable:
+    elif pub_cached is None and row and not library_unavailable:
+        if pub_cache_key:
+            _event_pub_put(pub_cache_key, (tuple(row), members, enriched_topics, related_events))
         public = [m for m in members if isinstance(m, dict)
                   and str(m.get("url", "")).startswith(("https://", "http://"))]
         reader_store.save("event", cluster_id, {

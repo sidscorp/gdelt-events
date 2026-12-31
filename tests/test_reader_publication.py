@@ -120,7 +120,8 @@ def test_a_publication_is_complete_and_read_only(source, root):
     assert len(set(ids)) == 5 and {i // rp.ROWS_PER_DAY for i in ids} == set(parts(root))
     assert read(root, "SELECT current_setting('threads')") == [(4,)]
     assert {r[0] for r in read(root, "SELECT index_name FROM duckdb_indexes()")} == {
-        "idx_clusters_cluster_id", "idx_cluster_members_article_url"}
+        "idx_clusters_cluster_id", "idx_cluster_members_article_url",
+        "idx_cluster_members_cluster_id", "idx_article_tags_article_id"}
     with pytest.raises(duckdb.Error):
         read(root, "DELETE FROM clusters")
     assert not (root / rp.LOCK).exists() and not list(root.glob("*.tmp"))

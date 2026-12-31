@@ -373,10 +373,7 @@ def _data_version():
     global _DATA_VERSION_PATH, _data_version_memo
     root = reader_publication.configured_root()
     if root:
-        try:
-            return reader_publication.current(root)["generation"]
-        except reader_publication.PublicationError:
-            return "unpublished"
+        return reader_publication.generation(root) or "unpublished"
     now = time.time()
     checked_at, version = _data_version_memo
     if now - checked_at < 5:

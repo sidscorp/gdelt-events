@@ -17,6 +17,13 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-30 — Brief retry window for catalog _prune() and lightweight _data_version() check
+
+**What** — Retry the exclusive reader advisory lock inside `pipeline/reader_publication.py::_prune()` for up to 1.0s (50ms intervals) before deferring pruning, and switch `dashboard/articles.py::_data_version()` to `reader_publication.generation(root)` instead of `current(root)`.
+**Why** — Non-blocking `_prune()` skipped pruning whenever a single short HTTP request overlapped publish completion (accumulating up to 6 old 1.3 GB catalogs), and `_data_version()` was stat'ing all 336 daily Parquet files on every warm cache hit just to read the active generation hex.
+**How it was verified** — `tests/test_reader_publication.py` passed.
+**Files** — pipeline/reader_publication.py, dashboard/articles.py.
+
 ## 2026-12-30 — Fix ?org= and legacy entity params returning unfiltered GAL corpus (#33)
 
 **What** — Map `org`, `person`, `location`, and `theme` query parameters to `title`/`description` substring predicates in `dashboard/articles.py::_build_gal_where`.

@@ -233,13 +233,18 @@ def connect(root: Path):
         raise
 
 
-def _prune(root: Path, manifest: dict, keep: int) -> None:
+def _prune(root: Path, manifest: dict, keep: int, *, wait_s: float = 1.0) -> None:
     """Delete the files only generations older than the newest ``keep`` use.
 
     Only generations recorded in our history files are candidates. Anything
     wrong stops before the first deletion; a reader anywhere postpones it.
+    Retries briefly so a transient HTTP request does not starve pruning.
     """
+    deadline = time.monotonic() + max(0.0, wait_s)
     fd = _advisory_lock(root, exclusive=True)
+    while fd is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+        fd = _advisory_lock(root, exclusive=True)
     if fd is None:
         log.info("readers are active; old generations kept for now")
         return

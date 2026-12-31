@@ -17,6 +17,22 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-30 — Monitor isolated-reader publication, briefing worker, pill scorer and failure diagnostics
+
+**What** — Add `reader-pub` (manifest validity, publish age <= 45m, published GAL age
+<= 60m, catalog pruning ceiling with throttled news alerts), `briefing-wrk` (loopback
+`:8017` 404 worker-role liveness), `pill-scorer` (log freshness and stuck `.scoring.lock`
+detection), and automatic failure-time `pipeline_diag.jsonl` capture (lock files and
+active Python PIDs/RSS/command lines) to `pipeline/pipeline_health.py`.
+**Why** — With isolated reads live, a stalled `GDELT-PublishReader` or dead `:8017`
+worker could serve fast 200s on stale data; capturing active holders automatically on
+failure removes guesswork from post-mortems.
+**How it was verified** — `tests/test_pipeline_health.py` and `tests/test_freshness_gate.py`
+passed (16/16); verified live on `rainbow-boi` via `python -m pipeline.pipeline_health`.
+**Files** — pipeline/pipeline_health.py, tests/test_pipeline_health.py.
+**Notes** — Checks degrade cleanly to PASS ("not configured") on instances without
+`data/reader_pub`.
+
 ## 2026-12-30 — Candidate: Windows task wiring and release bundle for isolated reader
 
 **What** — Add `--reader-root` to `dashboard/serve.py`, `--recent-dirty-days` and

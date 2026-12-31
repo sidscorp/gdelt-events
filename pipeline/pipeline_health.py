@@ -51,6 +51,13 @@ BACKLOG_CEILING = 2000       # ~3 normal cycles piled up
 BACKLOG_HISTORY = 3          # consecutive increases before it counts as growth
 BACKLOG_STATE = DATA / ".pipeline_backlog.json"
 FEED_MIN_CARDS = 1
+READER_PUB_ROOT = DATA / "reader_pub"
+READER_PUB_MAX_AGE_MIN = 45    # GDELT-PublishReader runs every 15 min
+READER_PUB_MAX_CATALOGS = 4    # keep-generations=2 plus active reader grace
+READER_PUB_FAIL_CATALOGS = 8
+PILL_SCORER_MAX_AGE_MIN = 90   # runs every 15 min; heavy LLM batches take ~30m
+WORKER_HEALTH_URL = "http://127.0.0.1:8017/api/warmstate"
+DIAG_LOG_FILE = DATA / "logs" / "pipeline_diag.jsonl"
 
 # Freshness: is the corpus still growing? GDELT publishes GAL every ~15 minutes, so
 # an hour with no new row is a stall, not jitter. 60 minutes is the issue-42 bound.
@@ -469,6 +476,212 @@ def check_backlog(results: list) -> None:
     results.append((level, "embed-backlog", detail))
 
 
+def evaluate_reader_pub(
+    root: Path,
+    now=None,
+    *,
+    max_pub_age_min: int = READER_PUB_MAX_AGE_MIN,
+    max_gal_age_min: int = FRESH_MAX_AGE_MIN,
+    max_catalogs: int = READER_PUB_MAX_CATALOGS,
+    fail_catalogs: int = READER_PUB_FAIL_CATALOGS,
+) -> tuple[str, str]:
+    """Validate reader_pub manifest integrity, publish cadence, data freshness, and catalog count."""
+    if not root.exists():
+        return "PASS", "isolated reader not configured"
+    now = now or datetime.now(timezone.utc)
+    try:
+        try:
+            from pipeline import reader_publication as rp
+        except ImportError:
+            import reader_publication as rp
+        manifest = rp.current(root)
+    except Exception as exc:
+        return "FAIL", f"invalid publication: {exc}"
+
+    pub_at = datetime.fromtimestamp(manifest["published_at"], tz=timezone.utc)
+    pub_age = (now - pub_at).total_seconds() / 60.0
+    if pub_age < -5:
+        return "FAIL", f"publication timestamp {-pub_age:.0f} min in the future"
+    if pub_age > max_pub_age_min:
+        return "FAIL", f"publication stale: {pub_age:.0f} min old (limit {max_pub_age_min})"
+
+    gal_latest = manifest["parts"]["gal"]["latest"]
+    gal_level, gal_detail = evaluate_freshness(gal_latest, now=now, max_age_min=max_gal_age_min)
+    if gal_level == "FAIL":
+        return "FAIL", f"published gal stale: {gal_detail}"
+
+    catalogs = len(list(root.glob("catalog-*.duckdb")))
+    if catalogs > fail_catalogs:
+        return "FAIL", f"{catalogs} catalogs accumulated (limit {fail_catalogs}; pruning jammed)"
+    summary = (f"gen {manifest['generation'][:8]} published {pub_age:.0f}m ago, "
+               f"{gal_detail}, {catalogs} catalogs")
+    if catalogs > max_catalogs:
+        return "WARN", f"{summary} (pruning behind >{max_catalogs})"
+    return "PASS", summary
+
+
+def _notify_named_alert(name: str, detail: str, *, failed: bool, now=None) -> None:
+    """Throttled news + alert-file notification for non-freshness critical checks."""
+    now = now or datetime.now(timezone.utc)
+    alert_file = ALERT_DIR / f"{name}.json"
+    try:
+        prev = json.loads(alert_file.read_text(encoding="utf-8"))
+        if not isinstance(prev, dict):
+            prev = {}
+    except (OSError, ValueError):
+        prev = {}
+
+    was_bad = prev.get("state") == "unhealthy"
+    if failed:
+        count = int(prev.get("consecutive_failures") or 0) + 1 if was_bad else 1
+        rec = {
+            "state": "unhealthy",
+            "check": name,
+            "detail": detail,
+            "first_failed_at": prev.get("first_failed_at") if was_bad else _iso(now),
+            "checked_at": _iso(now),
+            "consecutive_failures": count,
+            "delivered": False,
+        }
+        if count == 1 or count % NEWS_REPOST_EVERY == 0:
+            suffix = "" if count == 1 else f" (still failing, {count} checks)"
+            rec["delivered"] = _post_news(f"GDELT {name} FAILED: {detail}{suffix}")
+    else:
+        if not was_bad:
+            return
+        rec = dict(prev)
+        rec.update({"state": "recovered", "recovered_at": _iso(now), "recovered_detail": detail})
+        if int(prev.get("consecutive_failures") or 0) >= 2:
+            _post_news(
+                f"GDELT {name} RECOVERED: {detail} (was failing since {prev.get('first_failed_at')})",
+                severity="warn",
+            )
+    try:
+        alert_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = alert_file.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(rec, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, alert_file)
+    except OSError:
+        pass
+
+
+def check_reader_pub(results: list, pub_root: Path | None = None) -> None:
+    root = pub_root or READER_PUB_ROOT
+    if not root.exists():
+        results.append(("PASS", "reader-pub", "isolated reader not configured"))
+        return
+    pause = _freshness_pause_reason()
+    if pause:
+        results.append(("WARN", "reader-pub", f"paused by {FRESH_PAUSE_FILE.name}: {pause}"))
+        return
+    level, detail = evaluate_reader_pub(root)
+    results.append((level, "reader-pub", detail))
+    _notify_named_alert("reader_pub", detail, failed=(level == "FAIL"))
+
+
+def check_briefing_worker(
+    results: list,
+    worker_url: str = WORKER_HEALTH_URL,
+    pub_root: Path | None = None,
+) -> None:
+    """Confirm loopback :8017 worker is alive and refusing GETs (404)."""
+    root = pub_root or READER_PUB_ROOT
+    if not root.exists():
+        results.append(("PASS", "briefing-wrk", "isolated reader not configured"))
+        return
+    try:
+        status, _ = _get(worker_url, timeout=5)
+        results.append(("FAIL", "briefing-wrk", f"unexpected HTTP {status} (expected 404 worker role)"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            results.append(("PASS", "briefing-wrk", "loopback worker answering (404 on GET)"))
+        else:
+            results.append(("FAIL", "briefing-wrk", f"unexpected HTTP {exc.code}"))
+    except (urllib.error.URLError, OSError) as exc:
+        results.append(("FAIL", "briefing-wrk", f"unreachable: {exc}"))
+
+
+def evaluate_pill_scorer(
+    log_age_min: float | None,
+    lock_age_min: float | None,
+    *,
+    max_age_min: int = PILL_SCORER_MAX_AGE_MIN,
+) -> tuple[str, str]:
+    if lock_age_min is not None and lock_age_min > max_age_min:
+        return "FAIL", f".scoring.lock stuck for {lock_age_min:.0f} min (limit {max_age_min})"
+    if log_age_min is None:
+        return "PASS", "split pill scorer not configured"
+    if log_age_min > max_age_min:
+        return "FAIL", f"no pill scorer activity in {log_age_min:.0f} min (limit {max_age_min})"
+    lock_note = f", lock held {lock_age_min:.0f}m" if lock_age_min is not None else ""
+    return "PASS", f"last activity {log_age_min:.0f} min ago{lock_note}"
+
+
+def check_pill_scorer(results: list) -> None:
+    log_age = _age_minutes(DATA / "logs" / "pill_scorer.log")
+    lock_age = _age_minutes(DATA / "embeddings" / ".scoring.lock")
+    level, detail = evaluate_pill_scorer(log_age, lock_age)
+    results.append((level, "pill-scorer", detail))
+
+
+def capture_diagnostics(
+    failed: list[tuple[str, str, str]],
+    *,
+    diag_log: Path | None = None,
+    data_dir: Path | None = None,
+) -> dict | None:
+    """Record lock files and active Python processes whenever a health check fails."""
+    if not failed:
+        return None
+    base = data_dir or DATA
+    now_ts = time.time()
+    locks = []
+    patterns = (
+        ".*.writer-*", ".cluster.lock", ".deploy_lock",
+        "reader_pub/publish.lock", "embeddings/.scoring.lock",
+    )
+    for pat in patterns:
+        for p in base.glob(pat):
+            try:
+                locks.append({"path": p.relative_to(base).as_posix(),
+                              "age_s": round(now_ts - p.stat().st_mtime, 1)})
+            except OSError:
+                continue
+
+    procs = []
+    if os.name == "nt":
+        try:
+            ps = (
+                "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | "
+                "Select-Object ProcessId,@{N='mb';E={[math]::Round($_.WorkingSetSize/1MB,1)}},CommandLine | "
+                "ConvertTo-Json -Compress"
+            )
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps],
+                capture_output=True, text=True, timeout=8, stdin=subprocess.DEVNULL,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                raw = json.loads(res.stdout)
+                procs = raw if isinstance(raw, list) else [raw]
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+
+    entry = {
+        "ts": _iso(datetime.now(timezone.utc)),
+        "failed": [{"check": n, "detail": d} for _, n, d in failed],
+        "locks": locks,
+        "python_procs": procs,
+    }
+    target = diag_log or DIAG_LOG_FILE
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, sort_keys=True) + "\n")
+    except OSError:
+        pass
+    return entry
+
+
 # Name -> check. `--only freshness --db <fixture>` is how the gate is mutation-tested
 # without the live corpus or the dashboard being involved.
 CHECKS = {
@@ -478,6 +691,9 @@ CHECKS = {
     "freshness": lambda r, a: check_freshness(r, db_path=a.db),
     "embed-log": lambda r, a: check_embed_run(r),
     "embed-backlog": lambda r, a: check_backlog(r),
+    "reader-pub": lambda r, a: check_reader_pub(r),
+    "briefing-wrk": lambda r, a: check_briefing_worker(r),
+    "pill-scorer": lambda r, a: check_pill_scorer(r),
 }
 
 
@@ -504,6 +720,8 @@ def main() -> int:
 
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
     failed = [r for r in results if r[0] == "FAIL"]
+    if failed:
+        capture_diagnostics(failed)
     for level, name, detail in results:
         if args.quiet and level == "PASS":
             continue

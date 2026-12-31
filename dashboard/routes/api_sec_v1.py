@@ -23,6 +23,7 @@ from sec_search import search as company_search
 
 bp = Blueprint("api_sec_v1", __name__, url_prefix="/v1/sec")
 log = logging.getLogger("dashboard.sec_api_v1")
+_HEALTH_CACHE: tuple[tuple[str | None, str | None], dict] | None = None
 
 DISCLAIMER = "Filing-derived SEC EDGAR figures only; no market prices, estimates, or investment advice."
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -180,25 +181,31 @@ def _allowed_metrics(policy: dict) -> tuple[str, ...]:
 
 @bp.route("/health")
 def v1_health():
+    global _HEALTH_CACHE
     con = _open_sec()
     if con is None:
         return _err(503, "sec_db_unavailable", "SEC fundamentals database is not available.")
     try:
         meta = _meta(con)
-        companies = con.execute("SELECT count(*) FROM companies").fetchone()[0]
-        snapshots = con.execute("SELECT count(*) FROM snapshots").fetchone()[0]
-        ledger = con.execute("SELECT count(*) FROM fact_ledger").fetchone()[0] if _table_exists(con, "fact_ledger") else 0
-        screener = con.execute("SELECT count(*) FROM latest_company_metrics").fetchone()[0] if _table_exists(con, "latest_company_metrics") else 0
-        return jsonify({
-            "meta": meta,
-            "data": {
+        ver_key = (meta.get("data_version"), meta.get("derived_at"))
+        if _HEALTH_CACHE and _HEALTH_CACHE[0] == ver_key:
+            counts = _HEALTH_CACHE[1]
+        else:
+            counts = {
                 "status": "ok",
-                "companies": companies,
-                "snapshots": snapshots,
-                "fact_ledger_rows": ledger,
-                "screener_companies": screener,
-            },
-        })
+                "companies": con.execute("SELECT count(*) FROM companies").fetchone()[0],
+                "snapshots": con.execute("SELECT count(*) FROM snapshots").fetchone()[0],
+                "fact_ledger_rows": (
+                    con.execute("SELECT count(*) FROM fact_ledger").fetchone()[0]
+                    if _table_exists(con, "fact_ledger") else 0
+                ),
+                "screener_companies": (
+                    con.execute("SELECT count(*) FROM latest_company_metrics").fetchone()[0]
+                    if _table_exists(con, "latest_company_metrics") else 0
+                ),
+            }
+            _HEALTH_CACHE = (ver_key, counts)
+        return jsonify({"meta": meta, "data": counts})
     finally:
         con.close()
 
@@ -393,7 +400,7 @@ def v1_financials(identifier: str):
                                ORDER BY filed_date DESC, accession DESC
                            ) AS rn
                     FROM fact_ledger
-                    WHERE cik = ? AND filed_date <= ? {fp_clause}
+                    WHERE cik = ? AND filed_date <> '' AND filed_date <= ? {fp_clause}
                 )
                 SELECT period_end, fp, fy, metric, filed_date, accession, form,
                        taxonomy, concept, unit, duration_days, method, value
@@ -431,6 +438,11 @@ def v1_financials(identifier: str):
                     }
             items = list(grouped.values())[:limit]
             for it in items:
+                m = it["metrics"]
+                if "gross_profit" not in m and "gross_profit" in allowed and "revenue" in m and "cost_of_revenue" in m:
+                    m["gross_profit"] = m["revenue"] - m["cost_of_revenue"]
+                if "free_cash_flow" not in m and "free_cash_flow" in allowed and "operating_cash_flow" in m and "capex" in m:
+                    m["free_cash_flow"] = m["operating_cash_flow"] - abs(m["capex"])
                 if not include_prov:
                     it.pop("provenance", None)
         else:

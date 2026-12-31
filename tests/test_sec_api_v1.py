@@ -436,9 +436,21 @@ def test_v1_tier_gating_free_dev_pro(api_env, monkeypatch):
     assert c.get("/v1/sec/companies/ACME/restatements", headers={"X-API-Key": dev_tok}).status_code == 403
 
     # Pro tier: point-in-time as_of returns initial 100M before 2026-02-20 and restated 108M after!
+    # Also verify empty filed_date rows in fact_ledger never leak future periods into historical as_of.
+    con_pit = sqlite3.connect(str(api_env["sec_db"]))
+    con_pit.execute(
+        "INSERT INTO fact_ledger (cik, period_end, fp, fy, metric, filed_date, accession, form, taxonomy, concept, unit, duration_days, method, value, is_latest) "
+        "VALUES (1001, '2026-06-30', 'Q2', 2026, 'free_cash_flow', '', '', '10-Q', 'derived', 'operating_cash_flow - abs(capex)', 'USD', 91, 'computed', 999999, 1)"
+    )
+    con_pit.commit()
+    con_pit.close()
+
     r_before = c.get("/v1/sec/companies/ACME/financials?period=quarterly&as_of=2025-11-15&include_provenance=1",
                      headers={"X-API-Key": pro_tok})
     assert r_before.status_code == 200
+    before_periods = [p["period_end"] for p in r_before.get_json()["data"]]
+    assert "2026-06-30" not in before_periods
+    assert all(p["filed_date"] and p["filed_date"] <= "2025-11-15" for p in r_before.get_json()["data"])
     q3_before = next(p for p in r_before.get_json()["data"] if p["period_end"] == "2025-09-30")
     assert q3_before["metrics"]["revenue"] == 100_000_000
     assert q3_before["provenance"]["revenue"]["filed_date"] == "2025-11-01"

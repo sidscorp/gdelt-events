@@ -533,6 +533,7 @@ def build_snapshots_with_ledger(companyfacts: dict, limit: int = 60) -> tuple[li
             if dec is not None:
                 val, src = dec
                 row[metric] = val
+                chosen_by_metric[metric] = src
                 ledger.append({
                     "period_end": end_iso,
                     "fp": fp,

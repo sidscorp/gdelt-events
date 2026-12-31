@@ -51,7 +51,9 @@ def run(port, *, worker=False, public=False):
         if not reader_publication.configured_root():
             start_worker()
         start_retention_worker()
-    serve(application, host="127.0.0.1" if worker else "0.0.0.0", port=port, threads=2 if worker else 4)
+    # 4 threads on the briefing worker too: prewarm holds up to 2 concurrent
+    # generation POSTs, leaving spare threads for health probes (/api/warmstate).
+    serve(application, host="127.0.0.1" if worker else "0.0.0.0", port=port, threads=4)
 
 
 def main(argv=None):

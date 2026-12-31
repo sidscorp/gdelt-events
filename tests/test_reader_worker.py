@@ -84,7 +84,7 @@ def test_roles_choose_their_threads_and_address(served, monkeypatch, tmp_path, a
     serve.main(argv)
     application, options = served["serve"][0]
     assert served["threads"] == threads and (options["host"], options["port"]) == (host, port)
-    assert options["threads"] == (2 if "--briefing-worker" in argv else 4)
+    assert options["threads"] == 4
     assert (application is stub) is not bool({"--briefing-worker", "--public-reader"} & set(argv))
     if "--reader-root" in argv:
         import os

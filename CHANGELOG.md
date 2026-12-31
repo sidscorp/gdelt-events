@@ -17,6 +17,13 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-30 — Give --briefing-worker 4 Waitress threads (#107)
+
+**What** — Run `dashboard/serve.py` with `threads=4` for both `--public-reader` and `--briefing-worker` (was `threads=2` on the worker).
+**Why** — `pipeline/prewarm_briefings.py` issues up to 2 concurrent generation POSTs against `:8017`, which saturated both Waitress threads and caused `pipeline_health.py`'s 5-second loopback liveness check to time out during active prewarm runs.
+**How it was verified** — `tests/test_reader_worker.py` passed with updated thread assertion.
+**Files** — dashboard/serve.py, tests/test_reader_worker.py.
+
 ## 2026-12-30 — Monitor isolated-reader publication, briefing worker, pill scorer and failure diagnostics
 
 **What** — Add `reader-pub` (manifest validity, publish age <= 45m, published GAL age

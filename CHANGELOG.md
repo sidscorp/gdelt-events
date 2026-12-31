@@ -17,6 +17,13 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-30 — Fix ?org= and legacy entity params returning unfiltered GAL corpus (#33)
+
+**What** — Map `org`, `person`, `location`, and `theme` query parameters to `title`/`description` substring predicates in `dashboard/articles.py::_build_gal_where`.
+**Why** — After `/api/articles` became GAL-only, `_has_text_filters()` still routed `?org=`/`?person=` requests out of importance mode into `_fetch_gal_plain`, where `_build_gal_where` ignored those params completely — causing `?source=gkg&org=Alphabet` to jump from 80 events to 426,298 unfiltered rows.
+**How it was verified** — `tests/test_entity_filters.py` passed (verifying strict narrowing and zero-match empty returns for `org`, `person`, and `location`).
+**Files** — dashboard/articles.py, tests/test_entity_filters.py.
+
 ## 2026-12-30 — Cut cold global homepage latency via two-phase cluster query and indexed wire fingerprinting (#20)
 
 **What** — Precompute `title_set` and use O(1) length-ratio bounds plus a pigeonhole title-token index in `dashboard/wire_fingerprint.py::count_reports`, and fetch top clusters in two phases (`WITH top AS (...) JOIN clusters`) in `dashboard/articles.py::_global_window_events` so DuckDB filters without scanning `members_json` blobs.

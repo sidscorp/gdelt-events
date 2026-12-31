@@ -228,6 +228,17 @@ def _build_gal_where(request, *, include_linked: bool = True):
         conditions.append(pred)
         params.append(val)
 
+    # Legacy entity params (org, person, location, theme) filter GAL titles and
+    # descriptions so adding ?org=X strictly narrows results instead of being
+    # silently ignored (#33).
+    for entity_param in ("org", "person", "location", "theme"):
+        val = request.args.get(entity_param, "").strip()
+        if val:
+            t_pred, t_val = _substring_filter("title", val)
+            d_pred, d_val = _substring_filter("description", val)
+            conditions.append(f"({t_pred} OR {d_pred})")
+            params.extend([t_val, d_val])
+
     # The `source` filter param is about the news outlet (domain), not the
     # GAL/GKG table selector — those are different concepts. The request
     # sends ?domain= for outlet domain filtering.

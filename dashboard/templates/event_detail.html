@@ -14,7 +14,7 @@
   <meta name="twitter:image" content="{{ og_image }}">
   {% endif %}
 {% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/event_detail.css?v=4">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/event_detail.css?v=5">{% endblock %}
 {% block content %}
 <main class="ev-wrap">
   <nav class="ev-topbar" aria-label="Breadcrumb">
@@ -279,7 +279,7 @@
 
     <section id="timelineSection" aria-labelledby="timeline-heading">
       <div class="ev-timeline-head">
-        <h2 id="timeline-heading">Coverage Timeline ({{ cluster.shown_count }}{% if cluster.shown_count < cluster.size %} of {{ cluster.size }}{% endif %} article{{ '' if cluster.size == 1 else 's' }})</h2>
+        <h2 id="timeline-heading">Coverage Timeline ({{ cluster.shown_count }}{% if cluster.shown_count < cluster.size %} of {{ cluster.size }}{% endif %} article{{ '' if cluster.size == 1 else 's' }}{% if cluster.collapsed_count %} · {{ cluster.unique_headline_count }} distinct headline{{ '' if cluster.unique_headline_count == 1 else 's' }}{% endif %})</h2>
         <div class="ev-controls">
           <div class="ev-seg" role="group" aria-label="Timeline sort order">
             <button type="button" id="sortChronoBtn" aria-pressed="true">First &rarr; Latest</button>
@@ -301,17 +301,22 @@
           <summary>
             <span class="ev-day-date">{{ d.label }}</span>
             <span class="ev-day-count" data-day-count="{{ d.count }}">{{ d.count }} article{{ '' if d.count == 1 else 's' }}</span>
+            {% if d.collapsed_count %}<span class="ev-day-distinct">{{ d.unique_headline_count }} distinct</span>{% endif %}
             {% if d.is_first_day and cluster.days|length > 1 %}<span class="ev-day-tag ev-day-tag-origin">First broke</span>{% endif %}
             {% if d.is_peak_day %}<span class="ev-day-tag">Peak</span>{% endif %}
             {% if d.is_latest_day and cluster.days|length > 1 %}<span class="ev-day-tag">Latest</span>{% endif %}
             <span class="ev-day-preview">{{ d.outlet_preview }}</span>
           </summary>
           <ul class="ev-art-list">
-            {% for m in d.articles %}
-            <li class="ev-art{% if m.is_origin %} is-origin{% endif %}{% if m.is_rep %} is-rep{% endif %}"
+            {% for g in d.groups %}
+            {% set m = g.lead %}
+            <li class="ev-art{% if g.is_origin %} is-origin{% endif %}{% if g.is_rep %} is-rep{% endif %}{% if g.siblings %} has-dups{% endif %}"
                 data-art-order="{{ loop.index0 }}"
+                data-group-count="{{ g.count }}"
                 data-outlet="{{ m.outlet|lower }}"
-                data-search="{{ (m.outlet ~ ' ' ~ m.title ~ ' ' ~ m.description)|lower }}">
+                data-outlets="{{ g.all_outlets_pipe }}"
+                data-lead-search="{{ (m.outlet ~ ' ' ~ m.title ~ ' ' ~ m.description)|lower }}"
+                data-search="{{ g.search_blob }}">
               <div class="ev-art-meta">
                 <span class="ev-art-outlet">{{ m.outlet }}</span>
                 {% if m.iso %}
@@ -319,11 +324,39 @@
                 {% elif m.when %}
                   <span class="ev-art-time">{{ m.when }}</span>
                 {% endif %}
-                {% if m.is_origin %}<span class="ev-art-badge">Earliest report</span>{% endif %}
-                {% if m.is_rep %}<span class="ev-art-badge">Lead story</span>{% endif %}
+                {% if g.is_origin %}<span class="ev-art-badge">Earliest report</span>{% endif %}
+                {% if g.is_rep %}<span class="ev-art-badge">Lead story</span>{% endif %}
+                {% if g.siblings %}<span class="ev-art-badge ev-art-badge-dup">{{ g.count }} matching</span>{% endif %}
               </div>
               <a class="ev-art-title" href="{{ m.url }}" target="_blank" rel="noopener">{{ m.title }}</a>
               {% if m.description %}<p class="ev-art-desc">{{ m.description }}</p>{% endif %}
+              {% if g.siblings %}
+              <details class="ev-dup-group">
+                <summary class="ev-dup-summary">
+                  {% if g.same_outlet_only %}
+                    <span>+{{ g.siblings|length }} duplicate crawl{{ '' if g.siblings|length == 1 else 's' }} from {{ m.outlet }}</span>
+                  {% else %}
+                    <span>+{{ g.siblings|length }} similar headline{{ '' if g.siblings|length == 1 else 's' }}</span>
+                    {% if g.sibling_outlets_preview %}<span class="ev-dup-outlets">· {{ g.sibling_outlets_preview }}</span>{% endif %}
+                  {% endif %}
+                </summary>
+                <ul class="ev-dup-list">
+                  {% for s in g.siblings %}
+                  <li class="ev-dup-item"
+                      data-outlet="{{ s.outlet|lower }}"
+                      data-search="{{ (s.outlet ~ ' ' ~ s.title ~ ' ' ~ s.description)|lower }}">
+                    <span class="ev-dup-outlet">{{ s.outlet }}</span>
+                    {% if s.iso %}
+                      <time class="ev-dup-time" datetime="{{ s.iso }}" data-local-short>{{ s.when_short }}</time>
+                    {% elif s.when %}
+                      <span class="ev-dup-time">{{ s.when }}</span>
+                    {% endif %}
+                    <a class="ev-dup-link" href="{{ s.url }}" target="_blank" rel="noopener">{{ s.title }}</a>
+                  </li>
+                  {% endfor %}
+                </ul>
+              </details>
+              {% endif %}
             </li>
             {% endfor %}
           </ul>
@@ -418,33 +451,54 @@
     });
   });
 
-  // 4. Instant outlet chip & keyword filter
+  // 4. Instant outlet chip & keyword filter (checks grouped siblings too)
   var activeOutlet = '';
   function applyFilter() {
     var q = filterInput ? filterInput.value.trim().toLowerCase() : '';
+    var filtering = Boolean(activeOutlet || q);
     var shown = 0, total = 0;
     container.querySelectorAll(':scope > details.ev-day').forEach(function (day) {
       var dayShown = 0;
       day.querySelectorAll(':scope > .ev-art-list > li.ev-art').forEach(function (li) {
-        total++;
-        var okOutlet = !activeOutlet || li.dataset.outlet === activeOutlet;
-        var okText = !q || (li.dataset.search || '').indexOf(q) !== -1;
-        var vis = okOutlet && okText;
-        li.hidden = !vis;
-        if (vis) { shown++; dayShown++; }
+        var groupCount = parseInt(li.dataset.groupCount || '1', 10) || 1;
+        total += groupCount;
+        var dupDetails = li.querySelector(':scope > details.ev-dup-group');
+        var sibItems = dupDetails ? Array.prototype.slice.call(dupDetails.querySelectorAll('.ev-dup-item')) : [];
+        if (!filtering) {
+          li.hidden = false;
+          sibItems.forEach(function (si) { si.hidden = false; });
+          if (dupDetails) dupDetails.open = false;
+          shown += groupCount;
+          dayShown += groupCount;
+          return;
+        }
+        var leadMatch = (!activeOutlet || li.dataset.outlet === activeOutlet) &&
+          (!q || (li.dataset.leadSearch || li.dataset.search || '').indexOf(q) !== -1);
+        var sibMatched = 0;
+        sibItems.forEach(function (si) {
+          var ok = (!activeOutlet || si.dataset.outlet === activeOutlet) &&
+            (!q || (si.dataset.search || '').indexOf(q) !== -1);
+          si.hidden = !ok;
+          if (ok) sibMatched++;
+        });
+        var matched = (leadMatch ? 1 : 0) + sibMatched;
+        li.hidden = matched === 0;
+        if (dupDetails) dupDetails.open = sibMatched > 0;
+        shown += matched;
+        dayShown += matched;
       });
       day.hidden = dayShown === 0;
-      if ((activeOutlet || q) && dayShown > 0) day.open = true;
+      if (filtering && dayShown > 0) day.open = true;
       var cntEl = day.querySelector('[data-day-count]');
       if (cntEl) {
         var orig = parseInt(cntEl.dataset.dayCount, 10);
-        cntEl.textContent = (activeOutlet || q)
+        cntEl.textContent = filtering
           ? (dayShown + ' of ' + orig + ' article' + (orig === 1 ? '' : 's'))
           : (orig + ' article' + (orig === 1 ? '' : 's'));
       }
     });
     if (filterStatus) {
-      if (activeOutlet || q) {
+      if (filtering) {
         filterStatus.hidden = false;
         filterStatus.textContent = 'Showing ' + shown + ' of ' + total + ' articles' +
           (activeOutlet ? ' from ' + activeOutlet : '') + (q ? ' matching "' + q + '"' : '') + '.';

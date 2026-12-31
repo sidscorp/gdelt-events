@@ -17,6 +17,13 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-30 — Collapse duplicate and near-identical headlines on /event/<cluster_id> (#105)
+
+**What** — Group exact and near-identical syndicated headlines within each UTC day bucket on `/event/<cluster_id>` into a single canonical article row with an expandable native `<details>` provenance list showing all sibling outlets, timestamps, and links; update outlet/keyword filters so matching siblings auto-expand and article counts stay exact.
+**Why** — Large event pages frequently repeated dozens of syndicated wire copies or near-identical rewrites (`US` vs `the U.S.`, trailing `| Outlet` chrome), burying distinct reporting angles.
+**How it was verified** — `tests/test_event_headline_grouping.py` and existing event timeline/reader tests passed.
+**Files** — dashboard/event_context.py, dashboard/routes/pages.py, dashboard/templates/event_detail.html, dashboard/static/css/event_detail.css, dashboard/static/sw.js, tests/test_event_headline_grouping.py.
+
 ## 2026-12-30 — Speed up /event/<cluster_id> under isolated reader (#104)
 
 **What** — Hydrate member descriptions from `members_json["desc"]` before touching `gal_recent` (and add day-aligned `crawled_at` partition bounds when fallback lookups are needed), add `cluster_members(cluster_id)` and `article_tags(article_id)` indexes to published reader catalogs, and cache enriched event rows in-process keyed by immutable publication `generation`.

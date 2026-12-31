@@ -952,6 +952,8 @@ def event_detail(cluster_id):
         "latest_seen_iso": analytics["latest_seen_iso"],
         "span_text": analytics["span_text"],
         "unique_outlets": analytics["unique_outlets"],
+        "unique_headline_count": analytics["unique_headline_count"],
+        "collapsed_count": analytics["collapsed_count"],
         "top_outlets": analytics["top_outlets"],
         "days": analytics["days"],
         "milestones": analytics["milestones"],

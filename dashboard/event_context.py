@@ -16,12 +16,15 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from pipeline.source_policy import AGGREGATORS, authority
 from views import VIEWS, find_view
+import wire_fingerprint as wf
 
 _ROUNDUP_URL_RE = re.compile(
     r"/(?:up-first(?:-npr)?|morning-briefing|evening-briefing|5-things|five-things|"
@@ -265,6 +268,164 @@ def enrich_members_and_topics(
     return members, topics
 
 
+_HEADLINE_PREFIX_RE = re.compile(
+    r"^(?:breaking(?:\s+news)?|update(?:\s+\d+)?|live(?:\s+updates)?|watch|video|exclusive|opinion)\s*[:\-–—]\s*",
+    re.IGNORECASE,
+)
+_HEADLINE_SUFFIX_SEP_RE = re.compile(r"\s+(?:\||::|—|–|-)\s+")
+_DOTTED_ACRONYM_RE = re.compile(r"\b(?:[a-z]\.){2,}", re.IGNORECASE)
+_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
+_HEADLINE_STOPWORDS = frozenset({
+    "a", "an", "the", "of", "in", "on", "at", "to", "for", "by", "from",
+    "with", "as", "is", "are", "was", "were", "be", "and", "or", "that",
+    "this", "its", "their", "his", "her",
+})
+
+
+def _strip_headline_chrome(title: str, outlet: str = "", domain: str = "") -> str:
+    """Remove leading wire labels and trailing publisher suffixes for comparison only."""
+    s = unicodedata.normalize("NFKC", (title or "").strip())
+    s = _HEADLINE_PREFIX_RE.sub("", s).strip()
+    parts = _HEADLINE_SUFFIX_SEP_RE.split(s)
+    if len(parts) >= 2:
+        tail = parts[-1].strip()
+        head = " ".join(parts[:-1]).strip()
+        if len(tail) <= 45 and len(head.split()) >= 3:
+            tail_l = tail.casefold()
+            outlet_l = (outlet or "").strip().casefold()
+            dom_base = (domain or "").strip().casefold().removeprefix("www.").split(".")[0]
+            tail_tokens = set(re.findall(r"[^\W_]+", tail_l))
+            outlet_tokens = set(re.findall(r"[^\W_]+", outlet_l)) if outlet_l else set()
+            is_brand_suffix = (
+                bool(outlet_l and (tail_l in outlet_l or outlet_l in tail_l))
+                or bool(dom_base and len(dom_base) >= 3 and dom_base in tail_l)
+                or bool(tail_tokens and outlet_tokens and len(tail_tokens & outlet_tokens) >= 1
+                        and len(tail_tokens) <= 4)
+                or ("." in tail and " " not in tail)
+            )
+            if is_brand_suffix:
+                s = head
+    return s
+
+
+def _headline_signature(article: dict):
+    """Deterministic comparison signature for grouping duplicate/near-duplicate headlines."""
+    stripped = _strip_headline_chrome(
+        article.get("title") or "",
+        article.get("outlet") or "",
+        article.get("domain") or "",
+    )
+    collapsed = _DOTTED_ACRONYM_RE.sub(lambda m: m.group(0).replace(".", ""), stripped)
+    norm = tuple(re.findall(r"[^\W_]+", collapsed.casefold()))
+    content = tuple(t for t in norm if t not in _HEADLINE_STOPWORDS)
+    content_set = frozenset(content)
+    nums = frozenset(_NUMBER_RE.findall(collapsed))
+    dom = (article.get("domain") or "").lower().removeprefix("www.")
+    fp = wf._fingerprint(dom, {"title": stripped, "desc": article.get("description") or ""}) if dom else None
+    return norm, content, content_set, nums, fp
+
+
+def _headlines_similar(sig_a, sig_b, *, same_outlet: bool = False) -> bool:
+    """True when two articles carry the same or a near-identical syndicated headline."""
+    norm_a, content_a, set_a, nums_a, fp_a = sig_a
+    norm_b, content_b, set_b, nums_b, fp_b = sig_b
+    if not norm_a or not norm_b:
+        return False
+    # 1. Exact normalized headline match (after stripping outlet chrome and dotted acronyms)
+    if norm_a == norm_b and (len(norm_a) >= 3 or (same_outlet and len(norm_a) >= 2)):
+        return True
+    # 2. Exact content-word sequence match (catches "US strike" vs "the U.S. strike")
+    if content_a == content_b and len(content_a) >= 4:
+        return True
+    # 3. Shared wire fingerprint (identical title or corroborated summary shingles)
+    if fp_a is not None and fp_b is not None and wf._same_report(fp_a, fp_b):
+        return True
+    # 4. Near-duplicate token overlap with strict numeric guard so distinct updates never merge
+    if len(set_a) < 5 or len(set_b) < 5:
+        return False
+    if (nums_a or nums_b) and nums_a != nums_b:
+        return False
+    inter = len(set_a & set_b)
+    if inter < 4:
+        return False
+    union = len(set_a | set_b)
+    min_len = min(len(set_a), len(set_b))
+    return (inter / union) >= 0.72 and (inter / min_len) >= 0.80
+
+
+def _lead_rank(article: dict) -> tuple:
+    """Canonical ordering within a duplicate headline group."""
+    dom = (article.get("domain") or "").lower().removeprefix("www.")
+    is_agg = any(dom == a or dom.endswith("." + a) for a in AGGREGATORS)
+    try:
+        ts = int(article.get("crawled_at") or 0)
+    except (TypeError, ValueError):
+        ts = 0
+    return (
+        1 if article.get("is_rep") else 0,
+        0 if is_agg else 1,
+        authority(dom),
+        1 if article.get("description") else 0,
+        1 if ts > 0 else 0,
+        -ts,
+        article.get("url") or "",
+    )
+
+
+def group_similar_headlines(articles: list[dict]) -> list[dict]:
+    """Collapse exact and near-identical syndicated headlines within a day bucket.
+
+    Compares each candidate only against a group's anchor signature (no A≈B≈C
+    chaining), preserves every underlying article as an expandable sibling, and
+    picks the most authoritative canonical lead per group.
+    """
+    raw_groups: list[tuple[tuple, str, list[dict]]] = []
+    for art in articles:
+        sig = _headline_signature(art)
+        outlet_l = (art.get("outlet") or "").lower()
+        matched_bucket = None
+        for anchor_sig, anchor_outlet, members in raw_groups:
+            if _headlines_similar(anchor_sig, sig, same_outlet=(outlet_l == anchor_outlet)):
+                matched_bucket = members
+                break
+        if matched_bucket is not None:
+            matched_bucket.append(art)
+        else:
+            raw_groups.append((sig, outlet_l, [art]))
+
+    groups: list[dict] = []
+    for _sig, _outlet, items in raw_groups:
+        lead = max(items, key=_lead_rank)
+        siblings = [a for a in items if a["url"] != lead["url"]]
+        lead_outlet_l = (lead.get("outlet") or "").lower()
+        sib_outlets = list(dict.fromkeys(
+            s["outlet"] for s in siblings if s.get("outlet") and s["outlet"].lower() != lead_outlet_l
+        ))
+        same_outlet_only = bool(siblings) and not sib_outlets
+        if len(sib_outlets) > 3:
+            sib_preview = ", ".join(sib_outlets[:3]) + f" +{len(sib_outlets) - 3} more"
+        else:
+            sib_preview = ", ".join(sib_outlets)
+        all_outlets = sorted({(a.get("outlet") or "").lower() for a in items if a.get("outlet")})
+        search_blob = " ".join(
+            f"{a.get('outlet', '')} {a.get('title', '')} {a.get('description', '')}"
+            for a in items
+        ).lower()
+        groups.append({
+            "lead": lead,
+            "siblings": siblings,
+            "count": len(items),
+            "unique_outlets": len(all_outlets),
+            "same_outlet_only": same_outlet_only,
+            "sibling_outlets_preview": sib_preview,
+            "is_origin": any(a.get("is_origin") for a in items),
+            "is_rep": any(a.get("is_rep") for a in items),
+            "all_outlets_pipe": "|" + "|".join(all_outlets) + "|",
+            "search_blob": search_blob,
+        })
+    return groups
+
+
 def build_timeline_analytics(
     members: list[dict], *, rep_url: str | None = None, first_seen=None, latest_seen=None
 ) -> dict:
@@ -332,8 +493,11 @@ def build_timeline_analytics(
 
     days: list[dict] = []
     total_articles = len(chrono)
+    total_unique_headlines = 0
     for idx, k in enumerate(day_keys):
         arts = buckets[k]
+        groups = group_similar_headlines(arts)
+        total_unique_headlines += len(groups)
         dt_day = datetime.strptime(k, "%Y-%m-%d") if k != "undated" else None
         is_first = idx == 0
         is_latest = idx == len(day_keys) - 1
@@ -347,6 +511,8 @@ def build_timeline_analytics(
             "label": _fmt_day_label(dt_day) if dt_day else "Undated",
             "short_label": _fmt_day_short(dt_day) if dt_day else "—",
             "count": len(arts),
+            "unique_headline_count": len(groups),
+            "collapsed_count": len(arts) - len(groups),
             "bar_pct": max(10, int(round((len(arts) / max_day_count) * 100))),
             "is_first_day": is_first,
             "is_latest_day": is_latest,
@@ -354,6 +520,7 @@ def build_timeline_analytics(
             "outlet_preview": preview,
             "default_open": bool(total_articles <= 24 or is_first or is_latest or is_peak),
             "articles": arts,
+            "groups": groups,
         })
 
     milestones = {
@@ -367,6 +534,8 @@ def build_timeline_analytics(
         "members_latest": list(reversed(chrono)),
         "days": days,
         "unique_outlets": len(outlet_counts),
+        "unique_headline_count": total_unique_headlines,
+        "collapsed_count": total_articles - total_unique_headlines,
         "top_outlets": top_outlets,
         "span_text": _fmt_span(first_dt, latest_dt),
         "first_seen_fmt": _fmt_utc_full(first_dt),

@@ -771,6 +771,103 @@ body.dark .ev-day-tag-origin {
   color: var(--text-secondary);
 }
 
+/* Collapsed duplicate / near-identical syndicated headlines */
+.ev-day-distinct {
+  font-size: .74rem;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.ev-art-badge-dup {
+  color: var(--accent-brand);
+  background: var(--accent-soft);
+  border-color: rgba(180, 98, 26, .3);
+}
+.ev-dup-group {
+  margin-top: .45rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+}
+.ev-dup-summary {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem .45rem;
+  padding: .34rem .6rem;
+  font-size: .78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+.ev-dup-summary::-webkit-details-marker { display: none; }
+.ev-dup-summary::before {
+  content: "";
+  inline-size: .42rem;
+  block-size: .42rem;
+  border-right: 1.75px solid var(--text-tertiary);
+  border-bottom: 1.75px solid var(--text-tertiary);
+  transform: rotate(-45deg);
+  flex-shrink: 0;
+  margin-right: .1rem;
+}
+.ev-dup-group[open] > .ev-dup-summary::before {
+  transform: rotate(45deg);
+}
+.ev-dup-summary:hover { color: var(--accent-brand); }
+.ev-dup-outlets {
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ev-dup-summary::before { transition: transform .16s ease; }
+  .ev-dup-group::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+    transition: block-size .18s ease, content-visibility .18s ease allow-discrete;
+  }
+  .ev-dup-group:not([open])::details-content { block-size: 0; }
+}
+.ev-dup-list {
+  list-style: none;
+  margin: 0;
+  padding: .3rem .65rem .5rem;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: .38rem;
+}
+.ev-dup-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .15rem .45rem;
+  font-size: .8rem;
+  line-height: 1.4;
+}
+.ev-dup-outlet {
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.ev-dup-time {
+  font-size: .74rem;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ev-dup-link {
+  color: var(--text);
+  text-decoration: none;
+  flex: 1 1 16rem;
+}
+.ev-dup-link:hover {
+  color: var(--accent-brand);
+  text-decoration: underline;
+}
+
 .ev-empty {
   text-align: center;
   padding: 3.5rem 1rem;

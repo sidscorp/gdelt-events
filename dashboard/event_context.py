@@ -200,6 +200,10 @@ def enrich_members_and_topics(
         if existing:
             m["description"] = " ".join(str(existing).split())[:260]
             continue
+        # build_clusters.py always populates the "desc" key from gal.description,
+        # so an explicit empty "desc" means gal already had no description.
+        if "desc" in m:
+            continue
         u = m.get("url")
         if u and u not in seen_missing and len(missing_urls) < 150:
             seen_missing.add(u)

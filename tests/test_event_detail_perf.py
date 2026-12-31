@@ -90,9 +90,12 @@ def test_enrich_skips_gal_recent_when_members_have_desc(tmp_path):
         members = [
             {"url": "https://paper.test/one", "title": "Story one", "crawled_at": 20261228120000,
              "desc": "  Already   present.  "},
+            {"url": "https://paper.test/two", "title": "Story two", "crawled_at": 20261229120000,
+             "desc": ""},
         ]
         enriched, topics = ec.enrich_members_and_topics(rec, CID, members)
     assert enriched[0]["description"] == "Already present."
+    assert not enriched[1].get("description")
     assert not any("gal_recent" in q for q in rec.queries)
     assert topics and topics[0]["id"] == "us"
 

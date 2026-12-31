@@ -265,7 +265,7 @@ body.dark .sec-form button { color: #1a1714; }
   border: 1px solid var(--surface-border); border-radius: var(--radius);
   background: var(--surface); box-shadow: var(--shadow);
   text-decoration: none;
-  transition: border-color .15s ease, box-shadow .15s ease, background-color .15s ease;
+  transition: border-color .15s ease, box-shadow .15s ease;
 }
 .sec-company-card:hover {
   border-color: var(--accent-brand);

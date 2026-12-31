@@ -156,7 +156,7 @@
   <div class="sec-compare-charts">
     {% for it in compare_items %}
     <div class="sec-card">
-      <h3 class="sec-card-title">{{ it.company.name }} {% if it.company.ticker %}<span class="sec-tick">{{ it.company.ticker }}</span>{% endif %}</h3>
+      <h2 class="sec-card-title">{{ it.company.name }} {% if it.company.ticker %}<span class="sec-tick">{{ it.company.ticker }}</span>{% endif %}</h2>
       {% if it.rev_chart %}{{ barchart(it.rev_chart, 'Revenue', '', 'rev') }}{% endif %}
       {% if it.ni_chart %}{{ barchart(it.ni_chart, 'Net income', '', 'ni') }}{% endif %}
     </div>

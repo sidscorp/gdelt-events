@@ -13,11 +13,16 @@ import json
 import logging
 import os
 import re
+import sys
 import time
 import uuid
 import weakref
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 import duckdb
 
@@ -648,20 +653,53 @@ def publish(source: Path, root: Path, *, dirty_days=None, incremental: bool = Fa
             (root / LOCK).unlink(missing_ok=True)
 
 
+def _recent_utc_days(count: int) -> list[int]:
+    if count <= 0:
+        raise PublicationError("recent dirty days must be positive")
+    today = _utcnow().date()
+    return [int((today - timedelta(days=offset)).strftime("%Y%m%d")) for offset in range(count)]
+
+
+def _publish_with_retry(source: Path, root: Path, *, retry_busy_seconds: int = 0, **kwargs) -> str:
+    deadline = time.monotonic() + max(0, retry_busy_seconds)
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            return publish(source, root, **kwargs)
+        except (PublicationError, duckdb.IOException) as exc:
+            busy = isinstance(exc, duckdb.IOException) or str(exc) == "writer waiting"
+            if not busy or time.monotonic() >= deadline:
+                raise
+            log.info("source busy on attempt %d (%s); retrying in 5s", attempt, type(exc).__name__)
+            time.sleep(min(5.0, max(0.1, deadline - time.monotonic())))
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--source", type=Path, required=True, help="pipeline database, opened read-only")
     parser.add_argument("--root", type=Path, required=True, help="publication directory")
     parser.add_argument("--dirty-day", type=int, action="append", metavar="YYYYMMDD",
                         help="copy this day again and reuse the others by row count; repeatable")
+    parser.add_argument("--recent-dirty-days", type=int, metavar="N",
+                        help="mark the latest N UTC days dirty (reuses older days by row count)")
     parser.add_argument("--incremental", action="store_true", help="reuse days whose content is unchanged")
     parser.add_argument("--keep-generations", type=int, metavar="N", help="prune beyond N (at least 2)")
     parser.add_argument("--max-age-minutes", type=int, metavar="M", help="refuse a source older than this")
+    parser.add_argument("--retry-busy-seconds", type=int, default=0, metavar="S",
+                        help="retry while a writer holds or queues for the source, up to S seconds")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    dirty_days = list(args.dirty_day) if args.dirty_day is not None else None
+    if args.recent_dirty_days is not None:
+        recent = _recent_utc_days(args.recent_dirty_days)
+        dirty_days = sorted(set((dirty_days or []) + recent))
     started = time.monotonic()
-    generation = publish(args.source, args.root, dirty_days=args.dirty_day, incremental=args.incremental,
-                         keep_generations=args.keep_generations, max_age_minutes=args.max_age_minutes)
+    generation = _publish_with_retry(
+        args.source, args.root, dirty_days=dirty_days, incremental=args.incremental,
+        keep_generations=args.keep_generations, max_age_minutes=args.max_age_minutes,
+        retry_busy_seconds=args.retry_busy_seconds,
+    )
     log.info("published %s in %.1fs", generation, time.monotonic() - started)
     print(generation)
     return 0

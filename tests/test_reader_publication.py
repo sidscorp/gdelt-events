@@ -817,3 +817,27 @@ def test_gkg_daily_partitioning_reuses_unchanged_days_and_preserves_null_v1date(
     assert m2["parts"]["gkg"]["days"]["00000000"] == m1["parts"]["gkg"]["days"]["00000000"]
     assert m2["parts"]["gkg"]["days"]["20261229"]["file"] != m1["parts"]["gkg"]["days"]["20261229"]["file"]
     assert read(root, "SELECT count(*) FROM gkg") == [(4,)]
+
+
+def test_direct_script_recent_dirty_days_and_retry_busy(source, root, tmp_path, monkeypatch):
+    # Direct path execution from an unrelated cwd (mimics Windows Task Scheduler System32 cwd)
+    script = ROOT / "pipeline" / "reader_publication.py"
+    run = subprocess.run(
+        [sys.executable, str(script), "--source", str(source), "--root", str(root),
+         "--recent-dirty-days", "2", "--keep-generations", "2"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=120,
+    )
+    assert run.returncode == 0, run.stderr
+    assert rp.current(root)["generation"] == run.stdout.strip()
+
+    # _publish_with_retry retries on writer_waiting and succeeds once cleared
+    calls = []
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise rp.PublicationError("writer waiting")
+        return "ok-gen"
+    monkeypatch.setattr(rp, "publish", flaky)
+    monkeypatch.setattr(rp.time, "sleep", lambda _: None)
+    assert rp._publish_with_retry(source, root, retry_busy_seconds=10) == "ok-gen"
+    assert len(calls) == 2

@@ -61,7 +61,11 @@ def main(argv=None):
     role.add_argument("--briefing-worker", action="store_true",
                       help="only generation POSTs, on localhost")
     role.add_argument("--public-reader", action="store_true", help="refuse generation POSTs")
+    parser.add_argument("--reader-root", default=None,
+                        help="published reader catalog directory (sets GDELT_READER_ROOT)")
     args = parser.parse_args(argv)
+    if args.reader_root:
+        os.environ["GDELT_READER_ROOT"] = args.reader_root
     port = args.port
     if port is None:
         port = WORKER_PORT if args.briefing_worker else int(os.environ.get("GDELT_DASH_PORT") or 8015)

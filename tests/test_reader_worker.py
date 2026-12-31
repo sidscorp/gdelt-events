@@ -62,7 +62,9 @@ def served(monkeypatch):
     monkeypatch.delenv("GDELT_DISABLE_WORKERS", raising=False)
     monkeypatch.delenv("GDELT_READER_ROOT", raising=False)
     monkeypatch.delenv("GDELT_DASH_PORT", raising=False)
-    return calls
+    yield calls
+    import os
+    os.environ.pop("GDELT_READER_ROOT", None)
 
 
 @pytest.mark.parametrize(("argv", "isolated", "threads", "host", "port"), [
@@ -70,8 +72,10 @@ def served(monkeypatch):
     (["--port", "8016"], False, ["pills", "retention"], "0.0.0.0", 8016),
     ([], True, ["retention"], "0.0.0.0", 8015),
     (["--public-reader"], True, ["retention"], "0.0.0.0", 8015),
+    (["--public-reader", "--reader-root", "/tmp/pub"], False, ["retention"], "0.0.0.0", 8015),
     (["--briefing-worker"], False, [], "127.0.0.1", 8017),
     (["--briefing-worker", "--port", "8020"], True, [], "127.0.0.1", 8020),
+    (["--briefing-worker", "--reader-root", "/tmp/pub"], False, [], "127.0.0.1", 8017),
 ])
 def test_roles_choose_their_threads_and_address(served, monkeypatch, tmp_path, argv, isolated, threads,
                                                 host, port):
@@ -82,6 +86,9 @@ def test_roles_choose_their_threads_and_address(served, monkeypatch, tmp_path, a
     assert served["threads"] == threads and (options["host"], options["port"]) == (host, port)
     assert options["threads"] == (2 if "--briefing-worker" in argv else 4)
     assert (application is stub) is not bool({"--briefing-worker", "--public-reader"} & set(argv))
+    if "--reader-root" in argv:
+        import os
+        assert os.environ["GDELT_READER_ROOT"] == "/tmp/pub"
 
 
 @pytest.mark.parametrize("argv", [

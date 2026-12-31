@@ -17,6 +17,26 @@ Format for each entry:
 **Notes** — rejected alternatives, follow-ups, anything that would surprise the next reader.
 ```
 
+## 2026-12-30 — Candidate: Windows task wiring and release bundle for isolated reader
+
+**What** — Add `--reader-root` to `dashboard/serve.py`, `--recent-dirty-days` and
+`--retry-busy-seconds` (plus repo-root `sys.path` bootstrap) to
+`pipeline/reader_publication.py`, and phased Windows Task Scheduler wiring in
+`scripts/register_isolated_reader_tasks.ps1` (`status`, `prepare`, `cutover`,
+`rollback`, with `-DryRun` and a hard manifest validation gate before cutover).
+**Why** — Production tasks inherit `C:\Windows\System32` as cwd, must not leak
+`GDELT_READER_ROOT` into dev `:8016`, and need a safe, reversible cutover that
+separates one-time bootstrap from flipping `GDELT-Dashboard` and `GDELT-BriefingPrewarm`.
+**How it was verified** — Full offline pytest suite passed; `register_isolated_reader_tasks.ps1`
+passed Windows PowerShell parse + `-Phase status` + `-Phase prepare -DryRun` +
+`-Phase rollback -DryRun` against `rainbow-boi` with zero live modifications.
+**Files** — dashboard/serve.py, pipeline/reader_publication.py,
+scripts/register_isolated_reader_tasks.ps1, tests/test_reader_worker.py,
+tests/test_reader_publication.py.
+**Notes** — Not deployed. Release and rollback bundles assembled under
+`~/projects/serververse-work/.state/releases/20261230-isolated-reader/` awaiting
+explicit owner approval.
+
 ## 2026-12-30 — Local experiment: partition GKG daily for production-scale publishing
 
 **What** — Move `gkg` from `WHOLE` tables into daily Parquet partitions keyed on

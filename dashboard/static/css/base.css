@@ -8,20 +8,20 @@
 :root {
   color-scheme: light;
   --text: #111;
-  --text-secondary: #555;
-  --text-tertiary: #888;
-  --border: #ddd;
+  --text-secondary: #4e4a45;
+  --text-tertiary: #615d57;
+  --border: #d8d3c9;
   --bg: #fffff8;
   --bg-hover: #f5f5ef;
   --accent: #333;
   --tone-neg: #8b0000;
   --tone-pos: #006400;
-  --tone-neutral: #888;
+  --tone-neutral: #615d57;
   --tag-bg: #f0ede6;
   --tag-border: #d4d0c8;
-  --accent-brand: #b4621a;
-  --accent-brand-2: #cf7d1f;
-  --accent-soft: rgba(180, 98, 26, 0.10);
+  --accent-brand: #9a4f0f;
+  --accent-brand-2: #b4621a;
+  --accent-soft: rgba(154, 79, 15, 0.10);
   --surface: #ffffff;
   --surface-border: #e7e2d6;
   --radius: 9px;
@@ -33,15 +33,15 @@
 body.dark {
   color-scheme: dark;
   --text: #e8e4df;
-  --text-secondary: #a8a29e;
-  --text-tertiary: #78716c;
+  --text-secondary: #b8b1aa;
+  --text-tertiary: #a8a098;
   --border: #3d3730;
   --bg: #1a1714;
   --bg-hover: #24201c;
   --accent: #d4d0c8;
   --tone-neg: #ef9a9a;
   --tone-pos: #a5d6a7;
-  --tone-neutral: #78716c;
+  --tone-neutral: #a8a098;
   --tag-bg: #2a2520;
   --tag-border: #3d3730;
   --accent-brand: #e3a857;
@@ -90,13 +90,15 @@ body.dark input, body.dark select, body.dark textarea {
    is present, so no page ever shows two. */
 .page-theme-toggle {
   position: fixed; right: 1rem; bottom: 1rem; z-index: 50;
-  font-family: inherit; font-size: 0.7rem; letter-spacing: 0.06em;
+  font-family: inherit; font-size: 0.75rem; letter-spacing: 0.06em;
   text-transform: uppercase; cursor: pointer;
-  padding: 0.35rem 0.7rem; border-radius: 999px;
+  min-height: 32px; min-width: 44px;
+  padding: 0.38rem 0.75rem; border-radius: 999px;
   border: 1px solid var(--border); background: var(--surface);
-  color: var(--text-tertiary); opacity: 0.8;
+  color: var(--text-secondary);
 }
-.page-theme-toggle:hover { opacity: 1; color: var(--text); border-color: var(--accent-brand); }
+.page-theme-toggle:hover { color: var(--text); border-color: var(--accent-brand); }
+.page-theme-toggle:focus-visible { outline: 2px solid var(--accent-brand); outline-offset: 2px; }
 @media print { .page-theme-toggle { display: none; } }
 
 sup.cite button {

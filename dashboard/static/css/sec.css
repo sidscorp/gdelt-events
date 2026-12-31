@@ -5,8 +5,8 @@
  * so light and dark modes work seamlessly with no second sheet.
  */
 
-:root { --pos: #1f7a68; --neg: #a8412f; --ni-bar: #3f6398; --bs-liab: #8a8f99; }
-body.dark { --pos: #4a9d8f; --neg: #c2604f; --ni-bar: #5b7fb9; --bs-liab: #6f757f; }
+:root { --pos: #146c5c; --neg: #a33322; --ni-bar: #3f6398; --bs-liab: #757a84; }
+body.dark { --pos: #63c7b6; --neg: #f08475; --ni-bar: #6b91cc; --bs-liab: #878d98; }
 
 .sec-wrap {
   max-width: 74rem;
@@ -120,7 +120,7 @@ a { color: var(--text); }
   max-width: 100%; background: var(--surface); color: var(--text);
   border: 1px solid var(--border); border-radius: var(--radius-sm);
 }
-.sec-form input:focus { outline: none; border-color: var(--accent-brand); }
+.sec-form input:focus-visible { outline: 2px solid var(--accent-brand); outline-offset: 2px; border-color: var(--accent-brand); }
 .sec-form button {
   font-family: inherit; font-size: .86rem; font-weight: 600; cursor: pointer;
   padding: .55rem 1.25rem; border: 1px solid var(--accent-brand);
@@ -152,7 +152,7 @@ body.dark .sec-form button { color: #1a1714; }
 .sec-chip:hover em { color: var(--accent-brand); }
 
 .sec-hint { font-size: .82rem; color: var(--text-tertiary); }
-.sec-hint a { color: var(--accent-brand); text-decoration: none; }
+.sec-hint a { color: var(--accent-brand); text-decoration: underline; text-underline-offset: .16rem; }
 .sec-error { font-size: .9rem; color: var(--neg); padding: .75rem 1rem; border: 1px solid var(--border); border-left: 3px solid var(--neg); border-radius: var(--radius-sm); background: var(--surface); }
 
 /* ── company masthead & 4-KPI strip ────────────────────────────────────── */
@@ -247,8 +247,8 @@ body.dark .sec-form button { color: #1a1714; }
 .sec-filings { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: .55rem; font-size: .85rem; }
 .sec-filings li { padding-top: .5rem; border-top: 1px solid var(--border); }
 .sec-filings li:first-child { padding-top: 0; border-top: 0; }
-.sec-filings a { color: var(--accent-brand); text-decoration: none; }
-.sec-filings a:hover { text-decoration: underline; }
+.sec-filings a { color: var(--accent-brand); text-decoration: underline; text-underline-offset: .16rem; text-decoration-thickness: 1px; }
+.sec-filings a:hover { color: var(--accent-brand-2); }
 @media (max-width: 520px) { .sec-scorecard { grid-template-columns: 1fr; } }
 
 /* ── landing page ──────────────────────────────────────────────────────── */
@@ -260,24 +260,31 @@ body.dark .sec-form button { color: #1a1714; }
 .sec-card-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; margin-top: .8rem; }
 .sec-company-card {
   display: flex; flex-direction: column; justify-content: space-between;
+  min-width: 0; max-width: 100%;
   min-height: 112px; padding: .8rem .9rem;
   border: 1px solid var(--surface-border); border-radius: var(--radius);
   background: var(--surface); box-shadow: var(--shadow);
   text-decoration: none;
   transition: border-color .15s ease, box-shadow .15s ease, background-color .15s ease;
 }
-.sec-company-card:hover, .sec-company-card:focus-visible {
+.sec-company-card:hover {
   border-color: var(--accent-brand);
   box-shadow: var(--shadow-hover);
   background: var(--accent-soft);
-  outline: none;
+}
+.sec-company-card:focus-visible {
+  border-color: var(--accent-brand);
+  box-shadow: var(--shadow-hover);
+  background: var(--accent-soft);
+  outline: 2px solid var(--accent-brand);
+  outline-offset: 2px;
 }
 .sec-company-card-update { border-left: 3px solid var(--accent-brand); }
 .sec-card-top {
-  display: flex; align-items: baseline; justify-content: space-between; gap: .45rem;
+  display: flex; align-items: baseline; justify-content: space-between; gap: .45rem; min-width: 0;
 }
 .sec-card-company {
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: .88rem; font-weight: 700; color: var(--text);
 }
 .sec-card-badges {
@@ -553,40 +560,181 @@ body.dark .sec-form button { color: #1a1714; }
   font-weight: 700;
 }
 
-/* Compact inline search inside sticky topbar on company/compare views */
-.sec-topbar-search {
+/* Skip link & consistent focus-visible rings (WCAG 2.4.1 / 2.4.7) */
+.sec-skip-link {
+  position: absolute;
+  left: -9999px;
+  top: .5rem;
+  z-index: 100;
+  padding: .6rem 1rem;
+  border-radius: var(--radius-sm);
+  background: var(--accent-brand);
+  color: #fff;
+  font-weight: 700;
+  text-decoration: none;
+}
+.sec-skip-link:focus {
+  left: 1rem;
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+body.dark .sec-skip-link { color: #1a1714; }
+
+.sec-wrap :is(a, button, input, select, summary):focus-visible {
+  outline: 2px solid var(--accent-brand);
+  outline-offset: 2px;
+}
+#sec-main:focus { outline: none; }
+
+/* Inline theme toggle inside topbar (replaces floating button on Financials) */
+.sec-topbar-theme {
+  font-family: inherit;
+  font-size: .74rem;
+  font-weight: 600;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  cursor: pointer;
+  min-height: 28px;
+  padding: .18rem .55rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+}
+.sec-topbar-theme:hover { border-color: var(--accent-brand); color: var(--accent-brand); }
+
+/* Desktop WCAG 2.5.8 (>=24px) & mobile touch targets (>=44px) */
+.sec-topbar a, .sec-topbar button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding-inline: .25rem;
+}
+.sec-metric-table th a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+}
+.sec-card-dates span { min-width: 0; flex-wrap: wrap; }
+.sec-card-move { overflow-wrap: anywhere; }
+.sec-note a, .sec-footer a, .sec-basis a {
+  text-decoration: underline;
+  text-underline-offset: .16rem;
+  text-decoration-thickness: 1px;
+}
+.sec-clear-link {
+  font-size: .8rem;
+  color: var(--accent-brand);
+  text-decoration: underline;
+  text-underline-offset: .16rem;
+  margin-left: .25rem;
+}
+.sec-details summary {
+  cursor: pointer;
+  font-size: .86rem;
+  font-weight: 600;
+  color: var(--text);
+  padding: .25rem 0;
+  min-height: 32px;
+  display: list-item;
+}
+.sec-details summary:hover { color: var(--accent-brand); }
+
+/* Non-sticky compact jump bar below sticky topbar on Company/Compare views */
+.sec-jump-bar {
   display: flex;
   align-items: center;
-  gap: .35rem;
-  flex: 1 1 14rem;
-  max-width: 24rem;
+  gap: .4rem;
+  margin: -.45rem 0 1rem;
+  max-width: 30rem;
 }
-.sec-topbar-search input[type="text"] {
+.sec-jump-bar input[type="text"] {
   width: 100%;
   font-family: inherit;
-  font-size: .82rem;
-  padding: .34rem .65rem;
+  font-size: .86rem;
+  padding: .42rem .75rem;
+  min-height: 36px;
   background: var(--surface);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
 }
-.sec-topbar-search input[type="text"]:focus {
-  outline: none;
-  border-color: var(--accent-brand);
-}
-.sec-topbar-search button {
+.sec-jump-bar button {
   font-family: inherit;
-  font-size: .78rem;
+  font-size: .82rem;
   font-weight: 600;
-  padding: .34rem .7rem;
+  min-height: 36px;
+  min-width: 44px;
+  padding: .42rem .85rem;
   cursor: pointer;
   border: 1px solid var(--accent-brand);
   background: var(--accent-brand);
   color: #fff;
   border-radius: var(--radius-sm);
 }
-body.dark .sec-topbar-search button { color: #1a1714; }
+body.dark .sec-jump-bar button { color: #1a1714; }
+
+/* Horizontal scroll shadow affordance on data tables */
+.sec-scroll {
+  background:
+    linear-gradient(to right, var(--surface) 30%, transparent) left center / 24px 100% no-repeat local,
+    linear-gradient(to left, var(--surface) 30%, transparent) right center / 24px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, rgb(0 0 0 / .14), transparent) left center / 10px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, rgb(0 0 0 / .14), transparent) right center / 10px 100% no-repeat scroll,
+    var(--surface);
+}
+
+.sec-suggest-empty {
+  padding: .45rem .65rem;
+  font-size: .8rem;
+  color: var(--text-tertiary);
+}
+
+@media (max-width: 44rem) {
+  .sec-topbar {
+    flex-wrap: nowrap;
+    padding-top: calc(env(safe-area-inset-top, 0px) + .45rem);
+    padding-bottom: .45rem;
+    gap: .35rem;
+    overflow-x: auto;
+  }
+  .sec-brand { display: none; }
+  .sec-topbar a,
+  .sec-topbar button,
+  .sec-form input[type="text"],
+  .sec-form button,
+  .sec-jump-bar input[type="text"],
+  .sec-jump-bar button,
+  .sec-chip,
+  .sec-modes a,
+  .sec-landing-tabs a,
+  .sec-period-toggle a,
+  .sec-page-btn,
+  .sec-action-btn,
+  .sec-compare-form input,
+  .sec-compare-form button,
+  .sec-sort select,
+  .sec-sort button,
+  .sec-inline-filter {
+    min-height: 44px;
+    min-width: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .sec-form input[type="text"],
+  .sec-jump-bar input[type="text"],
+  .sec-compare-form input,
+  .sec-inline-filter {
+    justify-content: flex-start;
+  }
+  .sec-topbar a, .sec-topbar button {
+    white-space: nowrap;
+    padding-inline: .45rem;
+  }
+  .sec-jump-bar { max-width: 100%; }
+  .sec-details summary { min-height: 44px; padding: .6rem 0; }
+}
 
 /* Live FTS5 typeahead combobox */
 .sec-combo { position: relative; flex: 1 1 auto; }

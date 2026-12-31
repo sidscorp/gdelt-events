@@ -361,8 +361,22 @@ def _short_label(pe: str) -> str:
         return pe[:7]
 
 
+def _fmt_usd_compact(n):
+    if n is None:
+        return "—"
+    a, sign = abs(n), "-" if n < 0 else ""
+    if a >= 1e12:
+        return f"{sign}${a / 1e12:,.1f}T"
+    if a >= 1e9:
+        return f"{sign}${a / 1e9:,.1f}B"
+    if a >= 1e6:
+        return f"{sign}${a / 1e6:,.0f}M"
+    return f"{sign}${a:,.0f}"
+
+
 def _bar_chart(periods: list[dict], key: str, label: str = "Values",
-               width=560, height=152, *, basis_pref: str = "auto") -> dict | None:
+               width=560, height=152, *, basis_pref: str = "auto",
+               max_bars: int = CHART_PERIODS, compact: bool = False) -> dict | None:
     """Bars for one metric over time, oldest left, ALL THE SAME PERIOD LENGTH."""
     quarters = [p for p in periods if p.get("fp") != "FY"]
     annual = [p for p in periods if p.get("fp") == "FY"]
@@ -373,7 +387,8 @@ def _bar_chart(periods: list[dict], key: str, label: str = "Values",
     else:
         chosen = quarters if len([p for p in quarters if p.get(key) is not None]) >= 2 else annual
     basis = "quarterly" if chosen is quarters else "annual"
-    chosen = chosen[:CHART_PERIODS]
+    chosen = chosen[:max_bars]
+    fmt_fn = _fmt_usd_compact if compact else _fmt_usd
 
     pts = [(p["period_end"], p.get(key), p.get("fp")) for p in reversed(chosen)
            if p.get(key) is not None]
@@ -403,7 +418,7 @@ def _bar_chart(periods: list[dict], key: str, label: str = "Values",
             "neg": v < 0,
             "annual": fp == "FY",
             "label": pe[:4] if fp == "FY" else _short_label(pe),
-            "value": _fmt_usd(v),
+            "value": fmt_fn(v),
             "cx": round(pad_l + i * bw + bw / 2, 1),
             "vy": round(y_val - 4 if v >= 0 else y_val + 10, 1),
             "latest": i == len(pts) - 1,
@@ -966,8 +981,8 @@ def _load_compare(con, raw: str) -> list[dict]:
             "spec": spec,
             "latest": snaps[0],
             "lcm": lcm or {},
-            "rev_chart": _bar_chart(snaps, "revenue", "Revenue", width=360, height=118),
-            "ni_chart": _bar_chart(snaps, "net_income", "Net income", width=360, height=118),
+            "rev_chart": _bar_chart(snaps, "revenue", "Revenue", width=360, height=118, max_bars=6, compact=True),
+            "ni_chart": _bar_chart(snaps, "net_income", "Net income", width=360, height=118, max_bars=6, compact=True),
         })
     return items
 

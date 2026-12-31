@@ -11,6 +11,22 @@
   const RECENT_KEY = 'gdelt_sec_recent_v1';
   const MAX_RECENT = 6;
 
+  // Topbar theme toggle (replaces floating button on Financials pages)
+  const themeBtn = document.getElementById('themeBtn');
+  if (themeBtn) {
+    const syncThemeBtn = () => {
+      const dark = document.body.classList.contains('dark');
+      themeBtn.textContent = dark ? 'Light' : 'Dark';
+      themeBtn.setAttribute('aria-pressed', dark ? 'true' : 'false');
+    };
+    syncThemeBtn();
+    themeBtn.addEventListener('click', () => {
+      const dark = document.body.classList.toggle('dark');
+      try { localStorage.setItem('gdelt-dark', dark ? '1' : '0'); } catch { /* noop */ }
+      syncThemeBtn();
+    });
+  }
+
   function loadRecent() {
     try {
       const raw = localStorage.getItem(RECENT_KEY);
@@ -91,7 +107,13 @@
       activeIdx = -1;
       list.textContent = '';
       if (!results.length) {
-        closeList();
+        const empty = document.createElement('li');
+        empty.className = 'sec-suggest-empty';
+        empty.setAttribute('role', 'status');
+        empty.textContent = 'No matching SEC filers';
+        list.appendChild(empty);
+        list.hidden = false;
+        input.setAttribute('aria-expanded', 'true');
         return;
       }
       results.forEach((r, idx) => {
@@ -163,13 +185,22 @@
     });
 
     input.addEventListener('keydown', (e) => {
-      if (list.hidden || !items.length) return;
+      if (list.hidden || !items.length) {
+        if (e.key === 'Escape' && !list.hidden) closeList();
+        return;
+      }
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         setActive(activeIdx + 1);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         setActive(activeIdx <= 0 ? items.length - 1 : activeIdx - 1);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        setActive(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        setActive(items.length - 1);
       } else if (e.key === 'Enter' && activeIdx >= 0) {
         e.preventDefault();
         selectItem(items[activeIdx]);

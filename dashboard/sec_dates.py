@@ -12,6 +12,12 @@ def _parse(value: str | date | datetime | None) -> date | datetime | None:
     if isinstance(value, date):
         return value
     value = str(value).strip()
+    if len(value) == 14 and value.isdigit():
+        return datetime(
+            int(value[0:4]), int(value[4:6]), int(value[6:8]),
+            int(value[8:10]), int(value[10:12]), int(value[12:14]),
+            tzinfo=timezone.utc,
+        )
     if len(value) == 8 and value.isdigit():
         value = f"{value[:4]}-{value[4:6]}-{value[6:]}"
     try:

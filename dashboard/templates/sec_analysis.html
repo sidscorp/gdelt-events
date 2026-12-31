@@ -1,9 +1,10 @@
 {% extends "base.html" %}
 {% block title %}{% if company %}{{ company.name }} financials{% elif compare_items %}Compare {% for it in compare_items %}{{ it.company.ticker or it.company.name }}{% if not loop.last %} vs {% endif %}{% endfor %}{% else %}Company Financials{% endif %} — GDELT Monitor{% endblock %}
-{% block page_css %}<link rel="stylesheet" href="/static/css/sec.css?v=9">{% endblock %}
+{% block page_css %}<link rel="stylesheet" href="/static/css/sec.css?v=10">{% endblock %}
 {% block content %}
-<main class="sec-wrap" data-current-ticker="{{ company.ticker if company and company.ticker else '' }}" data-current-name="{{ company.name if company else '' }}">
-  <nav class="sec-topbar" aria-label="Breadcrumb">
+<div class="sec-wrap" data-current-ticker="{{ company.ticker if company and company.ticker else '' }}" data-current-name="{{ company.name if company else '' }}">
+  <a class="sec-skip-link" href="#sec-main">Skip to content</a>
+  <nav class="sec-topbar" aria-label="Primary financials navigation">
     <div class="sec-topbar-left">
       {% if company or ticker or compare_raw %}
         <a class="sec-back" href="/sec-analysis">&larr; All Financials</a>
@@ -14,26 +15,28 @@
       {% endif %}
     </div>
 
-    {% if company or compare_items %}
-    <form class="sec-topbar-search" method="get" action="/sec-analysis" autocomplete="off" role="search">
-      <div class="sec-combo">
-        <input type="text" name="ticker" class="sec-search-input" value="{{ ticker }}" maxlength="60"
-               placeholder="Jump to ticker or company…" aria-label="Jump to ticker or company"
-               role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="sec-suggest-topbar">
-        <ul id="sec-suggest-topbar" class="sec-suggest-list" role="listbox" hidden></ul>
-      </div>
-      <input type="hidden" name="mode" value="{{ mode }}">
-      <button type="submit">Go</button>
-    </form>
-    {% endif %}
-
     <div class="sec-topbar-right">
-      <a class="sec-topbar-link{{ ' active' if metric_view else '' }}" href="/sec-analysis?view=metrics&metric_sort=revenue_desc">Screener</a>
-      <a class="sec-topbar-link{{ ' active' if compare_items else '' }}" href="/sec-analysis?compare=AAPL,MSFT">Compare</a>
+      <a class="sec-topbar-link{{ ' active' if metric_view else '' }}"{% if metric_view %} aria-current="page"{% endif %} href="/sec-analysis?view=metrics&metric_sort=revenue_desc">Screener</a>
+      <a class="sec-topbar-link{{ ' active' if compare_items else '' }}"{% if compare_items %} aria-current="page"{% endif %} href="/sec-analysis?compare=AAPL,MSFT">Compare</a>
       <a class="sec-topbar-link" href="/v1/sec/openapi.json" target="_blank" rel="noopener">API</a>
+      <button id="themeBtn" type="button" class="sec-topbar-theme" aria-label="Toggle light or dark theme" aria-pressed="false">Dark</button>
       <a class="sec-brand" href="/">GDELT Monitor</a>
     </div>
   </nav>
+
+  <main id="sec-main" tabindex="-1">
+  {% if (company and latest) or compare_items %}
+  <form class="sec-jump-bar" method="get" action="/sec-analysis" autocomplete="off" role="search" aria-label="Jump to SEC filer">
+    <div class="sec-combo">
+      <input type="text" name="ticker" class="sec-search-input" value="{{ ticker }}" maxlength="60"
+             placeholder="Jump to ticker or company — AAPL, JPM, TSM…" aria-label="Jump to ticker or company"
+             role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="sec-suggest-topbar">
+      <ul id="sec-suggest-topbar" class="sec-suggest-list" role="listbox" aria-label="Matching SEC filers" hidden></ul>
+    </div>
+    <input type="hidden" name="mode" value="{{ mode }}">
+    <button type="submit">Go</button>
+  </form>
+  {% endif %}
 
   {% macro barchart(c, title, help, cls) %}
   {% if c %}
@@ -57,13 +60,13 @@
   {% endif %}
   {% endmacro %}
 
-  {% if not (company and latest) %}
+  {% if not (company and latest) and not compare_items %}
   <header class="sec-masthead">
     <div class="sec-masthead-row">
       <div>
         <div class="sec-eyebrow">
           <span class="sec-pill sec-pill-brand">SEC EDGAR</span>
-          <span class="sec-pill">Filing-derived fundamentals</span>
+          <span class="sec-pill">Fundamentals</span>
           {% if not ticker and not compare_raw and landing_stats and landing_stats.tracked_companies %}
             <span class="sec-pill">{{ "{:,}".format(landing_stats.tracked_companies) }} filer{{ '' if landing_stats.tracked_companies == 1 else 's' }}</span>
           {% endif %}
@@ -83,12 +86,12 @@
       {% endif %}
     </div>
 
-    <form class="sec-form" method="get" action="/sec-analysis" autocomplete="off" role="search">
+    <form class="sec-form" method="get" action="/sec-analysis" autocomplete="off" role="search" aria-label="Search SEC filers">
       <div class="sec-combo sec-combo-main">
         <input type="text" name="ticker" class="sec-search-input" value="{{ ticker }}" maxlength="60"
                placeholder="Ticker or company name — AAPL, Microsoft, JPMorgan, TSM" aria-label="Ticker or company name"
-               role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="sec-suggest-main">
-        <ul id="sec-suggest-main" class="sec-suggest-list" role="listbox" hidden></ul>
+               {% if error %}aria-invalid="true" aria-describedby="sec-search-error" {% endif %}role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="sec-suggest-main">
+        <ul id="sec-suggest-main" class="sec-suggest-list" role="listbox" aria-label="Matching SEC filers" hidden></ul>
       </div>
       <input type="hidden" name="mode" value="{{ mode }}"><button type="submit">Look up</button>
     </form>
@@ -114,7 +117,7 @@
 <section class="sec-compare" aria-labelledby="compare-title">
   <div class="sec-landing-head">
     <div>
-      <h2 id="compare-title">Side-by-side comparison</h2>
+      <h1 id="compare-title">Side-by-side comparison</h1>
       <p>Filed quarterly and trailing-12-month figures from SEC EDGAR. Blank cells mean untagged in the filing.</p>
     </div>
     <form class="sec-compare-form" method="get" action="/sec-analysis">
@@ -124,8 +127,9 @@
     </form>
   </div>
 
-  <div class="sec-scroll sec-compare-table-wrap" tabindex="0" role="region" aria-labelledby="compare-title">
+  <div class="sec-scroll sec-compare-table-wrap" tabindex="0" role="region" aria-label="Scrollable side-by-side comparison table">
     <table class="sec-table sec-compare-table">
+      <caption class="sec-sr-only">Side-by-side filed financial comparison</caption>
       <thead>
         <tr>
           <th scope="col">Metric</th>
@@ -163,9 +167,9 @@
 
 {% if not ticker and not compare_raw and not error %}
 <nav class="sec-landing-tabs" aria-label="Company list view">
-  <a class="{{ 'active' if not browse and not metric_view else '' }}" href="/sec-analysis">Recently filed</a>
-  <a class="{{ 'active' if browse else '' }}" href="/sec-analysis?browse=all&sort=filed_desc">Browse cards</a>
-  <a class="{{ 'active' if metric_view else '' }}" href="/sec-analysis?view=metrics&metric_sort=revenue_desc">Metrics screener</a>
+  <a class="{{ 'active' if not browse and not metric_view else '' }}"{% if not browse and not metric_view %} aria-current="page"{% endif %} href="/sec-analysis">Recently filed</a>
+  <a class="{{ 'active' if browse else '' }}"{% if browse %} aria-current="page"{% endif %} href="/sec-analysis?browse=all&sort=filed_desc">Browse cards</a>
+  <a class="{{ 'active' if metric_view else '' }}"{% if metric_view %} aria-current="page"{% endif %} href="/sec-analysis?view=metrics&metric_sort=revenue_desc">Metrics screener</a>
 </nav>
 
 {% if metric_view %}
@@ -190,8 +194,8 @@
       <a class="sec-chip{{ ' active' if filer_filter == fkey and not sic_filter else '' }}"
          href="/sec-analysis?view=metrics&metric_sort={{ 'roe_desc' if fkey == 'bank' else ('roa_desc' if fkey == 'reit' else metric_sort) }}{% if fkey %}&filer_class={{ fkey }}{% endif %}{% if table_q %}&q={{ table_q|urlencode }}{% endif %}">{{ flabel }}</a>
     {% endfor %}
-    <a class="sec-chip{{ ' active' if metric_sort == 'fcf_desc' else '' }}" href="/sec-analysis?view=metrics&metric_sort=fcf_desc&filer_class=operating">Top FCF</a>
-    <a class="sec-chip{{ ' active' if metric_sort == 'revenue_growth_desc' else '' }}" href="/sec-analysis?view=metrics&metric_sort=revenue_growth_desc&filer_class=operating">Fastest YoY</a>
+    <a class="sec-chip{{ ' active' if metric_sort == 'fcf_desc' and filer_filter == 'operating' and not sic_filter else '' }}" href="/sec-analysis?view=metrics&metric_sort=fcf_desc&filer_class=operating">Top FCF</a>
+    <a class="sec-chip{{ ' active' if metric_sort == 'revenue_growth_desc' and filer_filter == 'operating' and not sic_filter else '' }}" href="/sec-analysis?view=metrics&metric_sort=revenue_growth_desc&filer_class=operating">Fastest YoY</a>
     {% if sic_filter %}
       <a class="sec-chip sec-chip-clear" href="/sec-analysis?view=metrics&metric_sort={{ metric_sort }}">Clear SIC {{ sic_filter }} &times;</a>
     {% endif %}
@@ -211,8 +215,9 @@
     {% if table_q or filer_filter or sic_filter %}<a class="sec-clear-link" href="/sec-analysis?view=metrics">Reset</a>{% endif %}
   </form>
 
-  <div class="sec-scroll sec-metric-table-wrap" tabindex="0" role="region" aria-labelledby="metrics-table-title">
+  <div class="sec-scroll sec-metric-table-wrap" tabindex="0" role="region" aria-label="Scrollable quarterly metrics table">
     <table class="sec-table sec-metric-table">
+      <caption class="sec-sr-only">Latest quarterly SEC metrics screener</caption>
       <thead><tr>
         {{ sort_th('name_asc', 'Company') }}
         <th scope="col">Period</th>
@@ -346,7 +351,7 @@
 {% endif %}
 {% endif %}
 
-{% if error %}<p class="sec-error" role="alert">{{ error }}</p>{% endif %}
+{% if error %}<p id="sec-search-error" class="sec-error" role="alert">{{ error }}</p>{% endif %}
 
 {% if company and latest %}
 <section class="sec-co-head" aria-label="Company summary">
@@ -396,8 +401,8 @@
 </section>
 
 <nav class="sec-modes" aria-label="Financials view">
-  <a class="{{ 'active' if mode == 'overview' else '' }}" href="/sec-analysis?ticker={{ company.ticker or ticker }}&mode=overview">Overview</a>
-  <a class="{{ 'active' if mode == 'research' else '' }}" href="/sec-analysis?ticker={{ company.ticker or ticker }}&mode=research{% if period_view != 'all' %}&period={{ period_view }}{% endif %}">Research</a>
+  <a class="{{ 'active' if mode == 'overview' else '' }}"{% if mode == 'overview' %} aria-current="page"{% endif %} href="/sec-analysis?ticker={{ company.ticker or ticker }}&mode=overview">Overview</a>
+  <a class="{{ 'active' if mode == 'research' else '' }}"{% if mode == 'research' %} aria-current="page"{% endif %} href="/sec-analysis?ticker={{ company.ticker or ticker }}&mode=research{% if period_view != 'all' %}&period={{ period_view }}{% endif %}">Research</a>
 </nav>
 
 {% if mode == 'overview' %}
@@ -475,9 +480,9 @@
 <div class="sec-research-bar">
   <p class="sec-basis sec-basis-inline"><strong>{{ latest.label }}</strong> · {{ latest.reporting_period_context }} ({{ latest.form }}). Quarterly figures cover the quarter alone.</p>
   <nav class="sec-period-toggle" aria-label="Reporting period basis">
-    <a class="{{ 'active' if period_view == 'all' else '' }}" href="/sec-analysis?ticker={{ company.ticker or ticker }}&mode=research">Combined</a>
-    <a class="{{ 'active' if period_view == 'quarterly' else '' }}" href="/sec-analysis?ticker={{ company.ticker or ticker }}&mode=research&period=quarterly">Quarterly</a>
-    <a class="{{ 'active' if period_view == 'annual' else '' }}" href="/sec-analysis?ticker={{ company.ticker or ticker }}&mode=research&period=annual">Annual</a>
+    <a class="{{ 'active' if period_view == 'all' else '' }}"{% if period_view == 'all' %} aria-current="page"{% endif %} href="/sec-analysis?ticker={{ company.ticker or ticker }}&mode=research">Combined</a>
+    <a class="{{ 'active' if period_view == 'quarterly' else '' }}"{% if period_view == 'quarterly' %} aria-current="page"{% endif %} href="/sec-analysis?ticker={{ company.ticker or ticker }}&mode=research&period=quarterly">Quarterly</a>
+    <a class="{{ 'active' if period_view == 'annual' else '' }}"{% if period_view == 'annual' %} aria-current="page"{% endif %} href="/sec-analysis?ticker={{ company.ticker or ticker }}&mode=research&period=annual">Annual</a>
   </nav>
 </div>
 
@@ -620,6 +625,7 @@
 <h2>History</h2>
 <div class="sec-scroll sec-history-wrap" tabindex="0" role="region" aria-label="Historical filing periods">
 <table class="sec-table">
+  <caption class="sec-sr-only">Historical filing periods for {{ company.name }}</caption>
   <thead><tr>
     <th scope="col">Period</th>
     {% for key, name in history_metrics %}<th scope="col">{{ name }}</th>{% endfor %}
@@ -643,6 +649,7 @@
   <summary>Filing &amp; XBRL provenance ({{ provenance_rows|length }} concepts for {{ latest.short }})</summary>
   <div class="sec-scroll sec-prov-wrap" tabindex="0" role="region" aria-label="XBRL concept provenance">
     <table class="sec-table sec-prov-table">
+      <caption class="sec-sr-only">XBRL concept provenance for {{ company.name }}</caption>
       <thead><tr><th scope="col">Metric</th><th scope="col">Taxonomy</th><th scope="col">XBRL concept</th><th scope="col">Filed</th><th scope="col">Method</th></tr></thead>
       <tbody>
         {% for pr in provenance_rows %}
@@ -719,10 +726,12 @@
 </section>
 {% endif %}
 
+  </main>
+
 <footer class="sec-footer">
   <span><a href="/">Back to dashboard</a> · <a href="/v1/sec/openapi.json" target="_blank" rel="noopener">SEC Data API v1</a> · Data from <a href="https://www.sec.gov/edgar" target="_blank" rel="noopener">SEC EDGAR</a></span>
   {% if as_of %}<span>{{ fmt_date_context(as_of, label='Dataset refreshed locally') }}</span>{% endif %}
 </footer>
-</main>
-<script src="/static/js/sec.js?v=1" defer></script>
+</div>
+<script src="/static/js/sec.js?v=2" defer></script>
 {% endblock %}

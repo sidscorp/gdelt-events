@@ -17,6 +17,7 @@ def test_date_context_past_present_future_missing_and_timestamp():
     assert format_date_context("2026-09-21", now=now) == "Sep 21, 2026 · in 2 days"
     assert format_date_context(None, now=now) == "not stated"
     assert format_date_context("20260918", now=now) == "Sep 18, 2026 · 1 day ago"
+    assert format_date_context("20260918164152", now=now) == "Sep 18, 2026, 4:41 PM UTC · 1 day ago"
     assert "Sep 18, 2026, 8:30 AM UTC-04:00 · 1 day ago" == format_date_context(
         "2026-09-18T08:30:00-04:00", now=now)
 

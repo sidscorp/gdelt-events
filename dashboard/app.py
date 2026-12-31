@@ -78,6 +78,7 @@ from routes.api_feed import bp as api_feed_bp
 from routes.api_briefing import bp as api_briefing_bp
 from routes.api_pills import bp as api_pills_bp
 from routes.sec_analysis import bp as sec_bp
+from routes.api_sec_v1 import bp as api_sec_v1_bp
 from routes.social import bp as social_bp
 from routes.admin_metrics import bp as admin_metrics_bp
 from routes.api_radar import bp as api_radar_bp
@@ -89,6 +90,7 @@ app.register_blueprint(api_feed_bp)
 app.register_blueprint(api_briefing_bp)
 app.register_blueprint(api_pills_bp)
 app.register_blueprint(sec_bp)
+app.register_blueprint(api_sec_v1_bp)
 app.register_blueprint(social_bp)
 app.register_blueprint(admin_metrics_bp)
 app.register_blueprint(api_radar_bp)
